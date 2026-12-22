@@ -140,6 +140,28 @@ export function minutesBetween(a: Date | string, b: Date | string): number {
   return Math.round((new Date(b).getTime() - new Date(a).getTime()) / 60_000);
 }
 
+/** "8:00 PM", or "20:00" on a phone set to 24-hour time. */
+export function clockLabel(time: string, h24: boolean): string {
+  const [h, m] = hhmm(time).split(':').map(Number);
+  if (h24) return `${pad(h)}:${pad(m)}`;
+  return `${h % 12 || 12}:${pad(m)} ${h < 12 ? 'AM' : 'PM'}`;
+}
+
+/** "8:00–9:30 PM", "11:30 AM–1:00 PM", "20:00–21:30" */
+export function rangeLabel(from: string, to: string, h24: boolean): string {
+  const [a, b] = [clockLabel(from, h24), clockLabel(to, h24)];
+  return !h24 && a.slice(-2) === b.slice(-2) ? `${a.slice(0, -3)}–${b}` : `${a}–${b}`;
+}
+
+/** "45 min", "1 h", "1 h 30 min" */
+export function lengthLabel(minutes: number, words: { h: string; h1?: string; min: string } = { h: 'h', min: 'min' }): string {
+  const m = Math.max(0, Math.round(minutes));
+  const h = Math.floor(m / 60);
+  if (h === 0) return `${m} ${words.min}`;
+  const hours = `${h} ${h === 1 ? (words.h1 ?? words.h) : words.h}`;
+  return m % 60 ? `${hours} ${m % 60} ${words.min}` : hours;
+}
+
 /** "Mon 26 Oct" */
 export function dayLabel(dateStr: string): string {
   const [, m, d] = dateStr.split('-').map(Number);

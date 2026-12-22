@@ -71,12 +71,34 @@ describe("this phone's account", () => {
     expect(storage.store.get('deepwork.session')).toBe('session-1');
   });
 
+  it('is ready at once with a saved account, whatever the network does', async () => {
+    const { auth, call, storage } = load();
+    storage.store.set('deepwork.session', 'session-1');
+    storage.store.set('deepwork.device', JSON.stringify(CREDS));
+    storage.store.set('deepwork.user', JSON.stringify(USER));
+    call.mockReturnValueOnce(new Promise(() => undefined)); // no answer, ever
+    await auth.bootstrap();
+    expect(auth.getAuth()).toEqual({ status: 'signed_in', user: USER });
+  });
+
+  it('starts only once, however many parts of the app ask for it', async () => {
+    const { auth, call, storage } = load();
+    storage.store.set('deepwork.session', 'session-1');
+    storage.store.set('deepwork.device', JSON.stringify(CREDS));
+    call.mockResolvedValue(result(2));
+    await Promise.all([auth.bootstrap(), auth.bootstrap()]);
+    await auth.getToken();
+    await auth.bootstrap();
+    expect(call).toHaveBeenCalledTimes(1);
+  });
+
   it('refreshes the saved session on launch', async () => {
     const { auth, call, storage, paths } = load();
     storage.store.set('deepwork.session', 'session-1');
     storage.store.set('deepwork.device', JSON.stringify(CREDS));
     call.mockResolvedValueOnce(result(2));
     await auth.bootstrap();
+    await auth.getToken();
     expect(paths()).toEqual(['/auth/token']);
     expect(call.mock.calls[0][2]?.body).toEqual({ session: 'session-1' });
     expect(auth.getAuth().status).toBe('signed_in');
@@ -90,6 +112,7 @@ describe("this phone's account", () => {
     call.mockRejectedValueOnce(new http.ApiError(401, 'signed_out', 'Your session has ended.'));
     call.mockResolvedValueOnce(result(3));
     await auth.bootstrap();
+    await auth.getToken();
     expect(paths()).toEqual(['/auth/token', '/auth/sign-in']);
     expect(call.mock.calls[1][2]?.body).toEqual(CREDS);
     expect(storage.store.get('deepwork.device')).toBe(JSON.stringify(CREDS));
@@ -101,7 +124,13 @@ describe("this phone's account", () => {
     storage.store.set('deepwork.device', JSON.stringify(CREDS));
     call.mockRejectedValueOnce(new http.ApiError(401, 'invalid_credentials', 'Those do not match.'));
     call.mockResolvedValueOnce(result(4));
+    storage.store.set('deepwork.user', JSON.stringify(USER));
+    const reset = jest.fn<() => void>();
+    auth.onAccountReset(reset);
     await auth.bootstrap();
+    await auth.getToken();
+    // what was saved for the old account must go
+    expect(reset).toHaveBeenCalledTimes(1);
     expect(paths()).toEqual(['/auth/sign-in', '/auth/sign-up']);
     expect(JSON.parse(storage.store.get('deepwork.device')!).email).not.toBe(CREDS.email);
     expect(auth.getAuth().status).toBe('signed_in');
@@ -141,6 +170,7 @@ describe("this phone's account", () => {
     storage.store.set('deepwork.device', JSON.stringify(CREDS));
     call.mockResolvedValueOnce(result(7));
     await auth.bootstrap();
+    await auth.getToken();
     const reset = jest.fn<() => void>();
     auth.onAccountReset(reset);
 

@@ -5,9 +5,10 @@ export interface Rule {
   weekdays: number[]; // 0 = Sunday
   start_time: string; // "20:00:00"
   duration_min: number;
-  lead_min: number;
-  /** Ring like a call this long before a session whose reminder went unanswered (0: never). */
-  call_lead_min?: number;
+  /** Remind this many minutes before (0: no reminder, null: the usual time from Settings). */
+  lead_min: number | null;
+  /** Ring like a call this many minutes before (0: no call, null: the usual time from Settings). */
+  call_lead_min: number | null;
 }
 
 export interface Milestone {
@@ -41,6 +42,27 @@ export interface Commitment {
   duration_min: number;
   one_off_date: string | null;
   starts_on: string | null;
+  note: string | null;
+  /** Deep work without a goal: its blocks are focus sessions, with a timer. */
+  focus: boolean;
+  lead_min: number | null;
+  call_lead_min: number | null;
+  created_by: string;
+  created_at: string;
+}
+
+/** "Call me at 5", "every morning tell me my day": takes no time on the calendar. */
+export interface Reminder {
+  id: string;
+  title: string;
+  /** `schedule`: it tells the day's schedule. */
+  about: 'note' | 'schedule';
+  mode: 'call' | 'notify';
+  at_time: string; // "17:00:00"
+  /** Once on this day; otherwise weekly on `weekdays`. */
+  on_date: string | null;
+  weekdays: number[];
+  enabled: boolean;
   created_by: string;
   created_at: string;
 }
@@ -58,7 +80,14 @@ export interface Block {
   slot_start: string | null;
   status: BlockStatus;
   minutes_done: number | null;
+  /** Its planned length, once it was started, ended early or extended. */
+  planned_min: number | null;
+  /** 1 to 5: how it went. */
+  rating: number | null;
   note: string | null;
+  /** Reminder and call times of this one only (null: those of its goal or series). */
+  lead_min: number | null;
+  call_lead_min: number | null;
   started_at: string | null;
   finished_at: string | null;
   created_by: 'app' | 'generator' | 'assistant';
@@ -77,6 +106,17 @@ export interface Profile {
   hide_titles: boolean;
   speak_replies: boolean;
   assistant_auto_apply: boolean;
+  /** The usual times: minutes before anything on the calendar (0: none). */
+  default_lead_min: number;
+  default_call_min: number;
+  /** What rings: everything, only focus sessions, or nothing. */
+  call_for: 'all' | 'focus' | 'off';
+  /** `missed`: call only if the reminder wasn't answered. */
+  call_mode: 'missed' | 'always';
+  /** The daily call that tells the day's schedule (null: off). */
+  daily_call_at: string | null;
+  evening_at: string | null;
+  weekly_target_min: number | null;
   onboarded_at: string | null;
 }
 
@@ -97,6 +137,7 @@ export interface AppState {
   profile: Profile;
   goals: Goal[];
   commitments: Commitment[];
+  reminders: Reminder[];
   blocks: Block[];
   conflicts: GenConflict[];
   streak: { count: number; since: string | null };

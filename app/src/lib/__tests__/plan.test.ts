@@ -1,0 +1,294 @@
+import { describe, expect, it } from '@jest/globals';
+import { alertTimes, PHONE_WORDS, planPhone, type PhoneAlarm, type PhoneOptions } from '../plan';
+import { localDate, localTime, localToUtc } from '../time';
+import type { AppState, Block } from '../types';
+import { block, commitment, makeState, NOW, reminder, TZ } from './fixtures';
+
+const OPTIONS: PhoneOptions = { h24: false, ringOnSilent: false, callTwice: true };
+const plan = (state: AppState, now = NOW, options = OPTIONS) => planPhone(state, now, options);
+const utc = (local: string) => localToUtc(local, TZ).getTime();
+/** "2026-10-25 17:50" in Karachi */
+const when = (a: { at: number }) => `${localDate(a.at, TZ)} ${localTime(a.at, TZ)}`;
+const about = (alarms: PhoneAlarm[], blockId: string) => alarms.filter((a) => a.block_id === blockId);
+const only = (state: AppState, blocks: Block[]) => ({ ...state, blocks });
+const kinds = (alarms: PhoneAlarm[]) => alarms.map((a) => `${a.kind} ${when(a).slice(5)}`);
+
+describe('what the phone does by itself: sessions and commitments', () => {
+  it('reminds, calls, and says when it is time, for a session', () => {
+    const alarms = about(plan(makeState()).alarms, 's_sun25');
+    expect(kinds(alarms)).toEqual(['lead 10-25 17:50', 'call 10-25 17:55', 'start 10-25 18:00', 'missed 10-25 18:30']);
+    const [lead, call, start, missed] = alarms;
+    expect(lead).toMatchObject({ mode: 'notify', strong: true, url: 'deepwork://focus/s_sun25', starts_at: utc('2026-10-25T18:00'), title: 'Cloud Data Engineering labs in {in}' });
+    expect(lead.body).toContain('6:00–7:00 PM');
+    expect(lead.buttons.map((b) => b.id)).toEqual(['ok', 'snooze', 'skip']);
+    expect(call).toMatchObject({ mode: 'call', strong: true, unless_answered: true });
+    expect(start.buttons.map((b) => b.id)).toEqual(['start', 'snooze', 'skip']);
+    expect(start.buttons[0].url).toBe('deepwork://focus/s_sun25?start=1');
+    expect(missed.url).toBe('deepwork://move/s_sun25');
+    // answering one answers them all
+    expect(new Set(alarms.map((a) => a.group)).size).toBe(1);
+  });
+
+  it('does the same for a class or any other commitment, at the usual times', () => {
+    const alarms = about(plan(makeState()).alarms, 'c_mon26');
+    expect(kinds(alarms)).toEqual(['lead 10-26 13:30', 'call 10-26 13:50', 'start 10-26 14:00']);
+    expect(alarms[0]).toMatchObject({ title: 'Training class in {in}', url: 'deepwork://item/c_mon26' });
+    expect(alarms[0].buttons.map((b) => b.id)).toEqual(['ok', 'again']);
+    expect(alarms[1]).toMatchObject({ mode: 'call', title: 'Training class' });
+  });
+
+  it('takes the times of this one first, then of its goal or series, then the usual ones', () => {
+    const state = makeState();
+    const cloud = state.goals.find((g) => g.id === 'g_cloud')!;
+    const b = state.blocks.find((x) => x.id === 's_sun25')!;
+    expect(alertTimes(state, b)).toEqual({ lead: 10, call: 5 });
+    cloud.rule!.lead_min = null;
+    cloud.rule!.call_lead_min = null;
+    expect(alertTimes(state, b)).toEqual({ lead: 30, call: 10 });
+    b.lead_min = 15;
+    b.call_lead_min = 0;
+    expect(alertTimes(state, b)).toEqual({ lead: 15, call: 0 });
+    const c = state.blocks.find((x) => x.id === 'c_mon26')!;
+    state.commitments[0].call_lead_min = 20;
+    expect(alertTimes(state, c)).toEqual({ lead: 30, call: 20 });
+    // a session of a commitment (deep work without a goal) follows its commitment
+    expect(alertTimes(state, { ...c, kind: 'session' })).toEqual({ lead: 30, call: 20 });
+  });
+
+  it('leaves out what is switched off: 0 minutes, calls only for sessions, no calls', () => {
+    const state = makeState();
+    const ids = (s: AppState) => plan(s).alarms.filter((a) => a.kind === 'call').map((a) => a.block_id);
+    expect(ids(state)).toEqual(['s_sun25', 'c_mon26', 's_mon26']);
+    state.profile.call_for = 'focus';
+    expect(ids(state)).toEqual(['s_sun25', 's_mon26']);
+    state.profile.call_for = 'off';
+    expect(ids(state)).toEqual([]);
+    state.blocks.find((x) => x.id === 's_sun25')!.lead_min = 0;
+    expect(kinds(about(plan(state).alarms, 's_sun25'))).toEqual(['start 10-25 18:00', 'missed 10-25 18:30']);
+  });
+
+  it('can call every time, not only after a missed reminder', () => {
+    const state = makeState();
+    state.profile.call_mode = 'always';
+    expect(about(plan(state).alarms, 's_sun25').find((a) => a.kind === 'call')!.unless_answered).toBe(false);
+  });
+
+  it('skips what is over, and keeps to the next two weeks', () => {
+    const state = only(makeState(), [
+      block('far', 'session', 'Far away', '2026-11-09T18:00', '2026-11-09T19:00'),
+      block('soon', 'session', 'Soon', '2026-10-25T17:20', '2026-10-25T17:50'),
+      ...(['done', 'skipped', 'cancelled'] as const).map((status) => block(status, 'session', status, '2026-10-26T10:00', '2026-10-26T11:00', { status })),
+    ]);
+    const { alarms } = plan(state);
+    expect(kinds(about(alarms, 'soon'))).toEqual(['start 10-25 17:20', 'missed 10-25 17:50']);
+    expect(new Set(alarms.map((a) => a.block_id).filter(Boolean))).toEqual(new Set(['soon']));
+    expect(alarms.every((a) => a.at > NOW.getTime())).toBe(true);
+    expect(alarms.map((a) => a.at)).toEqual([...alarms.map((a) => a.at)].sort((x, y) => x - y));
+  });
+
+  it('asks how it went when a running session reaches its end, and nothing else about it', () => {
+    const running = block('run', 'session', 'Cloud labs', '2026-10-25T17:00', '2026-10-25T18:00', { status: 'in_progress', started_at: new Date(utc('2026-10-25T17:00')).toISOString() });
+    const { alarms, groups } = plan(only(makeState(), [running]));
+    const mine = about(alarms, 'run');
+    expect(kinds(mine)).toEqual(['end 10-25 18:00']);
+    expect(mine[0].buttons.map((b) => b.id)).toEqual(['done', 'extend']);
+    expect(mine[0].url).toBe('deepwork://focus/run?finish=1');
+    // the reminders from before it started go away
+    expect(groups.filter((g) => g.startsWith('run@'))).toEqual([mine[0].group]);
+  });
+
+  it('gives a moved session new alarms', () => {
+    const state = makeState();
+    const before = about(plan(state).alarms, 's_sun25');
+    const b = state.blocks.find((x) => x.id === 's_sun25')!;
+    b.starts_at = new Date(utc('2026-10-25T18:10')).toISOString();
+    b.ends_at = new Date(utc('2026-10-25T19:10')).toISOString();
+    b.status = 'snoozed';
+    const after = about(plan(state).alarms, 's_sun25');
+    expect(after).toHaveLength(4);
+    expect(after.some((a) => before.some((x) => x.id === a.id || x.group === a.group))).toBe(false);
+  });
+
+  it('keeps the note of a session you missed until you deal with it, and drops the others', () => {
+    const { groups } = plan(makeState());
+    // yesterday's missed one, and everything to come
+    expect(groups.some((g) => g.startsWith('s_sat24@'))).toBe(true);
+    expect(groups.some((g) => g.startsWith('s_sun25@'))).toBe(true);
+    expect(groups.some((g) => g.startsWith('done1@') || g.startsWith('s_wed21@'))).toBe(false);
+    // a commitment that is over needs no note
+    const over = only(makeState(), [block('c0', 'commitment', 'Class', '2026-10-25T14:00', '2026-10-25T17:00')]);
+    expect(plan(over).groups.some((g) => g.startsWith('c0@'))).toBe(false);
+    const now = only(makeState(), [block('c0', 'commitment', 'Class', '2026-10-25T17:00', '2026-10-25T18:00')]);
+    expect(plan(now).groups.some((g) => g.startsWith('c0@'))).toBe(true);
+  });
+
+  it('holds a follow-up back until quiet hours are over, but never a planned reminder or call', () => {
+    const late = block('late', 'session', 'Night study', '2026-10-25T23:30', '2026-10-26T00:30');
+    const alarms = about(plan(only(makeState(), [late])).alarms, 'late');
+    expect(kinds(alarms)).toEqual(['lead 10-25 23:00', 'call 10-25 23:20', 'start 10-25 23:30', 'missed 10-26 07:00']);
+  });
+
+  it('follows up on a short session at its end', () => {
+    const short = block('short', 'session', 'Quran', '2026-10-25T18:00', '2026-10-25T18:15');
+    expect(kinds(about(plan(only(makeState(), [short])).alarms, 'short')).at(-1)).toBe('missed 10-25 18:15');
+  });
+});
+
+describe('what the phone does by itself: your own reminders', () => {
+  it('calls once at the time you said', () => {
+    const state = makeState({ reminders: [reminder('r1', 'Call Ammi', '18:45', { on_date: '2026-10-25', weekdays: [] })] });
+    const mine = plan(state).alarms.filter((a) => a.reminder_id === 'r1');
+    expect(kinds(mine)).toEqual(['custom_call 10-25 18:45']);
+    expect(mine[0]).toMatchObject({ mode: 'call', strong: true, title: 'Call Ammi', about: 'note' });
+    // over: nothing more, but its note stays for the day
+    const later = plan(state, new Date(utc('2026-10-25T19:00')));
+    expect(later.alarms.filter((a) => a.reminder_id === 'r1')).toEqual([]);
+    expect(later.groups).toContain(mine[0].group);
+    expect(plan(state, new Date(utc('2026-10-27T19:00'))).groups).not.toContain(mine[0].group);
+  });
+
+  it('repeats on its days, and stops when switched off', () => {
+    const r = reminder('r2', 'Take medicine', '09:00', { mode: 'notify', weekdays: [1, 5] });
+    const state = makeState({ reminders: [r] });
+    const mine = plan(state).alarms.filter((a) => a.reminder_id === 'r2');
+    expect(kinds(mine)).toEqual(['custom 10-26 09:00', 'custom 10-30 09:00', 'custom 11-02 09:00', 'custom 11-06 09:00']);
+    expect(mine[0]).toMatchObject({ mode: 'notify', title: 'Take medicine' });
+    expect(mine[0].buttons.map((b) => b.id)).toEqual(['ok', 'again']);
+    r.enabled = false;
+    expect(plan(state).alarms.filter((a) => a.reminder_id === 'r2')).toEqual([]);
+  });
+
+  it('can tell the schedule: the rest of today, or tomorrow when today is over', () => {
+    const state = makeState({
+      reminders: [reminder('noon', 'My day', '17:30', { about: 'schedule', mode: 'notify' }), reminder('night', 'My day', '22:00', { about: 'schedule' })],
+    });
+    const { alarms } = plan(state);
+    const [first] = alarms.filter((a) => a.reminder_id === 'noon');
+    expect(first.body).toBe('6:00 PM  Cloud Data Engineering labs');
+    const [night] = alarms.filter((a) => a.reminder_id === 'night');
+    expect(night).toMatchObject({ about: 'day', date: '2026-10-26' });
+    expect(night.body).toBe('2 things tomorrow, first at 2:00 PM');
+  });
+});
+
+describe('what the phone does by itself: the day', () => {
+  it('calls every morning with something on the calendar to tell the day', () => {
+    const daily = plan(makeState()).alarms.filter((a) => a.kind === 'daily_call');
+    expect(kinds(daily)).toEqual(['daily_call 10-26 08:00']);
+    expect(daily[0]).toMatchObject({ mode: 'call', strong: true, unless_answered: false, about: 'day', date: '2026-10-26', title: 'Your plan for today', body: '2 things today, first at 2:00 PM' });
+    const off = makeState();
+    off.profile.daily_call_at = null;
+    expect(plan(off).alarms.some((a) => a.kind === 'daily_call')).toBe(false);
+  });
+
+  it('writes the day in the morning note', () => {
+    const notes = plan(makeState()).alarms.filter((a) => a.kind === 'briefing');
+    expect(kinds(notes)).toEqual(['briefing 10-26 07:30']);
+    expect(notes[0]).toMatchObject({ mode: 'notify', quiet: true, title: 'Good morning, Abdullah' });
+    expect(notes[0].body).toBe('2:00 PM  Training class\n8:00 PM  Finish AI Agent portfolio project');
+  });
+
+  it('looks back and ahead in the evening', () => {
+    const evenings = plan(makeState()).alarms.filter((a) => a.kind === 'evening');
+    expect(kinds(evenings)).toEqual(['evening 10-25 21:30', 'evening 10-26 21:30']);
+    expect(evenings[0].title).toBe('1 of 2 sessions done today');
+    expect(evenings[0].body).toBe('1 h of deep work.\nTomorrow: 2:00 PM Training class, 8:00 PM Finish AI Agent portfolio project');
+    expect(evenings[1].body).toContain('Nothing planned for tomorrow');
+  });
+
+  it('warns before a deadline: a week, three days, one day, and on the day', () => {
+    const state = makeState();
+    state.goals[0].deadline = '2026-11-02';
+    const notes = plan(state).alarms.filter((a) => a.kind === 'deadline');
+    expect(kinds(notes)).toEqual(['deadline 10-26 09:00', 'deadline 10-30 09:00', 'deadline 11-01 09:00', 'deadline 11-02 09:00']);
+    expect(notes.map((n) => n.title)).toEqual([
+      'Finish AI Agent portfolio project is due in 7 days',
+      'Finish AI Agent portfolio project is due in 3 days',
+      'Finish AI Agent portfolio project is due tomorrow',
+      'Finish AI Agent portfolio project is due today',
+    ]);
+    expect(notes[0].body).toContain('2 of 5 steps done');
+    state.goals[0].status = 'done';
+    expect(plan(state).alarms.some((a) => a.kind === 'deadline')).toBe(false);
+  });
+
+  it('syncs quietly every day, and asks to be opened when it could not for two weeks', () => {
+    const { alarms } = plan(makeState());
+    const syncs = alarms.filter((a) => a.kind === 'sync');
+    expect(syncs).toHaveLength(14);
+    expect(syncs.every((a) => a.mode === 'silent')).toBe(true);
+    // before the day starts
+    expect(syncs.every((a) => localTime(a.at, TZ) > '03:00' && localTime(a.at, TZ) < '06:00')).toBe(true);
+    const refresh = alarms.filter((a) => a.kind === 'refresh');
+    expect(kinds(refresh)).toEqual(['refresh 11-07 18:00']);
+  });
+});
+
+describe('what the phone is told', () => {
+  it('stays silent with notifications off', () => {
+    const state = makeState({ reminders: [reminder('r1', 'Water', '18:00')] });
+    state.profile.notifications_enabled = false;
+    expect(plan(state)).toMatchObject({ alarms: [], groups: [] });
+  });
+
+  it('hides titles', () => {
+    const state = makeState({ reminders: [reminder('r1', 'Doctor', '18:00')] });
+    state.profile.hide_titles = true;
+    const text = JSON.stringify(plan(state).alarms.map((a) => [a.title, a.body]));
+    for (const secret of ['Cloud', 'Training', 'AI Agent', 'Doctor']) expect(text).not.toContain(secret);
+    expect(about(plan(state).alarms, 's_sun25')[0].title).toBe('Focus session in {in}');
+  });
+
+  it('speaks Roman Urdu', () => {
+    const state = makeState();
+    state.profile.language = 'ur-Latn';
+    const mine = about(plan(state).alarms, 's_sun25');
+    expect(mine[0].title).toBe('Cloud Data Engineering labs {in} mein');
+    expect(mine[2].title).toBe('Cloud Data Engineering labs ka waqt ho gaya');
+    expect(mine[2].buttons.map((b) => b.label)).toEqual(['Shuru karein', '10 minute baad', 'Aaj nahi']);
+    expect(plan(state).settings.words.answer).toBe('Uthayein');
+  });
+
+  it('writes times the way the phone does', () => {
+    const lead = about(plan(makeState(), NOW, { ...OPTIONS, h24: true }).alarms, 's_sun25')[0];
+    expect(lead.body).toContain('18:00–19:00');
+  });
+
+  it('gives every alarm its own name, a use-by time and no more than three buttons', () => {
+    const state = makeState({ reminders: [reminder('r1', 'Water', '18:00'), reminder('r2', 'Walk', '18:00', { mode: 'notify' })] });
+    state.goals[0].deadline = '2026-11-02';
+    const { alarms, groups } = plan(state);
+    expect(new Set(alarms.map((a) => a.id)).size).toBe(alarms.length);
+    for (const a of alarms) {
+      expect(a.id.length).toBeLessThanOrEqual(120);
+      expect(a.id).not.toContain('#');
+      expect(a.until).toBeGreaterThan(a.at);
+      expect(a.buttons.length).toBeLessThanOrEqual(3);
+      expect(a.buttons.every((b) => b.id && b.label)).toBe(true);
+      if (a.mode !== 'silent') expect(a.title).toBeTruthy();
+      if (a.group) expect(groups).toContain(a.group);
+    }
+  });
+
+  it('has every word the phone side asks for, in both languages', () => {
+    const native = ['h', 'h1', 'min', 'calling', 'answer', 'decline', 'later', 'connecting', 'hang_up', 'missed', 'missed_again', 'busy', 'call_back', 'ok', 'snoozed', 'reminding', 'skipped', 'done', 'extended', 'finish', 'extend'];
+    for (const words of Object.values(PHONE_WORDS)) {
+      expect(Object.keys(words).sort()).toEqual([...native].sort());
+      for (const key of ['snoozed', 'reminding', 'extended'] as const) expect(words[key]).toContain('{time}');
+    }
+  });
+
+  it('stays the same when nothing changed, so the phone is left alone', () => {
+    const later = new Date(NOW.getTime() + 60_000);
+    const strip = (p: ReturnType<typeof plan>) => p.alarms.filter((a) => a.kind !== 'sync' && a.kind !== 'refresh');
+    expect(strip(plan(makeState(), later))).toEqual(strip(plan(makeState())));
+  });
+
+  it('works in the zone you live in, also when the clocks change', () => {
+    // New York goes back an hour on 1 November 2026
+    const state = makeState({ commitments: [commitment('c1', 'Class', [0], '10:00', 60)], reminders: [reminder('r', 'Water', '09:00', { mode: 'notify' })], blocks: [] });
+    state.profile.timezone = 'America/New_York';
+    const mine = plan(state).alarms.filter((a) => a.reminder_id === 'r');
+    expect(new Set(mine.map((a) => localTime(a.at, 'America/New_York')))).toEqual(new Set(['09:00']));
+  });
+});

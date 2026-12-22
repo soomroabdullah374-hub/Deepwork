@@ -1,8 +1,9 @@
 // This phone's DeepWork account. There is no sign-in screen: the first time the app is
 // used it creates a private account for the phone, with a random address and password
 // kept in the phone's secure storage, and signs back in with them whenever the session
-// runs out. The session cookie lives in secure storage too; the 15-minute JWT lives in
-// memory and is refreshed through the API before it runs out.
+// runs out. The session lives in secure storage too; the one-hour JWT lives in memory and is
+// refreshed through the API before it runs out. A saved account counts as signed in at once:
+// the app opens and reminds without waiting for the network.
 
 import * as Crypto from 'expo-crypto';
 import { useSyncExternalStore } from 'react';
@@ -51,7 +52,7 @@ export function getAuth(): AuthSnapshot {
   return snapshot;
 }
 
-/** Run when this phone's account is forgotten (clear caches, notifications…). */
+/** Run when this phone's account is forgotten or replaced (what was saved for it must go). */
 export function onAccountReset(handler: () => void | Promise<void>): () => void {
   resetHandlers.add(handler);
   return () => resetHandlers.delete(handler);
@@ -67,11 +68,18 @@ function decodeExp(token: string): number {
   }
 }
 
+const reset = async () => {
+  for (const h of resetHandlers) await Promise.resolve(h()).catch(() => undefined);
+};
+
 async function save(result: AuthResult) {
+  const replaced = snapshot.user !== null && snapshot.user.id !== result.user.id;
+  // A phone that can't write these down signs in again next time; that is no reason to stop now.
+  await setItem(SESSION_KEY, result.session).catch(() => undefined);
+  await setItem(USER_KEY, JSON.stringify(result.user)).catch(() => undefined);
   session = result.session;
   jwt = { token: result.jwt, exp: decodeExp(result.jwt) };
-  await setItem(SESSION_KEY, result.session);
-  await setItem(USER_KEY, JSON.stringify(result.user));
+  if (replaced) await reset();
   set({ status: 'signed_in', user: result.user });
 }
 
@@ -143,24 +151,26 @@ export async function getToken(force = false): Promise<string> {
   return refresh();
 }
 
-/** Restore this phone's account on launch. Offline launches keep the cached user. */
-export async function bootstrap(): Promise<void> {
-  session = await getItem(SESSION_KEY).catch(() => null);
-  let user: AuthUser | null = null;
-  try {
-    user = JSON.parse((await getItem(USER_KEY).catch(() => null)) ?? 'null') as AuthUser | null;
-  } catch {
-    user = null;
-  }
-  if (!session && !(await loadCredentials())) {
-    set({ status: 'signed_out', user: null });
-    return;
-  }
-  try {
-    await refresh();
-  } catch {
+let starting: Promise<void> | null = null;
+
+/** Restore this phone's account on launch, once. The network is used in the background. */
+export function bootstrap(): Promise<void> {
+  starting ??= (async () => {
+    session = await getItem(SESSION_KEY).catch(() => null);
+    let user: AuthUser | null = null;
+    try {
+      user = JSON.parse((await getItem(USER_KEY).catch(() => null)) ?? 'null') as AuthUser | null;
+    } catch {
+      user = null;
+    }
+    if (!session && !(await loadCredentials())) {
+      set({ status: 'signed_out', user: null });
+      return;
+    }
     set({ status: 'signed_in', user });
-  }
+    refresh().catch(() => undefined);
+  })();
+  return starting;
 }
 
 /** First run (or after deleting everything): create this phone's account and sign in. */
@@ -177,5 +187,5 @@ export async function forgetAccount() {
   await removeItem(SESSION_KEY).catch(() => undefined);
   await removeItem(USER_KEY).catch(() => undefined);
   set({ status: 'signed_out', user: null });
-  for (const h of resetHandlers) await Promise.resolve(h()).catch(() => undefined);
+  await reset();
 }

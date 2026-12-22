@@ -104,7 +104,7 @@ internal class Words(settings: JSONObject) {
     val h = TimeUnit.MINUTES.toHours(minutes)
     val m = minutes - TimeUnit.HOURS.toMinutes(h)
     return listOfNotNull(
-      if (h > 0) "$h ${this["h"]}" else null,
+      if (h > 0) "$h ${this[if (h == 1L) "h1" else "h"]}" else null,
       if (m > 0 || h == 0L) "$m ${this["min"]}" else null,
     ).joinToString(" ")
   }
@@ -112,6 +112,7 @@ internal class Words(settings: JSONObject) {
   private companion object {
     val ENGLISH = mapOf(
       "h" to "h",
+      "h1" to "h",
       "min" to "min",
       "calling" to "DeepWork is calling",
       "answer" to "Answer",

@@ -1,58 +1,163 @@
-// Reminder calls (Android, see android/): exact alarms that ring the phone like an
-// incoming call, a ringing screen over the lock screen, and Answer opening the app's call
-// screen at deepwork://call/<session id>. No phone number is involved and nothing leaves
-// the phone. Elsewhere (iOS, web) every function does nothing.
+// The phone side of DeepWork (Android, see android/): it is given the plan (src/lib/plan.ts)
+// and by itself shows every reminder and rings every call when it is due, with the app closed
+// and without internet. It also remembers what happened, keeps the buttons that were pressed
+// while the app was closed, and can say what on this phone stands in the way.
+// Elsewhere (iOS, a browser) nothing here does anything.
 
 import { requireOptionalNativeModule } from 'expo';
 import { Platform } from 'react-native';
+import type { PhoneAlarm, PhonePlan } from '../../src/lib/plan';
 
-export interface CallSpec {
-  /** The session the call is about. */
+/** What became of a reminder or call. */
+export type RingWhat =
+  | 'shown' | 'hidden' // a reminder; hidden: notifications are off
+  | 'rang' | 'answered' | 'declined' | 'missed' | 'later' | 'ended' | 'failed' | 'busy' | 'together'
+  | 'pressed' | 'opened' | 'not_needed' | 'synced'
+  | 'late' | 'phone_off' | 'blocked'; // blocked: the phone did not let it go off in time
+
+export interface RingEntry {
   id: string;
-  /** When it rings, epoch ms. */
-  at: number;
-  /** Caller name on the ringing screen. */
+  kind: PhoneAlarm['kind'];
+  mode: PhoneAlarm['mode'];
   title: string;
-  body: string;
+  /** When it was planned for, and when this happened (epoch ms). */
+  due: number;
+  when: number;
+  what: RingWhat;
+  note?: string;
 }
 
-interface NativeCalls {
-  schedule(calls: CallSpec[]): void;
-  cancel(id: string): void;
-  ringIn(seconds: number, call: Omit<CallSpec, 'at'>): void;
-  stopRinging(id: string): void;
-  canRingFullScreen(): boolean;
-  openFullScreenSettings(): void;
+/** A button pressed on a reminder while the app was closed. */
+export interface PressedButton {
+  id: string;
+  type: 'snooze' | 'skip' | 'finish' | 'extend';
+  block_id: string;
+  at: number;
+  minutes?: number;
 }
 
-const native = Platform.OS === 'android' ? requireOptionalNativeModule<NativeCalls>('DeepworkCall') : null;
+type Channel = 'ok' | 'silent' | 'none';
 
-/** This build can ring (Android with the native module). */
-export const callsAvailable = native !== null;
-
-/** Replaces every waiting call with these. */
-export function scheduleCalls(calls: CallSpec[]): void {
-  native?.schedule(calls);
+export interface PhoneChecks {
+  notifications: boolean;
+  reminders_channel: Channel;
+  calls_channel: Channel;
+  exact_alarms: boolean;
+  /** Not held back to save battery. */
+  battery: boolean;
+  /** "Restricted" in Android's own battery page for the app. */
+  restricted: boolean;
+  full_screen: boolean;
+  microphone: boolean;
+  maker: 'vivo' | 'xiaomi' | 'oppo' | 'huawei' | 'samsung' | 'other';
+  /** Vivo's own switches; missing when the phone does not tell. */
+  popups?: boolean;
+  lock_screen?: boolean;
+  ringer: 'normal' | 'vibrate' | 'silent';
+  ring_volume: number;
+  media_volume: number;
+  do_not_disturb: boolean;
+  bucket?: string;
+  /** When the phone was last switched on (epoch ms). */
+  started_at: number;
+  /** Alarms set with Android right now. */
+  armed: number;
 }
 
-export function cancelCall(id: string): void {
-  native?.cancel(id);
+export type SettingPage =
+  | 'notifications' | 'reminders_channel' | 'calls_channel' | 'exact_alarms' | 'battery' | 'full_screen' | 'sound' | 'do_not_disturb'
+  | 'voice' | 'popups' | 'lock_screen' | 'autostart' | 'background_power' | 'app';
+
+export interface CurrentCall {
+  phase: 'ringing' | 'answered';
+  alarm: PhoneAlarm;
 }
 
-/** Rings in `seconds` (the test call). */
-export function ringIn(seconds: number, call: Omit<CallSpec, 'at'>): void {
-  native?.ringIn(seconds, call);
+interface NativePhone {
+  setPlan(json: string): number;
+  goOffIn(seconds: number, alarm: string): void;
+  callNow(alarm: string): void;
+  currentCall(): string | null;
+  callReady(): void;
+  endCall(url: string | null): void;
+  history(): string;
+  queue(): string;
+  dequeue(ids: string[]): void;
+  checks(): string;
+  openSetting(name: string): 'page' | 'app' | 'none';
+  showFocus(session: string): void;
+  hideFocus(): void;
+  clear(): void;
+  askNotifications(): Promise<{ granted: boolean; canAskAgain: boolean }>;
+  pushToken(): Promise<string>;
+  addListener(event: 'onChange', listener: (e: { what: 'log' | 'queue' | 'call' }) => void): { remove(): void };
 }
 
-export function stopRinging(id: string): void {
-  native?.stopRinging(id);
+const native = Platform.OS === 'android' ? requireOptionalNativeModule<NativePhone>('DeepworkCall') : null;
+
+/** This phone can remind and ring by itself (Android). */
+export const phoneAvailable = native !== null;
+
+const read = <T>(json: string | null | undefined, otherwise: T): T => {
+  try {
+    return json ? (JSON.parse(json) as T) : otherwise;
+  } catch {
+    return otherwise;
+  }
+};
+
+/** Replaces everything that is waiting. Returns how many alarms are set. */
+export const setPlan = (plan: PhonePlan): number => native?.setPlan(JSON.stringify(plan)) ?? 0;
+
+/** Goes off in `seconds`, exactly as something in the plan would (the tests in Settings). */
+export const goOffIn = (seconds: number, alarm: PhoneAlarm): void => native?.goOffIn(seconds, JSON.stringify(alarm));
+
+/** Talk now, without ringing first. */
+export const callNow = (alarm: PhoneAlarm): void => native?.callNow(JSON.stringify(alarm));
+
+export const currentCall = (): CurrentCall | null => read<CurrentCall | null>(native?.currentCall(), null);
+
+/** The conversation is on screen. */
+export const callReady = (): void => native?.callReady();
+
+/** Hangs up. With a url ("deepwork://focus/…") the app opens there, after unlocking. */
+export const endCall = (url: string | null = null): void => native?.endCall(url);
+
+/** What happened to the last 200 reminders and calls, oldest first. */
+export const ringHistory = (): RingEntry[] => read<RingEntry[]>(native?.history(), []);
+
+export const pressedButtons = (): PressedButton[] => read<PressedButton[]>(native?.queue(), []);
+export const forgetPressed = (ids: string[]): void => native?.dequeue(ids);
+
+/** What on this phone could keep it from ringing; null where there is nothing to check. */
+export const phoneChecks = (): PhoneChecks | null => read<PhoneChecks | null>(native?.checks(), null);
+
+/** Opens a page of the phone's settings. `app`: only DeepWork's own page could be opened. */
+export const openSetting = (page: SettingPage): 'page' | 'app' | 'none' => native?.openSetting(page) ?? 'none';
+
+/** The countdown in the notification shade while a session runs. */
+export const showFocus = (session: { block_id: string; title: string; body: string; ends_at: number }): void =>
+  native?.showFocus(JSON.stringify(session));
+export const hideFocus = (): void => native?.hideFocus();
+
+/** Nothing may ring or show any more (all data was deleted). */
+export const clearPhone = (): void => native?.clear();
+
+/** Asks to show notifications. Android stops asking after two refusals: then only its settings page helps. */
+export async function askNotifications(): Promise<{ granted: boolean; canAskAgain: boolean }> {
+  return native ? await native.askNotifications() : { granted: false, canAskAgain: false };
 }
 
-/** Android 14+ needs the user's OK to ring over the lock screen. */
-export function canRingFullScreen(): boolean {
-  return native?.canRingFullScreen() ?? true;
+/** This phone's address for the server's backup alarms, or null (no Google services, no internet). */
+export async function pushToken(): Promise<string | null> {
+  try {
+    return (await native?.pushToken()) ?? null;
+  } catch {
+    return null;
+  }
 }
 
-export function openFullScreenSettings(): void {
-  native?.openFullScreenSettings();
+export function onPhoneChange(listener: (what: 'log' | 'queue' | 'call') => void): () => void {
+  const subscription = native?.addListener('onChange', (e) => listener(e.what));
+  return () => subscription?.remove();
 }
