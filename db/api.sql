@@ -504,8 +504,8 @@ begin
                                    then least(v_min, round(extract(epoch from now() - started_at) / 60)::int) else v_min end))),
              rating = coalesce((p ->> 'rating')::smallint, rating),
              note = case when p ? 'note' then nullif(left(btrim(coalesce(p ->> 'note', '')), 280), '') else note end,
-             period = case when now() > lower(period) + interval '1 minute' and now() < upper(period)
-                           then tstzrange(lower(period), now(), '[)') else period end
+             period = case when now() >= lower(period) and now() < upper(period)
+                           then tstzrange(lower(period), greatest(now(), lower(period) + interval '1 second'), '[)') else period end
        where id = p_id returning * into b;
     when 'skip' then
       update calendar_blocks set status = 'skipped', note = nullif(left(coalesce(p ->> 'reason', ''), 280), '')

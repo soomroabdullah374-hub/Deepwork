@@ -109,6 +109,14 @@ begin
   update calendar_blocks set period = tstzrange(now() - interval '1 day 20 minutes', now() - interval '1 day', '[)'),
          slot_start = slot_start - interval '1 day', started_at = started_at - interval '1 day' where id = (b ->> 'id')::uuid;
 
+  -- finished in its first minute (started by mistake): it must not hold the hour
+  b := start_focus('{"minutes":60,"title":"Oops"}');
+  r := block_action((b ->> 'id')::uuid, 'finish');
+  assert r ->> 'status' = 'done' and (r ->> 'ends_at')::timestamptz <= now() + interval '1 second', format('FAIL F6: kept the hour %s', r);
+  delete from commitments where title = 'Oops' and user_id = current_uid();
+  delete from calendar_blocks where id = (b ->> 'id')::uuid;
+  raise notice 'PASS F6: a session finished right away gives its whole time back';
+
   -- F7: a session started early or late moves to when it was started
   r := create_goal(jsonb_build_object('title', 'Learn Kotlin', 'deadline', (v_today + 40)::text,
          'rule', '{"weekdays":[0,1,2,3,4,5,6],"start_time":"11:00","duration_min":60}'::jsonb));
