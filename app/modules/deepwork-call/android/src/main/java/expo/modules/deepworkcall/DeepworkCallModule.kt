@@ -1,80 +1,93 @@
 package expo.modules.deepworkcall
 
-import android.app.NotificationManager
+import android.Manifest
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.os.Build
-import android.provider.Settings
+import com.google.firebase.messaging.FirebaseMessaging
+import expo.modules.interfaces.permissions.Permissions
+import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
-import expo.modules.kotlin.records.Field
-import expo.modules.kotlin.records.Record
-
-/** A call from JS: { id, at (epoch ms), title, body }. */
-class CallSpec : Record {
-  @Field
-  val id: String = ""
-
-  @Field
-  val at: Double = 0.0
-
-  @Field
-  val title: String = "DeepWork"
-
-  @Field
-  val body: String = ""
-
-  fun toCall(ringAt: Long = at.toLong()) = ScheduledCall(id, ringAt, title, body)
-}
+import org.json.JSONObject
 
 /**
- * Reminder calls: the phone rings like an incoming call (no phone number, nothing leaves
- * the phone) when a session's reminder went unanswered, and Answer opens the app's call
- * screen at deepwork://call/<session id>.
+ * The app's hands on this phone: it hands over its plan as JSON, and this side rings, shows and
+ * remembers. See index.ts for what each function takes and gives.
  */
 class DeepworkCallModule : Module() {
   private val context: Context
-    get() = appContext.reactContext ?: throw IllegalStateException("The app is not ready")
+    get() = appContext.reactContext?.applicationContext ?: throw IllegalStateException("The app is not ready")
 
   override fun definition() = ModuleDefinition {
     Name("DeepworkCall")
+    Events("onChange")
 
-    // Replaces every waiting call with these.
-    Function("schedule") { calls: List<CallSpec> ->
-      CallScheduler.replaceAll(context, calls.filter { it.id.isNotEmpty() }.map { it.toCall() })
+    OnCreate {
+      Bridge.listener = { sendEvent("onChange", mapOf("what" to it)) }
+      Notes.channels(context)
     }
 
-    Function("cancel") { id: String ->
-      CallScheduler.cancel(context, id)
-      CallNotifier.stop(context, id)
+    OnDestroy {
+      Bridge.listener = null
     }
 
-    // A call that rings in `seconds` (the test call in Settings).
-    Function("ringIn") { seconds: Double, call: CallSpec ->
-      CallScheduler.add(context, call.toCall(System.currentTimeMillis() + (seconds * 1000).toLong()))
+    Function("setPlan") { json: String ->
+      val plan = JSONObject(json)
+      val groups = plan.optJSONArray("groups")?.let { list -> (0 until list.length()).map { list.getString(it) }.toSet() } ?: emptySet()
+      Alarms.catchUp(context, ring = false)
+      Store.setPlan(context, plan.getJSONArray("alarms"), plan.getJSONObject("settings"), groups)
+      Alarms.arm(context)
+      Notes.hideOthers(context, groups)
+      Store.armed(context).size
     }
 
-    Function("stopRinging") { id: String ->
-      CallNotifier.stop(context, id)
+    // The same as anything in the plan, some seconds from now (the tests in Settings).
+    Function("goOffIn") { seconds: Double, json: String ->
+      val alarm = Alarm.parse(json).again(Clock.now() + (seconds * 1000).toLong(), "t")
+      Store.add(context, alarm)
+      Alarms.arm(context)
     }
 
-    // Android 14+ asks the user before an app may ring over the lock screen.
-    Function("canRingFullScreen") {
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-        context.getSystemService(NotificationManager::class.java)?.canUseFullScreenIntent() ?: true
+    // A conversation without ringing first.
+    Function("callNow") { json: String ->
+      context.startActivity(CallActivity.intent(context, Alarm.parse(json), answer = true))
+    }
+
+    Function("currentCall") { CallActivity.state() }
+    Function("callReady") { CallActivity.ready() }
+    Function("endCall") { url: String? -> CallActivity.end(url) }
+
+    Function("history") { Store.history(context) }
+    Function("queue") { Store.queue(context) }
+    Function("dequeue") { ids: List<String> -> Store.dequeue(context, ids.toSet()) }
+
+    Function("checks") { Checks.read(context).toString() }
+    Function("openSetting") { name: String -> Checks.open(context, name) }
+
+    Function("showFocus") { json: String -> Notes.focus(context, JSONObject(json)) }
+    Function("hideFocus") { Notes.hideFocus(context) }
+
+    // The account was deleted: nothing may ring or show any more.
+    Function("clear") {
+      Alarms.clear(context)
+      Store.clear(context)
+      Notes.hideAll(context)
+    }
+
+    AsyncFunction("askNotifications") { promise: Promise ->
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        Permissions.askForPermissionsWithPermissionsManager(appContext.permissions, promise, Manifest.permission.POST_NOTIFICATIONS)
       } else {
-        true
+        val on = Notes.allowed(context)
+        promise.resolve(mapOf("granted" to on, "canAskAgain" to false, "status" to if (on) "granted" else "denied", "expires" to "never"))
       }
     }
 
-    Function("openFullScreenSettings") {
-      val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-        Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:${context.packageName}"))
-      } else {
-        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-      }
-      context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    // This phone's address for the server's backup reminders.
+    AsyncFunction("pushToken") { promise: Promise ->
+      FirebaseMessaging.getInstance().token
+        .addOnSuccessListener { promise.resolve(it) }
+        .addOnFailureListener { promise.reject("ERR_PUSH_TOKEN", it.message, it) }
     }
   }
 }

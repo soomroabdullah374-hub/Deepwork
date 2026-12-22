@@ -1,0 +1,9 @@
+<resources>
+  <!-- React Native's activity needs an AppCompat theme; dark from the first frame, like the call. -->
+  <style name="DeepworkCallTheme" parent="Theme.AppCompat.NoActionBar">
+    <item name="android:windowBackground">@color/deepwork_call_background</item>
+    <item name="android:statusBarColor">@color/deepwork_call_background</item>
+    <item name="android:navigationBarColor">@color/deepwork_call_background</item>
+  </style>
+  <color name="deepwork_call_background">#141413</color>
+</resources>

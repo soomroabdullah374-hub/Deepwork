@@ -1,0 +1,459 @@
+package expo.modules.deepworkcall
+
+import android.app.AlarmManager
+import android.app.Application
+import android.app.Notification
+import android.app.NotificationManager
+import android.content.Context
+import android.content.Intent
+import android.media.AudioManager
+import android.os.Looper
+import android.os.SystemClock
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowAlarmManager
+import java.time.Duration
+
+/** Android 11 (the phones DeepWork was first made for) and 14, which is much stricter. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [30, 34], application = Application::class)
+class PhoneTest {
+  private val app: Application get() = RuntimeEnvironment.getApplication()
+  private val alarms get() = shadowOf(app.getSystemService(AlarmManager::class.java))
+  private val notes get() = shadowOf(app.getSystemService(NotificationManager::class.java))
+  private val now get() = Clock.now()
+  private val evening = 1_798_000_000_000L // some evening; every test starts here
+
+  @Before
+  fun start() {
+    SystemClock.setCurrentTimeMillis(evening)
+    Clock.now = SystemClock::uptimeMillis
+    ShadowAlarmManager.setCanScheduleExactAlarms(true)
+    Notes.channels(app)
+  }
+
+  @After
+  fun stop() {
+    RingService.ringing?.let { RingService.decline(app, it) }
+    Alarms.clear(app)
+    Store.clear(app)
+  }
+
+  private fun alarm(id: String, inMin: Int, mode: String = "notify", change: JSONObject.() -> Unit = {}): JSONObject =
+    JSONObject()
+      .put("id", id)
+      .put("kind", if (mode == "call") "call" else "lead")
+      .put("mode", mode)
+      .put("at", evening + inMin * MINUTE)
+      .put("until", evening + 40 * MINUTE)
+      .put("starts_at", evening + 40 * MINUTE)
+      .put("title", "Exam prep")
+      .put("body", "Starts in {in}")
+      .put("url", "deepwork://today")
+      .put("group", "b1@1")
+      .put("block_id", "b1")
+      .put("strong", true)
+      .apply(change)
+
+  private fun plan(vararg alarms: JSONObject, settings: JSONObject = JSONObject(), groups: Set<String> = setOf("b1@1", "b2@1")) {
+    Store.setPlan(app, JSONArray(alarms.toList()), settings, groups)
+    Alarms.arm(app)
+  }
+
+  /** Time passes; alarms that come due are delivered as Android would. */
+  private fun pass(minutes: Int, seconds: Int = 0) {
+    val end = now + minutes * MINUTE + seconds * 1000
+    while (true) {
+      val next = alarms.scheduledAlarms.filter { it.triggerAtTime <= end }.minByOrNull { it.triggerAtTime } ?: break
+      if (next.triggerAtTime > now) shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(next.triggerAtTime - now))
+      val intent = shadowOf(next.operation).savedIntent
+      app.getSystemService(AlarmManager::class.java).cancel(next.operation!!)
+      AlarmReceiver().onReceive(app, intent)
+      startServices()
+    }
+    if (end > now) shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(end - now))
+  }
+
+  /** Robolectric only records service starts, so the ringing one is run here. */
+  private fun startServices() {
+    while (true) {
+      val intent = shadowOf(app).nextStartedService ?: break
+      started += intent.component?.className.orEmpty().substringAfterLast('.')
+      if (intent.component?.className == RingService::class.java.name) {
+        Robolectric.buildService(RingService::class.java, intent).create().startCommand(0, 1)
+      }
+    }
+  }
+
+  private val started = mutableListOf<String>()
+  private val history get() = JSONArray(Store.history(app)).objects().map { "${it.text("id")} ${it.text("what")}" }
+  private val queue get() = JSONArray(Store.queue(app)).objects().map { "${it.text("type")} ${it.text("block_id")} ${it.optInt("minutes")}" }
+
+  private val shown: List<Notification> get() = notes.allNotifications.filter { it.channelId == Notes.REMINDERS || it.channelId == Notes.UPDATES }
+  private fun Notification.title() = extras.getCharSequence(Notification.EXTRA_TITLE).toString()
+  private fun Notification.text() = extras.getCharSequence(Notification.EXTRA_TEXT).toString()
+  private fun Notification.press(label: String) {
+    val intent = shadowOf(actions.first { it.title == label }.actionIntent).savedIntent
+    ButtonReceiver().onReceive(app, intent)
+    startServices()
+  }
+
+  // ----- setting alarms -------------------------------------------------------------------------
+
+  @Test
+  fun `every alarm in the plan is set with Android, strong ones as alarm clocks`() {
+    plan(alarm("a", 10), alarm("b", 20) { put("strong", false) }, alarm("c", 30, "call"))
+    val set = alarms.scheduledAlarms.sortedBy { it.triggerAtTime }
+    assertEquals(listOf(10, 20, 30), set.map { ((it.triggerAtTime - evening) / MINUTE).toInt() })
+    assertEquals(listOf(true, false, true), set.map { it.alarmClockInfo != null })
+    assertTrue(set.all { it.type == AlarmManager.RTC_WAKEUP })
+  }
+
+  @Test
+  @Config(sdk = [34])
+  fun `without the exact alarm permission they are still set, if less exactly`() {
+    ShadowAlarmManager.setCanScheduleExactAlarms(false)
+    plan(alarm("a", 10), alarm("c", 30, "call"))
+    assertEquals(2, alarms.scheduledAlarms.size)
+    assertFalse(Checks.read(app).getBoolean("exact_alarms"))
+  }
+
+  @Test
+  fun `two alarms in the same minute both go off`() {
+    plan(alarm("a", 10), alarm("z", 10) { put("group", "b2@1") })
+    pass(10)
+    assertEquals(2, shown.size)
+  }
+
+  @Test
+  fun `one that came due while the phone was starting goes off at once`() {
+    plan(alarm("a", 10))
+    held(10)
+    SystemReceiver().onReceive(app, Intent(Intent.ACTION_BOOT_COMPLETED))
+    pass(0)
+    assertEquals(listOf("a shown"), history)
+  }
+
+  @Test
+  fun `a new plan takes the old alarms away`() {
+    plan(alarm("a", 10), alarm("b", 20))
+    plan(alarm("b", 20), alarm("c", 25))
+    assertEquals(listOf(20, 25), alarms.scheduledAlarms.map { ((it.triggerAtTime - evening) / MINUTE).toInt() }.sorted())
+  }
+
+  @Test
+  fun `after a restart every alarm is set again`() {
+    plan(alarm("a", 10), alarm("b", 20))
+    alarms.scheduledAlarms.toList().forEach { app.getSystemService(AlarmManager::class.java).cancel(it.operation!!) }
+    SystemReceiver().onReceive(app, Intent(Intent.ACTION_BOOT_COMPLETED))
+    assertEquals(2, alarms.scheduledAlarms.size)
+  }
+
+  @Test
+  fun `a very long plan is set in parts, nearest first`() {
+    plan(*(1..400).map { alarm("x$it", it) }.toTypedArray())
+    assertEquals(250, alarms.scheduledAlarms.size)
+    assertEquals(evening + MINUTE, alarms.scheduledAlarms.minOf { it.triggerAtTime })
+    pass(30)
+    assertEquals(evening + 280 * MINUTE, alarms.scheduledAlarms.maxOf { it.triggerAtTime })
+  }
+
+  // ----- reminders --------------------------------------------------------------------------------
+
+  @Test
+  fun `a reminder shows at its minute with the time that is left`() {
+    plan(alarm("a", 10))
+    pass(9)
+    assertEquals(0, shown.size)
+    pass(1)
+    assertEquals("Exam prep", shown.single().title())
+    assertEquals("Starts in 30 min", shown.single().text())
+    assertEquals(listOf("a shown"), history)
+  }
+
+  @Test
+  fun `the server's copy of a reminder does nothing after the phone's own`() {
+    plan(alarm("a", 10))
+    pass(10)
+    notes.setNotificationsEnabled(true)
+    app.getSystemService(NotificationManager::class.java).cancelAll()
+    Alarms.goOff(app, Store.find(app, "a")!!, "push")
+    assertEquals(0, shown.size)
+    assertEquals(listOf("a shown"), history)
+  }
+
+  @Test
+  fun `one note per session, the newest`() {
+    plan(alarm("a", 10), alarm("start", 40) { put("title", "Time for Exam prep").put("until", evening + 100 * MINUTE) })
+    pass(40)
+    assertEquals("Time for Exam prep", shown.single().title())
+  }
+
+  @Test
+  fun `the app's words are used`() {
+    val urdu = JSONObject().put("words", JSONObject().put("min", "منٹ"))
+    plan(alarm("a", 10) { put("body", "{in} میں شروع") }, settings = urdu)
+    pass(10)
+    assertEquals("30 منٹ میں شروع", shown.single().text())
+  }
+
+  @Test
+  fun `with notifications off it is written down, not lost silently`() {
+    plan(alarm("a", 10))
+    notes.setNotificationsEnabled(false)
+    pass(10)
+    assertEquals(listOf("a hidden"), history)
+  }
+
+  // ----- calls ---------------------------------------------------------------------------------------
+
+  private fun missable(change: JSONObject.() -> Unit = {}) =
+    alarm("c", 30, "call") { put("unless_answered", true); change() }
+
+  private fun seenButton(json: JSONObject) = json.put(
+    "buttons",
+    JSONArray()
+      .put(JSONObject().put("id", "ok").put("label", "I'm ready"))
+      .put(JSONObject().put("id", "again").put("label", "In 10 min"))
+      .put(JSONObject().put("id", "skip").put("label", "Skip")),
+  )
+
+  @Test
+  fun `a missed reminder is followed by a call`() {
+    plan(alarm("a", 10), missable())
+    pass(30)
+    assertEquals("c", RingService.ringing?.id)
+    val call = notes.allNotifications.single { it.channelId == Notes.CALLS }
+    assertNotNull(call.fullScreenIntent)
+    assertEquals(Notification.CATEGORY_CALL, call.category)
+    assertEquals(2, call.actions.size)
+  }
+
+  @Test
+  fun `no call when the reminder was seen`() {
+    plan(seenButton(alarm("a", 10)), missable())
+    pass(10)
+    shown.single().press("I'm ready")
+    assertEquals(0, shown.size)
+    pass(20)
+    assertNull(RingService.ringing)
+    assertEquals("c not_needed", history.last())
+  }
+
+  @Test
+  fun `a call that should always come comes`() {
+    plan(seenButton(alarm("a", 10)), alarm("c", 30, "call"))
+    pass(10)
+    shown.single().press("I'm ready")
+    pass(20)
+    assertEquals("c", RingService.ringing?.id)
+  }
+
+  @Test
+  fun `an unanswered call leaves a note and rings once more`() {
+    plan(missable())
+    pass(30, 55)
+    assertNull(RingService.ringing)
+    assertEquals("Missed call from DeepWork", shown.single().title())
+    pass(6)
+    assertEquals(listOf("c rang", "c missed", "c#2-29966697 rang", "c#2-29966697 missed").map { it.substringBefore('#') + it.substringAfterLast(' ') }, history.map { it.substringBefore('#') + it.substringAfterLast(' ') })
+    pass(10)
+    assertEquals(4, history.size)
+    assertEquals(0, alarms.scheduledAlarms.size)
+  }
+
+  @Test
+  fun `answering stops the ringing and there is no second call`() {
+    plan(missable())
+    pass(30, 5)
+    RingService.answered(app, RingService.ringing!!)
+    assertNull(RingService.ringing)
+    pass(20)
+    assertEquals(listOf("c rang", "c answered"), history)
+  }
+
+  @Test
+  fun `declining is an answer`() {
+    plan(missable())
+    pass(30, 5)
+    val call = notes.allNotifications.single { it.channelId == Notes.CALLS }
+    ButtonReceiver().onReceive(app, shadowOf(if (call.actions.size > 1) call.actions[0].actionIntent else null).savedIntent)
+    assertNull(RingService.ringing)
+    pass(20)
+    assertEquals(listOf("c rang", "c pressed", "c declined"), history)
+  }
+
+  @Test
+  fun `remind me in 10 minutes rings again`() {
+    plan(missable())
+    pass(30, 5)
+    RingService.later(app, RingService.ringing!!)
+    assertNull(RingService.ringing)
+    pass(10)
+    assertNotNull(RingService.ringing)
+    assertTrue(RingService.ringing!!.id.startsWith("c#l"))
+  }
+
+  @Test
+  fun `never rings into a real phone call`() {
+    app.getSystemService(AudioManager::class.java).mode = AudioManager.MODE_IN_CALL
+    plan(missable())
+    pass(30)
+    assertNull(RingService.ringing)
+    assertEquals("Missed call from DeepWork", shown.single().title())
+    app.getSystemService(AudioManager::class.java).mode = AudioManager.MODE_NORMAL
+    pass(5)
+    assertNotNull(RingService.ringing)
+  }
+
+  // ----- buttons ---------------------------------------------------------------------------------------
+
+  @Test
+  fun `in 10 minutes shows the reminder again and the call still comes`() {
+    plan(seenButton(alarm("a", 10)), missable())
+    pass(10)
+    shown.single().press("In 10 min")
+    assertEquals(0, shown.size)
+    pass(10)
+    assertEquals("Starts in 20 min", shown.single().text())
+    pass(10)
+    assertEquals("c", RingService.ringing?.id)
+    assertEquals(emptyList<String>(), queue)
+  }
+
+  @Test
+  fun `skip is queued for the server and silences the session`() {
+    plan(seenButton(alarm("a", 10)), missable(), alarm("start", 40))
+    pass(10)
+    shown.single().press("Skip")
+    assertEquals(listOf("skip b1 0"), queue)
+    assertTrue(started.contains("SyncService"))
+    pass(60)
+    assertNull(RingService.ringing)
+    assertEquals(0, shown.size)
+  }
+
+  @Test
+  fun `10 minutes later moves the session on the phone at once`() {
+    plan(
+      alarm("start", 40) {
+        put("title", "Time for Exam prep").put("until", evening + 100 * MINUTE)
+        put("buttons", JSONArray().put(JSONObject().put("id", "snooze").put("label", "10 min later")))
+      },
+    )
+    pass(40)
+    shown.single().press("10 min later")
+    assertEquals(listOf("snooze b1 10"), queue)
+    assertEquals(0, shown.size)
+    pass(10)
+    assertEquals("Time for Exam prep", shown.single().title())
+  }
+
+  @Test
+  fun `the app's next plan replaces what the phone added for a moved session`() {
+    plan(alarm("start", 40) { put("until", evening + 100 * MINUTE); put("buttons", JSONArray().put(JSONObject().put("id", "snooze").put("label", "Later"))) })
+    pass(40)
+    shown.single().press("Later")
+    assertEquals(1, alarms.scheduledAlarms.size)
+    plan(alarm("start2", 50) { put("group", "b1@2") }, groups = setOf("b1@2"))
+    assertEquals(listOf("start2"), Store.plan(app).map { it.id })
+    assertEquals(1, alarms.scheduledAlarms.size)
+  }
+
+  @Test
+  fun `queued buttons go once the app has sent them`() {
+    plan(seenButton(alarm("a", 10)))
+    pass(10)
+    shown.single().press("Skip")
+    val ids = JSONArray(Store.queue(app)).objects().map { it.text("id") }
+    Store.dequeue(app, ids.toSet())
+    assertEquals(emptyList<String>(), queue)
+  }
+
+  // ----- when the phone got in the way ----------------------------------------------------------------------
+
+  /** Time passes without Android delivering anything, as when the app was stopped. */
+  private fun held(minutes: Int) {
+    alarms.scheduledAlarms.toList().forEach { app.getSystemService(AlarmManager::class.java).cancel(it.operation!!) }
+    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(minutes * MINUTE))
+  }
+
+  @Test
+  fun `a reminder the phone held back is shown late if it still helps`() {
+    plan(alarm("a", 10), alarm("b", 15))
+    held(20)
+    SystemReceiver().onReceive(app, Intent(Intent.ACTION_BOOT_COMPLETED))
+    assertEquals("Starts in 20 min", shown.single().text())
+    assertEquals(listOf("a blocked", "b blocked", "b shown"), history)
+  }
+
+  @Test
+  fun `one that no longer helps is only written down`() {
+    plan(alarm("a", 10))
+    held(50)
+    SystemReceiver().onReceive(app, Intent(Intent.ACTION_BOOT_COMPLETED))
+    assertEquals(0, shown.size)
+    assertEquals(listOf("a blocked"), history)
+  }
+
+  @Test
+  fun `opening the app never rings an old call`() {
+    plan(missable())
+    held(35)
+    Alarms.catchUp(app, ring = false)
+    startServices()
+    assertNull(RingService.ringing)
+    assertEquals(listOf("c blocked"), history)
+  }
+
+  @Test
+  fun `an alarm due this very moment survives a new plan`() {
+    plan(alarm("a", 10))
+    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10 * MINUTE + 400))
+    plan(alarm("later", 30))
+    assertNotNull(Store.find(app, "a"))
+    AlarmReceiver().onReceive(app, Intent(AlarmReceiver.DUE).setData(android.net.Uri.fromParts("deepwork-alarm", "a", null)))
+    assertEquals(1, shown.size)
+  }
+
+  @Test
+  fun `reminders of sessions that are gone disappear`() {
+    plan(alarm("a", 10), alarm("z", 10) { put("group", "b2@1") })
+    pass(10)
+    assertEquals(2, shown.size)
+    Notes.hideOthers(app, setOf("b2@1"))
+    assertEquals(1, shown.size)
+  }
+
+  @Test
+  fun `deleting the account leaves nothing waiting`() {
+    plan(alarm("a", 10), alarm("b", 20))
+    Alarms.clear(app)
+    Store.clear(app)
+    assertEquals(0, alarms.scheduledAlarms.size)
+    assertEquals(emptyList<Alarm>(), Store.plan(app))
+  }
+
+  @Test
+  fun `the checks can be read on any phone`() {
+    val checks = Checks.read(app)
+    assertTrue(checks.getBoolean("notifications"))
+    assertEquals("ok", checks.getString("calls_channel"))
+    assertFalse(checks.has("popups"))
+    assertEquals("normal", checks.getString("ringer"))
+  }
+}

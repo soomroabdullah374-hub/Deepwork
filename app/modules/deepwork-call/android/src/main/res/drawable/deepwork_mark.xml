@@ -1,0 +1,15 @@
+<!-- The DeepWork mark (src/ui/DeepWorkMark.tsx, its small-size shape): the notification icon. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+  android:width="24dp"
+  android:height="24dp"
+  android:viewportWidth="100"
+  android:viewportHeight="100">
+  <path
+    android:pathData="M50,14 A36,36 0 1,1 15.76,38.88"
+    android:strokeWidth="18"
+    android:strokeLineCap="round"
+    android:strokeColor="#FFFFFFFF" />
+  <path
+    android:pathData="M19.8,20.9 a9,9 0 1,0 18,0 a9,9 0 1,0 -18,0"
+    android:fillColor="#FFFFFFFF" />
+</vector>
