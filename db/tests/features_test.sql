@@ -171,6 +171,34 @@ begin
   assert r ->> 'status' = 'planned' and r ->> 'started_at' is null, format('FAIL F8: %s', r);
   raise notice 'PASS F8: snooze shortens instead of clashing, one session can have its own call time';
 
+  -- F8b: a change made on the phone without internet arrives later, with the time it was made,
+  -- and counts once even when the phone sends it twice
+  update calendar_blocks set status = 'planned', started_at = null, planned_min = null, action_key = null,
+         period = tstzrange(now() - interval '3 hours', now() - interval '2 hours', '[)') where id = v_id;
+  r := block_action(v_id, 'start', jsonb_build_object('at', now() - interval '175 minutes', 'key', 'p1'));
+  assert (r ->> 'starts_at')::timestamptz = now() - interval '175 minutes' and (r ->> 'started_at')::timestamptz = now() - interval '175 minutes'
+     and (r ->> 'ends_at')::timestamptz = now() - interval '115 minutes', format('FAIL F8b: start %s', r);
+  r := block_action(v_id, 'finish', jsonb_build_object('at', now() - interval '135 minutes', 'key', 'p2'));
+  assert (r ->> 'minutes_done')::int = 40 and (r ->> 'finished_at')::timestamptz = now() - interval '135 minutes'
+     and (r ->> 'ends_at')::timestamptz = now() - interval '135 minutes', format('FAIL F8b: finish %s', r);
+  update calendar_blocks set status = 'planned', started_at = null, finished_at = null, minutes_done = null, planned_min = null,
+         period = tstzrange(now() + interval '10 minutes', now() + interval '40 minutes', '[)') where id = v_id;
+  r := block_action(v_id, 'snooze', '{"minutes":5,"key":"p3"}');
+  r := block_action(v_id, 'snooze', '{"minutes":5,"key":"p3"}');
+  assert (r ->> 'starts_at')::timestamptz = now() + interval '15 minutes', format('FAIL F8b: snoozed twice %s', r);
+  r := block_action(v_id, 'snooze', '{"minutes":5,"key":"p4"}');
+  assert (r ->> 'starts_at')::timestamptz = now() + interval '20 minutes', format('FAIL F8b: %s', r);
+  -- a phone whose clock is wrong can't write into the future or the distant past
+  r := block_action(v_id, 'skip', jsonb_build_object('at', now() + interval '5 days'));
+  r := block_action(v_id, 'restore');
+  r := block_action(v_id, 'finish', jsonb_build_object('at', now() + interval '5 days', 'key', 'p5'));
+  assert (r ->> 'finished_at')::timestamptz = now(), format('FAIL F8b: finished in the future %s', r);
+  r := block_action(v_id, 'finish', jsonb_build_object('at', now() - interval '90 days', 'key', 'p6'));
+  assert (r ->> 'finished_at')::timestamptz = now() - interval '3 days', format('FAIL F8b: finished months ago %s', r);
+  update calendar_blocks set status = 'planned', started_at = null, finished_at = null, minutes_done = null, planned_min = null,
+         period = tstzrange(now() + interval '20 minutes', now() + interval '80 minutes', '[)') where id = v_id;
+  raise notice 'PASS F8b: changes made offline keep their real time and count once';
+
   -- F9: the assistant's newer actions, each applied and undone
   v_run := pg_temp.run(jsonb_build_array(
     jsonb_build_object('index', 0, 'type', 'add_commitment', 'status', 'ok', 'title', 'Night study', 'focus', true, 'local_date', (v_today + 2)::text,

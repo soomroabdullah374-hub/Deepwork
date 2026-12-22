@@ -74,7 +74,7 @@ export interface CurrentCall {
 }
 
 interface NativePhone {
-  setPlan(json: string): number;
+  setPlan(json: string): Promise<number>;
   goOffIn(seconds: number, alarm: string): void;
   callNow(alarm: string): void;
   currentCall(): string | null;
@@ -107,7 +107,7 @@ const read = <T>(json: string | null | undefined, otherwise: T): T => {
 };
 
 /** Replaces everything that is waiting. Returns how many alarms are set. */
-export const setPlan = (plan: PhonePlan): number => native?.setPlan(JSON.stringify(plan)) ?? 0;
+export const setPlan = async (plan: PhonePlan): Promise<number> => (await native?.setPlan(JSON.stringify(plan))) ?? 0;
 
 /** Goes off in `seconds`, exactly as something in the plan would (the tests in Settings). */
 export const goOffIn = (seconds: number, alarm: PhoneAlarm): void => native?.goOffIn(seconds, JSON.stringify(alarm));

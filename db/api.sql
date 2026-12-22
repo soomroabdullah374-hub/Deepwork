@@ -459,6 +459,8 @@ $$;
 -- The calendar follows what really happens: a session started early or late moves to when it
 -- was started, one finished early gives the rest of its time back, and a snooze that would
 -- run into the next thing keeps the planned end. planned_min remembers the planned length.
+-- Every action may carry `at`, when it was really done (the phone may only reach the server
+-- later), and `key`, its own id: the same one sent again changes nothing.
 create or replace function block_action(p_id uuid, p_action text, p jsonb default '{}')
 returns jsonb
 language plpgsql volatile security invoker set search_path = public, pg_temp as $$
@@ -468,10 +470,14 @@ declare
   v_len interval;
   v_min int;
   v_new timestamptz;
+  v_at  timestamptz := greatest(now() - interval '3 days', least(now(), coalesce((p ->> 'at')::timestamptz, now())));
 begin
   select * into b from calendar_blocks where id = p_id and user_id = v_uid for update;
   if not found then
     raise exception 'session not found' using errcode = 'P0002';
+  end if;
+  if b.action_key = p ->> 'key' then
+    return block_json(b);
   end if;
   v_len := upper(b.period) - lower(b.period);
   v_min := (extract(epoch from v_len) / 60)::int;
@@ -481,31 +487,31 @@ begin
       if b.kind <> 'session' then
         raise exception 'Only focus sessions can be started.' using errcode = '22023';
       end if;
-      if b.status <> 'in_progress' and abs(extract(epoch from now() - lower(b.period))) > 60 then
+      if b.status <> 'in_progress' and abs(extract(epoch from v_at - lower(b.period))) > 60 then
         begin
-          update calendar_blocks set period = tstzrange(now(), now() + v_len, '[)') where id = p_id;
+          update calendar_blocks set period = tstzrange(v_at, v_at + v_len, '[)') where id = p_id;
         exception when exclusion_violation then
           -- something follows: start now and end as planned (or, past its end, leave it be)
-          if now() > lower(b.period) and now() < upper(b.period) - interval '1 minute' then
-            update calendar_blocks set period = tstzrange(now(), upper(b.period), '[)') where id = p_id;
+          if v_at > lower(b.period) and v_at < upper(b.period) - interval '1 minute' then
+            update calendar_blocks set period = tstzrange(v_at, upper(b.period), '[)') where id = p_id;
           end if;
         end;
       end if;
       update calendar_blocks
          set status = 'in_progress', planned_min = coalesce(planned_min, v_min),
-             started_at = case when b.status = 'in_progress' then coalesce(started_at, now()) else now() end,
+             started_at = case when b.status = 'in_progress' then coalesce(started_at, v_at) else v_at end,
              finished_at = null, minutes_done = null
        where id = p_id returning * into b;
     when 'finish' then
       update calendar_blocks
-         set status = 'done', finished_at = now(), planned_min = coalesce(planned_min, v_min),
+         set status = 'done', finished_at = v_at, planned_min = coalesce(planned_min, v_min),
              minutes_done = greatest(0, least(1440, coalesce((p ->> 'minutes')::int,
                               case when b.status = 'in_progress' and started_at is not null
-                                   then least(v_min, round(extract(epoch from now() - started_at) / 60)::int) else v_min end))),
+                                   then least(v_min, round(extract(epoch from v_at - started_at) / 60)::int) else v_min end))),
              rating = coalesce((p ->> 'rating')::smallint, rating),
              note = case when p ? 'note' then nullif(left(btrim(coalesce(p ->> 'note', '')), 280), '') else note end,
-             period = case when now() >= lower(period) and now() < upper(period)
-                           then tstzrange(lower(period), greatest(now(), lower(period) + interval '1 second'), '[)') else period end
+             period = case when v_at >= lower(period) and v_at < upper(period)
+                           then tstzrange(lower(period), greatest(v_at, lower(period) + interval '1 second'), '[)') else period end
        where id = p_id returning * into b;
     when 'skip' then
       update calendar_blocks set status = 'skipped', note = nullif(left(coalesce(p ->> 'reason', ''), 280), '')
@@ -514,7 +520,7 @@ begin
       update calendar_blocks set status = 'cancelled' where id = p_id returning * into b;
     when 'snooze' then
       -- a session that is already due is pushed from now, not from its old start
-      v_new := greatest(lower(b.period), now()) + make_interval(mins => coalesce((p ->> 'minutes')::int, 10));
+      v_new := greatest(lower(b.period), v_at) + make_interval(mins => coalesce((p ->> 'minutes')::int, 10));
       begin
         update calendar_blocks
            set period = tstzrange(v_new, v_new + v_len, '[)'), status = 'snoozed', started_at = null
@@ -533,7 +539,7 @@ begin
       if v_new is null then
         raise exception 'a new start time is needed' using errcode = '22023';
       end if;
-      if v_new + v_len <= now() then
+      if v_new + v_len <= v_at then
         raise exception 'Pick a time that has not passed yet.' using errcode = '22023';
       end if;
       begin
@@ -576,6 +582,9 @@ begin
     else
       raise exception 'unknown action %', p_action using errcode = '22023';
   end case;
+  if p ? 'key' then
+    update calendar_blocks set action_key = left(p ->> 'key', 120) where id = p_id;
+  end if;
   return block_json(b);
 end $$;
 

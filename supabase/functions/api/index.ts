@@ -9,7 +9,8 @@
 //   GET    /state?from&to               profile, goals, commitments, reminders, blocks, streak
 //   GET    /blocks?from&to&goal         blocks in a window
 //   POST   /blocks/:id/:action          start | finish | skip | cancel | snooze | move | extend |
-//                                       restore | alerts | note
+//                                       restore | alerts | note  (with `at` and `key` when it
+//                                       was done on the phone before the server was reached)
 //   GET    /blocks/:id/free-slots       free times to move a session to (with reasons)
 //   GET    /free-slots?minutes&from&to  free starts on a 30-minute grid
 //   POST   /focus/start                 deep work right now (for a goal, or on its own)
@@ -263,6 +264,9 @@ route('POST', '/blocks/:id/:action', async (ctx) => {
   if (!BLOCK_ACTIONS.has(action)) throw new HttpError(404, 'not_found', 'Unknown action.');
   const body = await readJson<Record<string, unknown>>(ctx.req);
   const p: Record<string, unknown> = {};
+  // done on the phone earlier, perhaps without internet: when, and its own id
+  if (typeof body.at === 'string' && !Number.isNaN(new Date(body.at).getTime())) p.at = new Date(body.at).toISOString();
+  if (typeof body.key === 'string' && body.key) p.key = body.key.slice(0, 120);
   if (action === 'finish') {
     if (body.minutes !== undefined) p.minutes = Number(body.minutes);
     if (body.rating !== undefined && body.rating !== null) p.rating = Math.min(5, Math.max(1, Math.round(Number(body.rating)) || 3));

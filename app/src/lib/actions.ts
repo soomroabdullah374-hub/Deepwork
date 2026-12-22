@@ -152,3 +152,24 @@ export function applyAll(state: AppState, actions: PendingAction[]): { state: Ap
   }
   return { state: now, clashes };
 }
+
+/** What the server closes every hour (worker_mark_missed), so the phone shows it without internet too. */
+export function settle(state: AppState, now: Date = new Date()): AppState {
+  const time = now.getTime();
+  let changed = false;
+  const blocks = state.blocks.map((b): Block => {
+    if (b.kind !== 'session') return b;
+    const end = ms(b.ends_at);
+    if ((b.status === 'planned' || b.status === 'snoozed') && end + 30 * MIN < time) {
+      changed = true;
+      return { ...b, status: 'missed' };
+    }
+    if (b.status === 'in_progress' && end + 360 * MIN < time) {
+      changed = true;
+      const from = Math.max(ms(b.started_at ?? b.starts_at), ms(b.starts_at));
+      return { ...b, status: 'done', finished_at: b.ends_at, minutes_done: b.minutes_done ?? Math.max(0, Math.min(1440, Math.round((end - from) / MIN))) };
+    }
+    return b;
+  });
+  return changed ? { ...state, blocks } : state;
+}

@@ -29,14 +29,16 @@ function load(files?: Map<string, string>) {
 }
 
 describe('changes on their way to the server', () => {
-  beforeEach(() => jest.clearAllMocks());
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
 
   it('sends them in order, with the time they were made', async () => {
     const { outbox, send, sent } = load();
     outbox.enqueue([action('b', 2_000_000), action('a', 1_000_000, { action: 'snooze', body: { minutes: 10 } })]);
     await expect(outbox.flush()).resolves.toEqual([]);
     expect(sent()).toEqual(['b-a', 'b-b']);
-    expect(send.mock.calls[0]).toEqual(['b-a', 'snooze', { minutes: 10, at: '1970-01-01T00:16:40.000Z' }]);
+    expect(send.mock.calls[0]).toEqual(['b-a', 'snooze', { minutes: 10, at: '1970-01-01T00:16:40.000Z', key: 'a' }]);
     expect(outbox.pending()).toEqual([]);
   });
 

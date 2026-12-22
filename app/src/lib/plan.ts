@@ -230,7 +230,19 @@ export function planPhone(state: AppState, now: Date, options: PhoneOptions): Ph
     const about = { group, block_id: b.id, starts_at: start };
     // a missed session's note waits for you; a class's note goes when the class is over
     if (session ? start > from - DAY : end > from) keep.add(group);
-    if (b.status === 'missed') return;
+    const followUp = () => {
+      const missed = afterQuiet(Math.min(end, start + 30 * MIN));
+      add({
+        ...about, id: `missed:${group}`, kind: 'missed', at: missed, until: missed + 6 * HOUR, url: `deepwork://move/${b.id}`,
+        title: t.missedTitle(name), body: t.missedBody(clock(start)),
+        buttons: [button('move', t.move, `deepwork://move/${b.id}`), button('done', t.done), button('skip', t.skip)],
+      });
+    };
+    if (b.status === 'missed') {
+      // held back by quiet hours, it may still be to come
+      if (session) followUp();
+      return;
+    }
 
     const { lead, call } = alertTimes(state, b);
     const later = session ? button('snooze', t.snooze) : null;
@@ -262,14 +274,7 @@ export function planPhone(state: AppState, now: Date, options: PhoneOptions): Ph
       title: t.startTitle(name), body: session ? t.startBody(range) : range,
       buttons: session ? [button('start', t.start, `${url}?start=1`), later!, button('skip', t.skip)] : [button('ok', t.ok)],
     });
-    if (session) {
-      const missed = afterQuiet(Math.min(end, start + 30 * MIN));
-      add({
-        ...about, id: `missed:${group}`, kind: 'missed', at: missed, until: missed + 6 * HOUR, url: `deepwork://move/${b.id}`,
-        title: t.missedTitle(name), body: t.missedBody(clock(start)),
-        buttons: [button('move', t.move, `deepwork://move/${b.id}`), button('done', t.done), button('skip', t.skip)],
-      });
-    }
+    if (session) followUp();
   };
   const open = new Set<Block['status']>(['planned', 'snoozed', 'in_progress', 'missed']);
   for (const b of state.blocks) if (open.has(b.status) && new Date(b.starts_at).getTime() < horizon) block(b);

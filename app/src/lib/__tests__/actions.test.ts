@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
-import { applyAction, applyAll, type PendingAction } from '../actions';
+import { applyAction, applyAll, type PendingAction, settle } from '../actions';
 import { localTime, localToUtc } from '../time';
 import type { AppState, Block } from '../types';
 import { block, makeState, NOW, TZ } from './fixtures';
@@ -95,5 +95,21 @@ describe('changes made on the phone, before the server knows', () => {
     expect(clashes.map((c) => c.block_id)).toEqual(['s_sat24']);
     // what came in is untouched
     expect(get(state, 's_sun25').status).toBe('planned');
+  });
+
+  it('closes what is long over, as the server does every hour', () => {
+    const state = makeState();
+    const later = (local: string) => new Date(at(local));
+    // half an hour after its end a session that was never started counts as missed
+    expect(get(settle(state, later('2026-10-25T19:20')), 's_sun25').status).toBe('planned');
+    expect(get(settle(state, later('2026-10-25T19:31')), 's_sun25').status).toBe('missed');
+    // one left running is closed after six hours, with its whole length
+    const running = run(state, act('s_sun25', 'start', {}, at('2026-10-25T18:00')));
+    expect(get(settle(running, later('2026-10-26T00:30')), 's_sun25').status).toBe('in_progress');
+    expect(get(settle(running, later('2026-10-26T01:01')), 's_sun25')).toMatchObject({ status: 'done', minutes_done: 60 });
+    // a class is a class
+    expect(get(settle(state, later('2026-10-27T12:00')), 'c_mon26').status).toBe('planned');
+    // nothing to do: the same object, so nothing is drawn again
+    expect(settle(state, NOW)).toBe(state);
   });
 });

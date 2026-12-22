@@ -212,6 +212,19 @@ describe('what the phone does by itself: the day', () => {
     expect(plan(state).alarms.some((a) => a.kind === 'deadline')).toBe(false);
   });
 
+  it('keeps the note about a late session that the night sync already counts as missed', () => {
+    const state = makeState();
+    // 22:45 to 23:45 with quiet hours from 23:00: the note waits for the morning
+    state.blocks.push({ ...block('late', 'session', 'AI Engineering', '2026-10-25T22:45', '2026-10-25T23:45', { goal_id: 'g_ai' }), status: 'missed' });
+    const night = planPhone(state, localToUtc('2026-10-26T04:00', TZ), OPTIONS);
+    const note = night.alarms.find((a) => a.kind === 'missed' && a.block_id === 'late');
+    expect(note && localTime(note.at, TZ)).toBe('07:00');
+    expect(night.alarms.filter((a) => a.block_id === 'late')).toHaveLength(1);
+    // once that is past, nothing comes back
+    const noon = planPhone(state, localToUtc('2026-10-26T12:00', TZ), OPTIONS);
+    expect(noon.alarms.some((a) => a.block_id === 'late')).toBe(false);
+  });
+
   it('syncs quietly every day, and asks to be opened when it could not for two weeks', () => {
     const { alarms } = plan(makeState());
     const syncs = alarms.filter((a) => a.kind === 'sync');

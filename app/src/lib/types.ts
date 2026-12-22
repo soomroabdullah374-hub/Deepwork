@@ -214,6 +214,26 @@ export interface CommitmentCheck {
   clashes: { starts_at: string; ends_at: string; with: Clash; message: string }[];
 }
 
+/** What the last weeks looked like (GET /insights). */
+export interface Insights {
+  days: number;
+  sessions: {
+    done: number;
+    missed: number;
+    skipped: number;
+    minutes: number;
+    planned_minutes: number;
+    avg_rating: number | null;
+    /** Minutes from the planned start to the real one. */
+    avg_late_min: number | null;
+  };
+  by_day: { day: string; minutes: number; done: number; missed: number; skipped: number }[];
+  by_hour: { hour: number; minutes: number; done: number; lost: number; rating: number | null }[];
+  by_goal: { goal_id: string | null; title: string; minutes: number; done: number; lost: number }[];
+  reasons: { reason: string; times: number }[];
+  longest_streak: number;
+}
+
 export interface AuthUser {
   id: string;
   email: string;

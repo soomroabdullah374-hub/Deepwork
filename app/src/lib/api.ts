@@ -3,6 +3,7 @@
 
 import { File } from 'expo-file-system';
 import { Platform } from 'react-native';
+import type { BlockAction } from './actions';
 import { getToken } from './auth';
 import { ApiError, call, type CallOptions } from './http';
 import type {
@@ -18,8 +19,10 @@ import type {
   FreeSlot,
   GenConflict,
   Health,
+  Insights,
   Milestone,
   Profile,
+  Reminder,
   Transcript,
 } from './types';
 
@@ -36,21 +39,39 @@ async function authed<T>(method: string, path: string, opts: Omit<CallOptions, '
 
 const DAY = 86_400_000;
 
-export interface RuleInput {
+/** Minutes before (0: none); null means the usual time from Settings, left out keeps it. */
+export interface AlertsInput {
+  lead_min?: number | null;
+  call_lead_min?: number | null;
+}
+
+export interface RuleInput extends AlertsInput {
   weekdays: number[];
   start_time: string;
   duration_min: number;
-  lead_min: number;
-  call_lead_min?: number;
 }
 
-export interface CommitmentInput {
+export interface CommitmentInput extends AlertsInput {
   title: string;
   weekdays: number[];
   start_time: string;
   duration_min: number;
   one_off_date?: string | null;
   starts_on?: string | null;
+  note?: string | null;
+  /** Deep work with a timer, without a goal. */
+  focus?: boolean;
+}
+
+export interface ReminderInput {
+  title: string;
+  about: Reminder['about'];
+  mode: Reminder['mode'];
+  at_time: string;
+  /** Once on this day, or weekly on `weekdays`. */
+  on_date?: string | null;
+  weekdays?: number[];
+  enabled?: boolean;
 }
 
 /** A recording as base64: a file on the phone, a blob: URL in a browser. */
@@ -74,8 +95,15 @@ export const api = {
   blocks: (from: Date, to: Date, goal?: string) =>
     authed<Block[]>('GET', '/blocks', { query: { from: from.toISOString(), to: to.toISOString(), goal } }),
 
-  blockAction: (id: string, action: 'start' | 'finish' | 'skip' | 'cancel' | 'snooze' | 'move' | 'restore', body: Record<string, unknown> = {}) =>
+  /** Used by the outbox only: screens call act() in lib/sync.ts, which also works offline. */
+  blockAction: (id: string, action: BlockAction, body: Record<string, unknown> = {}) =>
     authed<Block>('POST', `/blocks/${id}/${action}`, { body }),
+
+  /** Deep work from this minute, for a goal or on its own. */
+  startFocus: (input: { minutes: number; goal_id?: string; title?: string }) =>
+    authed<Block>('POST', '/focus/start', { body: input }),
+
+  insights: (days = 84) => authed<Insights>('GET', '/insights', { query: { days } }),
 
   freeSlotsFor: (id: string, days = 7) =>
     authed<{ minutes: number; slots: FreeSlot[] }>('GET', `/blocks/${id}/free-slots`, { query: { days } }),
@@ -123,9 +151,24 @@ export const api = {
 
   deleteCommitment: (id: string) => authed('DELETE', `/commitments/${id}`),
 
-  /** `push`: the server sends this phone's reminders (so the phone schedules none). */
-  registerDevice: (token: string, platform: 'android' | 'ios') =>
-    authed<{ registered: boolean; push: boolean }>('POST', '/devices', { body: { token, platform } }),
+  saveReminder: (input: Partial<ReminderInput>, id?: string) =>
+    id
+      ? authed<Reminder>('PATCH', `/reminders/${id}`, { body: input })
+      : authed<Reminder>('POST', '/reminders', { body: input }),
+
+  deleteReminder: (id: string) => authed('DELETE', `/reminders/${id}`),
+
+  /** Where the server reaches this phone when it holds an alarm back. */
+  registerDevice: (token: string) =>
+    authed<{ registered: boolean }>('POST', '/devices', { body: { token, platform: 'android' } }),
+
+  /** The alarms this phone has set: the server nudges it when one is due. */
+  putAlarms: (alarms: { id: string; kind: 'notify' | 'call'; at: string }[]) =>
+    authed<{ alarms: number }>('PUT', '/alarms', { body: { alarms } }),
+
+  /** What the phone allows and what its last reminders and calls did. */
+  putPhone: (report: { app_version: string; model: string; os_version: string; checks: object; log: object[] }) =>
+    authed<{ saved: boolean }>('PUT', '/phone', { body: report }),
 
   exportData: () => authed<Record<string, unknown>>('GET', '/export', { timeoutMs: 60_000 }),
 

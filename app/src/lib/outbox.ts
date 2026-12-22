@@ -5,6 +5,7 @@ import type { PendingAction } from './actions';
 import { api } from './api';
 import { ApiError } from './http';
 import { readSaved, writeSaved } from './saved';
+import type { Block } from './types';
 
 /** The server said no (the time is taken, the session is gone). */
 export interface Refused {
@@ -15,14 +16,23 @@ export interface Refused {
 /** With an answer from the server that is an error of its own, it is tried this often. */
 const TRIES = 5;
 
-let queue: (PendingAction & { tries?: number })[] | null = null;
+type Waiting = PendingAction & { tries?: number };
+
+let queue: Waiting[] | null = null;
 let sending: Promise<Refused[]> | null = null;
 // sent since the app started: a button press handed over twice counts once
 const settled = new Set<string>();
 
-const load = () => (queue ??= readSaved<PendingAction[]>('outbox') ?? []);
+let sent: (action: PendingAction, block: Block | null) => void = () => undefined;
 
-function keep(next: PendingAction[]) {
+/** Called with every change the server took, and the session as it is now. */
+export const whenSent = (listener: typeof sent): void => {
+  sent = listener;
+};
+
+const load = (): Waiting[] => (queue ??= readSaved<Waiting[]>('outbox') ?? []);
+
+function keep(next: Waiting[]) {
   queue = next;
   writeSaved('outbox', next);
 }
@@ -48,8 +58,12 @@ async function send(): Promise<Refused[]> {
       sending = null; // at once, so what is added from now on gets a sending of its own
       return refused;
     }
+    let block: Block | null = null;
+    let taken = false;
     try {
-      await api.blockAction(next.block_id, next.action, { ...next.body, at: new Date(next.at).toISOString() });
+      // `key`: an answer that got lost on the way must not make it count twice
+      block = await api.blockAction(next.block_id, next.action, { ...next.body, at: new Date(next.at).toISOString(), key: next.id });
+      taken = true;
     } catch (err) {
       const tries = (next.tries ?? 0) + 1;
       if (!(err instanceof ApiError) || later(err) || (err.status >= 500 && tries < TRIES)) {
@@ -60,6 +74,7 @@ async function send(): Promise<Refused[]> {
       refused.push({ action: next, error: err });
     }
     settled.add(next.id);
+    if (taken) sent(next, block);
     keep(load().filter((a) => a.id !== next.id));
   }
 }

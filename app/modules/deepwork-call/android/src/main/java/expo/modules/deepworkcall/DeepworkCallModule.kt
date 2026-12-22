@@ -31,7 +31,8 @@ class DeepworkCallModule : Module() {
       Bridge.listener = null
     }
 
-    Function("setPlan") { json: String ->
+    // Not on the app's own thread: a phone can take a moment to set 200 alarms.
+    AsyncFunction("setPlan") { json: String ->
       val plan = JSONObject(json)
       val groups = plan.optJSONArray("groups")?.let { list -> (0 until list.length()).map { list.getString(it) }.toSet() } ?: emptySet()
       Alarms.catchUp(context, ring = false)

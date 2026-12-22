@@ -1,30 +1,22 @@
-// React Query: one cached app state that every screen reads, refreshed after each change.
+// The hooks around the one cached app state that every screen reads.
 
-import { focusManager, QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
-import { AppState as RNAppState } from 'react-native';
-import { api } from './api';
-import { ApiError } from './http';
+import { STATE_KEY } from './cache';
+import { pending } from './outbox';
+import { fetchState } from './sync';
 import type { AppState } from './types';
 
-export const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      staleTime: 30_000,
-      gcTime: 24 * 60 * 60_000,
-      retry: (count, err) => !(err instanceof ApiError && err.status > 0 && err.status < 500) && count < 2,
-    },
-    mutations: { retry: false },
-  },
-});
-
-// Refetch when the app comes back to the foreground.
-RNAppState.addEventListener('change', (s) => focusManager.setFocused(s === 'active'));
-
-export const STATE_KEY = ['state'] as const;
+export { queryClient, STATE_KEY } from './cache';
 
 export function useAppState(enabled = true) {
-  return useQuery({ queryKey: STATE_KEY, queryFn: () => api.state(), refetchInterval: 5 * 60_000, enabled });
+  return useQuery({
+    queryKey: STATE_KEY,
+    queryFn: fetchState,
+    // without internet, or with changes still to send, it tries again soon
+    refetchInterval: (q) => (q.state.status === 'error' || q.state.fetchFailureCount > 0 || pending().length ? 20_000 : 5 * 60_000),
+    enabled,
+  });
 }
 
 let lastState: AppState | null = null;

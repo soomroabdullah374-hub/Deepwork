@@ -179,6 +179,7 @@ create table calendar_blocks (
   call_lead_min int check (call_lead_min between 0 and 240),
   started_at    timestamptz,
   finished_at   timestamptz,
+  action_key    text,                -- the last change the phone sent, so sending it twice counts once
   created_by    text not null default 'app' check (created_by in ('app', 'generator', 'assistant')),
   created_at    timestamptz not null default now(),
   updated_at    timestamptz not null default now(),
