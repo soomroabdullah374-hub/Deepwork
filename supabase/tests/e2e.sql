@@ -3,7 +3,7 @@
 -- internet exactly like the app's.
 --
 -- It signs up a throwaway user with a random password, exercises the main routes with
--- that user's Neon Auth JWT, then deletes the account. Tokens and passwords never leave
+-- that user's access token, then deletes the account. Tokens and passwords never leave
 -- the function; the result only says what each step returned.
 
 create or replace function pg_temp.j(p text) returns jsonb
@@ -42,6 +42,8 @@ declare
   v_goal2  text;
   v_block  text;
   v_slot   jsonb;
+  v_uid    text;
+  v_item   text;
 begin
   perform extensions.http_set_curlopt('CURLOPT_TIMEOUT_MS', '60000');
 
@@ -51,6 +53,7 @@ begin
   b := pg_temp.j(r.content);
   v_cookie := b ->> 'session';
   v_jwt := b ->> 'jwt';
+  v_uid := b -> 'user' ->> 'id';
   step := 'auth sign-up'; status := r.status; ok := r.status = 201 and v_cookie is not null and v_jwt is not null;
   info := coalesce(b -> 'user' ->> 'email', left(r.content, 160)); return next;
   if v_jwt is null then return; end if;
@@ -67,7 +70,8 @@ begin
   r := pg_temp.call('GET', v_api || '/state', v_jwt);
   b := pg_temp.j(r.content);
   step := 'state (first load)'; status := r.status;
-  ok := r.status = 200 and b -> 'profile' ->> 'timezone' = 'Asia/Karachi';
+  ok := r.status = 200 and b -> 'profile' ->> 'timezone' = 'Asia/Karachi' and b -> 'reminders' = '[]'::jsonb
+        and b -> 'profile' ->> 'default_lead_min' = '30' and b -> 'profile' ->> 'default_call_min' = '10';
   info := case when r.status = 200
                then format('tz=%s name=%s goals=%s', b -> 'profile' ->> 'timezone', b -> 'profile' ->> 'display_name',
                            jsonb_array_length(b -> 'goals'))
@@ -220,6 +224,75 @@ begin
   step := 'settings'; status := r.status; ok := r.status = 200 and pg_temp.j(r.content) ->> 'quiet_start' = '22:30:00';
   info := pg_temp.j(r.content) ->> 'quiet_start'; return next;
 
+  -- ── deep work now, with a rating; the times things ring
+  r := pg_temp.call('POST', v_api || '/focus/start', v_jwt, jsonb_build_object('minutes', 25, 'title', 'Write the report'));
+  b := pg_temp.j(r.content);
+  v_item := b ->> 'id';
+  step := 'deep work now'; status := r.status;
+  ok := (r.status = 201 and b ->> 'status' = 'in_progress') or (r.status = 409 and b -> 'error' ->> 'code' = 'clash');
+  info := coalesce(b ->> 'title', b -> 'error' ->> 'message'); return next;
+
+  if v_item is not null then
+    r := pg_temp.call('POST', v_api || '/blocks/' || v_item || '/extend', v_jwt, '{"minutes":5}');
+    step := 'five more minutes'; status := r.status;
+    ok := r.status = 200 or (r.status = 409 and pg_temp.j(r.content) -> 'error' ->> 'code' = 'clash');
+    info := left(coalesce(pg_temp.j(r.content) ->> 'ends_at', r.content), 100); return next;
+
+    r := pg_temp.call('POST', v_api || '/blocks/' || v_item || '/finish', v_jwt, '{"minutes":20,"rating":4,"note":"Went well"}');
+    b := pg_temp.j(r.content);
+    step := 'finish with a rating and a note'; status := r.status;
+    ok := b ->> 'status' = 'done' and (b ->> 'rating')::int = 4 and b ->> 'note' = 'Went well';
+    info := format('%s, rating %s', b ->> 'status', b ->> 'rating'); return next;
+  end if;
+
+  r := pg_temp.call('GET', v_api || '/state', v_jwt);
+  select x ->> 'id' into v_item from jsonb_array_elements(pg_temp.j(r.content) -> 'blocks') x
+   where x ->> 'status' = 'planned' and (x ->> 'starts_at')::timestamptz > now() + interval '1 day' limit 1;
+  r := pg_temp.call('POST', v_api || '/blocks/' || v_item || '/alerts', v_jwt, '{"lead_min":45,"call_lead_min":5}');
+  b := pg_temp.j(r.content);
+  step := 'one item rings at its own times'; status := r.status;
+  ok := r.status = 200 and (b ->> 'lead_min')::int = 45 and (b ->> 'call_lead_min')::int = 5;
+  info := format('remind %s, call %s', b ->> 'lead_min', b ->> 'call_lead_min'); return next;
+
+  r := pg_temp.call('GET', v_api || '/insights?days=28', v_jwt);
+  b := pg_temp.j(r.content);
+  step := 'insights'; status := r.status; ok := r.status = 200 and (b -> 'sessions' ->> 'done')::int >= 1;
+  info := left((b -> 'sessions')::text, 140); return next;
+
+  -- ── "call me at 5", the phone's alarms and its own report
+  r := pg_temp.call('POST', v_api || '/reminders', v_jwt, jsonb_build_object(
+         'title', 'Read me my day', 'about', 'schedule', 'mode', 'call', 'at_time', '17:00', 'weekdays', jsonb_build_array(0,1,2,3,4,5,6)));
+  v_item := coalesce(pg_temp.j(r.content) ->> 'reminder_id', pg_temp.j(r.content) ->> 'id');
+  step := 'call me at five every day'; status := r.status; ok := r.status = 201 and v_item is not null;
+  info := left(r.content, 100); return next;
+
+  r := pg_temp.call('PATCH', v_api || '/reminders/' || v_item, v_jwt, jsonb_build_object(
+         'title', 'Call Ali', 'mode', 'notify', 'at_time', '18:30', 'on_date', (v_today + 1)::text));
+  step := 'change the reminder'; status := r.status; ok := r.status = 200; info := left(r.content, 100); return next;
+
+  r := pg_temp.call('GET', v_api || '/state', v_jwt);
+  b := pg_temp.j(r.content) -> 'reminders' -> 0;
+  step := 'the state has it'; status := r.status;
+  ok := b ->> 'title' = 'Call Ali' and b ->> 'mode' = 'notify' and b ->> 'on_date' = (v_today + 1)::text;
+  info := left(b::text, 140); return next;
+
+  r := pg_temp.call('DELETE', v_api || '/reminders/' || v_item, v_jwt);
+  step := 'delete the reminder'; status := r.status; ok := r.status = 200; info := left(r.content, 80); return next;
+
+  r := pg_temp.call('PUT', v_api || '/alarms', v_jwt, jsonb_build_object('alarms', jsonb_build_array(
+         jsonb_build_object('id', 'call:e2e:1', 'kind', 'call', 'at', to_char(now() + interval '2 days', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')),
+         jsonb_build_object('id', 'lead:e2e:1', 'kind', 'notify', 'at', to_char(now() + interval '3 days', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')))));
+  step := 'the phone sends its alarms'; status := r.status; ok := r.status = 200 and (pg_temp.j(r.content) ->> 'alarms')::int = 2;
+  info := left(r.content, 80); return next;
+
+  r := pg_temp.call('PUT', v_api || '/phone', v_jwt,
+         '{"app_version":"2.0.0","model":"e2e","os_version":"11","checks":{"notifications":true},"log":[{"id":"x","at":1,"what":"rang"}]}');
+  step := 'the phone reports its settings and rings'; status := r.status; ok := r.status = 200; info := left(r.content, 80); return next;
+
+  r := pg_temp.call('POST', v_api || '/devices', v_jwt, jsonb_build_object('token', 'e2e-' || encode(extensions.gen_random_bytes(20), 'hex'), 'platform', 'android'));
+  step := 'the phone keeps its own reminders'; status := r.status; ok := r.status = 200 and (pg_temp.j(r.content) ->> 'push')::boolean is false;
+  info := left(r.content, 100); return next;
+
   -- ── assistant (answers 503 until the AI keys are in the Edge Function secrets)
   r := pg_temp.call('POST', v_api || '/assistant/plan', v_jwt, '{"text":"Add gym tomorrow at 7 pm"}');
   b := pg_temp.j(r.content);
@@ -236,6 +309,10 @@ begin
   r := pg_temp.call('DELETE', v_api || '/account', v_jwt);
   step := 'delete account'; status := r.status; ok := r.status = 200 and (pg_temp.j(r.content) ->> 'deleted')::boolean;
   info := left(r.content, 80); return next;
+
+  step := 'nothing is left behind'; status := null;
+  ok := not exists (select 1 from auth.users where id::text = v_uid) and not exists (select 1 from public.profiles where user_id = v_uid);
+  info := null; return next;
 end $$;
 
 select * from pg_temp.e2e();
