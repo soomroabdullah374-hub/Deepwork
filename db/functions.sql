@@ -2,7 +2,8 @@
 --
 -- User-facing functions are SECURITY INVOKER, so RLS applies, and they also filter on
 -- current_uid() explicitly. The few SECURITY DEFINER functions are listed at the end;
--- each one either acts only on current_uid() or is executable by the dispatcher only.
+-- each one either acts only on current_uid() or is a worker_* function that only the
+-- server itself (service_role, pg_cron) may run. db/grants.sql sets who may call what.
 
 -- ───────────────────────── types
 do $$
@@ -136,10 +137,9 @@ end $$;
 -- block for the same slot is left alone, even if it was moved, cancelled or done.
 -- A slot that would overlap something is skipped and returned as a conflict; nothing is
 -- ever double-booked (the no_overlap constraint is the final guard).
--- generate_blocks_for does the work for an explicit user so the nightly worker can run it
--- without touching request.jwt.claims (pg_session_jwt forbids that in definer functions).
--- Called as `authenticated` it is still bound by RLS, so it can only ever write the
--- caller's own rows.
+-- generate_blocks_for does the work for an explicit user, so the nightly worker can run it
+-- without pretending to be them. Called as `authenticated` it is still bound by RLS, so it
+-- can only ever write the caller's own rows.
 create or replace function generate_blocks_for(p_uid text,
                                                p_days int default 14,
                                                p_goal uuid default null,
@@ -189,7 +189,8 @@ begin
                                  and (b.slot_start at time zone v_tz)::date = d);
         begin
           insert into calendar_blocks (user_id, kind, commitment_id, title, period, slot_start, created_by)
-          values (v_uid, 'commitment', r.id, r.title, tstzrange(s, e, '[)'), s, 'generator');
+          values (v_uid, case when r.focus then 'session' else 'commitment' end, r.id, r.title,
+                  tstzrange(s, e, '[)'), s, 'generator');
         exception
           when unique_violation then null;
           when exclusion_violation then
@@ -333,6 +334,61 @@ language sql stable security invoker set search_path = public, pg_temp as $$
   select count(*)::int, min(st) from w where breaks = 0
 $$;
 
+-- What the last p_days looked like, in local time: per day, per start hour, per goal, the
+-- reasons given for skipping, how late sessions start, how they felt, the longest streak.
+create or replace function my_insights(p_days int default 84) returns jsonb
+language sql stable security invoker set search_path = public, pg_temp as $$
+  with me as (
+    select current_uid() as uid, my_tz() as tz
+  ), s as (
+    select b.*, lower(b.period) at time zone me.tz as local_start,
+           case when b.status = 'done' then coalesce(b.minutes_done, 0) else 0 end as did,
+           coalesce(b.planned_min, (extract(epoch from upper(b.period) - lower(b.period)) / 60)::int) as planned,
+           coalesce(b.slot_start, lower(b.period)) as due
+      from calendar_blocks b, me
+     where b.user_id = me.uid and b.kind = 'session' and lower(b.period) <= now()
+       and b.status in ('done', 'missed', 'skipped')
+       and lower(b.period) > now() - make_interval(days => least(greatest(p_days, 7), 366))
+  ), runs as (
+    select status, local_start,
+           row_number() over (order by lower(period)) - row_number() over (partition by status = 'done' order by lower(period)) as grp
+      from s
+  )
+  select jsonb_build_object(
+    'days', p_days,
+    'sessions', (select jsonb_build_object(
+        'done', count(*) filter (where status = 'done'),
+        'missed', count(*) filter (where status = 'missed'),
+        'skipped', count(*) filter (where status = 'skipped'),
+        'minutes', coalesce(sum(did), 0),
+        'planned_minutes', coalesce(sum(planned), 0),
+        'avg_rating', round(avg(rating) filter (where status = 'done'), 1),
+        'avg_late_min', round((avg(greatest(0, least(120, extract(epoch from started_at - due) / 60)))
+                                filter (where status = 'done' and started_at is not null))::numeric, 0)) from s),
+    'by_day', (select coalesce(jsonb_agg(to_jsonb(x) order by x.day), '[]') from (
+        select local_start::date as day, sum(did)::int as minutes,
+               count(*) filter (where status = 'done')::int as done,
+               count(*) filter (where status = 'missed')::int as missed,
+               count(*) filter (where status = 'skipped')::int as skipped
+          from s group by 1) x),
+    'by_hour', (select coalesce(jsonb_agg(to_jsonb(x) order by x.hour), '[]') from (
+        select extract(hour from local_start)::int as hour, sum(did)::int as minutes,
+               count(*) filter (where status = 'done')::int as done,
+               count(*) filter (where status <> 'done')::int as lost,
+               round(avg(rating) filter (where status = 'done'), 1) as rating
+          from s group by 1) x),
+    'by_goal', (select coalesce(jsonb_agg(to_jsonb(x) order by x.minutes desc), '[]') from (
+        select goal_id, case when goal_id is null then null else max(title) end as title, sum(did)::int as minutes,
+               count(*) filter (where status = 'done')::int as done,
+               count(*) filter (where status <> 'done')::int as lost
+          from s group by goal_id) x),
+    'reasons', (select coalesce(jsonb_agg(to_jsonb(x) order by x.times desc), '[]') from (
+        select note as reason, count(*)::int as times
+          from s where status = 'skipped' and note is not null group by note order by 2 desc limit 6) x),
+    'longest_streak', (select coalesce(max(n), 0) from (
+        select count(*)::int as n from runs where status = 'done' group by grp) x))
+$$;
+
 -- ───────────────────────── assistant apply / undo
 -- The planner stores resolved actions (concrete UTC times, checked ids) in
 -- assistant_runs.checks. Apply runs only the requested indexes whose status is 'ok',
@@ -343,16 +399,18 @@ create or replace function assistant_apply(p_run uuid, p_indexes int[])
 returns jsonb
 language plpgsql volatile security invoker set search_path = public, pg_temp as $$
 declare
-  v_uid     text := require_user();
-  v_run     assistant_runs;
-  a         jsonb;
-  v_undo    jsonb := '[]'::jsonb;
-  v_applied jsonb := '[]'::jsonb;
-  v_id      uuid;
-  v_block   calendar_blocks;
-  v_cm      commitments;
-  v_rule    schedule_rules;
-  v_days    smallint[];
+  v_uid      text := require_user();
+  v_run      assistant_runs;
+  a          jsonb;
+  v_undo     jsonb := '[]'::jsonb;
+  v_applied  jsonb := '[]'::jsonb;
+  v_id       uuid;
+  v_block    calendar_blocks;
+  v_cm       commitments;
+  v_rule     schedule_rules;
+  v_reminder reminders;
+  v_profile  profiles;
+  v_days     smallint[];
 begin
   select * into v_run from assistant_runs where id = p_run and user_id = v_uid for update;
   if not found then
@@ -366,18 +424,22 @@ begin
     select t.value from jsonb_array_elements(v_run.checks) with ordinality as t(value, ord)
      where (t.ord - 1)::int = any (p_indexes) and t.value ->> 'status' = 'ok'
      order by case t.value ->> 'type'
-                when 'cancel_session' then 0 when 'delete_commitment' then 0
+                when 'cancel_session' then 0 when 'delete_commitment' then 0 when 'delete_reminder' then 0
                 when 'move_session' then 1 when 'update_rule' then 2 else 3 end,
               t.ord
   loop
+    v_id := null;
+    v_days := coalesce((select array_agg(x::smallint) from jsonb_array_elements_text(
+                          case jsonb_typeof(a -> 'repeat_weekdays') when 'array' then a -> 'repeat_weekdays' else '[]' end) x), '{}');
     case a ->> 'type'
       when 'add_commitment' then
-        v_days := coalesce((select array_agg(x::smallint) from jsonb_array_elements_text(a -> 'repeat_weekdays') x), '{}');
-        insert into commitments (user_id, title, weekdays, start_time, duration_min, one_off_date, starts_on, created_by)
-        values (v_uid, a ->> 'title', v_days, (a ->> 'local_start_time')::time, (a ->> 'duration_min')::int,
+        insert into commitments (user_id, title, focus, weekdays, start_time, duration_min, one_off_date, starts_on,
+                                 lead_min, call_lead_min, created_by)
+        values (v_uid, a ->> 'title', coalesce((a ->> 'focus')::boolean, false), v_days,
+                (a ->> 'local_start_time')::time, (a ->> 'duration_min')::int,
                 case when cardinality(v_days) = 0 then (a ->> 'local_date')::date end,
                 case when cardinality(v_days) > 0 then (a ->> 'local_date')::date end,
-                'assistant')
+                (a ->> 'lead_min')::int, (a ->> 'call_lead_min')::int, 'assistant')
         returning id into v_id;
         -- a one-off past the 14-day horizon is booked right away too
         if exists (select 1 from generate_blocks(greatest(14, (a ->> 'local_date')::date
@@ -388,10 +450,10 @@ begin
         v_undo := v_undo || jsonb_build_object('op', 'delete_commitment', 'id', v_id);
 
       when 'add_session' then
-        v_id := null;
-        insert into calendar_blocks (user_id, kind, goal_id, title, period, created_by)
+        insert into calendar_blocks (user_id, kind, goal_id, title, period, lead_min, call_lead_min, created_by)
         select v_uid, 'session', g.id, g.title,
-               tstzrange((a ->> 'starts_at')::timestamptz, (a ->> 'ends_at')::timestamptz, '[)'), 'assistant'
+               tstzrange((a ->> 'starts_at')::timestamptz, (a ->> 'ends_at')::timestamptz, '[)'),
+               (a ->> 'lead_min')::int, (a ->> 'call_lead_min')::int, 'assistant'
           from goals g where g.id = (a ->> 'goal_id')::uuid and g.user_id = v_uid
         returning id into v_id;
         if v_id is null then
@@ -401,7 +463,7 @@ begin
 
       when 'move_session' then
         select * into v_block from calendar_blocks
-         where id = (a ->> 'session_id')::uuid and user_id = v_uid and kind = 'session' for update;
+         where id = (a ->> 'session_id')::uuid and user_id = v_uid for update;
         if not found then
           raise exception 'session not found' using errcode = 'P0002';
         end if;
@@ -415,7 +477,7 @@ begin
 
       when 'cancel_session' then
         select * into v_block from calendar_blocks
-         where id = (a ->> 'session_id')::uuid and user_id = v_uid and kind = 'session' for update;
+         where id = (a ->> 'session_id')::uuid and user_id = v_uid for update;
         if not found then
           raise exception 'session not found' using errcode = 'P0002';
         end if;
@@ -427,7 +489,7 @@ begin
       when 'delete_commitment' then
         if a ->> 'scope' = 'one' then
           select * into v_block from calendar_blocks
-           where id = (a ->> 'occurrence_id')::uuid and user_id = v_uid and kind = 'commitment' for update;
+           where id = (a ->> 'occurrence_id')::uuid and user_id = v_uid and commitment_id is not null for update;
           if not found then
             raise exception 'that occurrence was not found' using errcode = 'P0002';
           end if;
@@ -457,18 +519,89 @@ begin
         end if;
         v_undo := v_undo || jsonb_build_object('op', 'restore_rule', 'row', to_jsonb(v_rule));
         update schedule_rules
-           set weekdays     = coalesce((select array_agg(x::smallint) from jsonb_array_elements_text(a -> 'rule' -> 'weekdays') x), weekdays),
-               start_time   = coalesce((a -> 'rule' ->> 'start_time')::time, start_time),
-               duration_min = coalesce((a -> 'rule' ->> 'duration_min')::int, duration_min),
-               lead_min     = coalesce((a -> 'rule' ->> 'lead_min')::int, lead_min)
+           set weekdays      = coalesce((select array_agg(x::smallint) from jsonb_array_elements_text(a -> 'rule' -> 'weekdays') x), weekdays),
+               start_time    = coalesce((a -> 'rule' ->> 'start_time')::time, start_time),
+               duration_min  = coalesce((a -> 'rule' ->> 'duration_min')::int, duration_min),
+               lead_min      = coalesce((a -> 'rule' ->> 'lead_min')::int, lead_min),
+               call_lead_min = coalesce((a -> 'rule' ->> 'call_lead_min')::int, call_lead_min)
          where goal_id = v_rule.goal_id;
         if exists (select 1 from regenerate_goal(v_rule.goal_id)) then
           raise exception 'That time is taken.' using errcode = '23P01';
         end if;
         v_id := v_rule.goal_id;
 
+      when 'add_goal' then
+        v_id := (create_goal(jsonb_build_object(
+                   'title', a ->> 'title', 'start_date', a ->> 'start_date', 'deadline', a ->> 'deadline',
+                   'milestones', '[]'::jsonb, 'rule', a -> 'rule')) ->> 'goal_id')::uuid;
+        update goals set created_by = 'assistant' where id = v_id;
+        v_undo := v_undo || jsonb_build_object('op', 'delete_goal', 'id', v_id);
+
+      when 'add_reminder' then
+        insert into reminders (user_id, title, about, mode, at_time, on_date, weekdays, created_by)
+        values (v_uid, a ->> 'title', coalesce(a ->> 'about', 'note'), coalesce(a ->> 'mode', 'call'),
+                (a ->> 'local_start_time')::time,
+                case when cardinality(v_days) = 0 then (a ->> 'local_date')::date end, v_days, 'assistant')
+        returning id into v_id;
+        v_undo := v_undo || jsonb_build_object('op', 'delete_reminder', 'id', v_id);
+
+      when 'delete_reminder' then
+        delete from reminders where id = (a ->> 'reminder_id')::uuid and user_id = v_uid returning * into v_reminder;
+        if not found then
+          raise exception 'reminder not found' using errcode = 'P0002';
+        end if;
+        v_id := v_reminder.id;
+        v_undo := v_undo || jsonb_build_object('op', 'restore_reminder', 'row', to_jsonb(v_reminder));
+
+      -- When to remind and call: for one item, a series, a goal, or everything by default.
+      when 'set_alerts' then
+        if a ->> 'session_id' is not null then
+          select * into v_block from calendar_blocks where id = (a ->> 'session_id')::uuid and user_id = v_uid for update;
+          if not found then
+            raise exception 'session not found' using errcode = 'P0002';
+          end if;
+          v_id := v_block.id;
+          v_undo := v_undo || jsonb_build_object('op', 'restore_alerts', 'on', 'block', 'id', v_id,
+                                                 'lead_min', v_block.lead_min, 'call_lead_min', v_block.call_lead_min);
+          update calendar_blocks set lead_min = coalesce((a ->> 'lead_min')::int, lead_min),
+                 call_lead_min = coalesce((a ->> 'call_lead_min')::int, call_lead_min) where id = v_id;
+        elsif a ->> 'goal_id' is not null then
+          select * into v_rule from schedule_rules where goal_id = (a ->> 'goal_id')::uuid and user_id = v_uid for update;
+          if not found then
+            raise exception 'that goal has no rhythm yet' using errcode = 'P0002';
+          end if;
+          v_id := v_rule.goal_id;
+          v_undo := v_undo || jsonb_build_object('op', 'restore_alerts', 'on', 'goal', 'id', v_id,
+                                                 'lead_min', v_rule.lead_min, 'call_lead_min', v_rule.call_lead_min);
+          update schedule_rules set lead_min = coalesce((a ->> 'lead_min')::int, lead_min),
+                 call_lead_min = coalesce((a ->> 'call_lead_min')::int, call_lead_min) where goal_id = v_id;
+        elsif a ->> 'commitment_id' is not null then
+          select * into v_cm from commitments where id = (a ->> 'commitment_id')::uuid and user_id = v_uid for update;
+          if not found then
+            raise exception 'commitment not found' using errcode = 'P0002';
+          end if;
+          v_id := v_cm.id;
+          v_undo := v_undo || jsonb_build_object('op', 'restore_alerts', 'on', 'commitment', 'id', v_id,
+                                                 'lead_min', v_cm.lead_min, 'call_lead_min', v_cm.call_lead_min);
+          update commitments set lead_min = coalesce((a ->> 'lead_min')::int, lead_min),
+                 call_lead_min = coalesce((a ->> 'call_lead_min')::int, call_lead_min) where id = v_id;
+        else
+          select * into v_profile from profiles where user_id = v_uid for update;
+          v_undo := v_undo || jsonb_build_object('op', 'restore_profile', 'row', to_jsonb(v_profile));
+          update profiles set default_lead_min = coalesce((a ->> 'lead_min')::int, default_lead_min),
+                 default_call_min = coalesce((a ->> 'call_lead_min')::int, default_call_min),
+                 call_for = case when (a ->> 'call_lead_min')::int > 0 and call_for = 'off' then 'all' else call_for end
+           where user_id = v_uid;
+        end if;
+
+      -- The call that tells the day, every day at this time (no time: stop it).
+      when 'daily_call' then
+        select * into v_profile from profiles where user_id = v_uid for update;
+        v_undo := v_undo || jsonb_build_object('op', 'restore_profile', 'row', to_jsonb(v_profile));
+        update profiles set daily_call_at = (a ->> 'local_start_time')::time where user_id = v_uid;
+
       else
-        continue;  -- clarify / none carry no change
+        continue;  -- questions and answers carry no change
     end case;
     v_applied := v_applied || jsonb_build_object('index', a -> 'index', 'type', a ->> 'type', 'id', v_id);
   end loop;
@@ -487,10 +620,11 @@ create or replace function assistant_undo(p_run uuid)
 returns jsonb
 language plpgsql volatile security invoker set search_path = public, pg_temp as $$
 declare
-  v_uid text := require_user();
-  v_run assistant_runs;
-  op    jsonb;
-  v_rule schedule_rules;
+  v_uid     text := require_user();
+  v_run     assistant_runs;
+  op        jsonb;
+  v_rule    schedule_rules;
+  v_profile profiles;
 begin
   select * into v_run from assistant_runs where id = p_run and user_id = v_uid for update;
   if not found then
@@ -512,6 +646,10 @@ begin
         delete from commitments where id = (op ->> 'id')::uuid and user_id = v_uid;
       when 'delete_block' then
         delete from calendar_blocks where id = (op ->> 'id')::uuid and user_id = v_uid;
+      when 'delete_goal' then
+        delete from goals where id = (op ->> 'id')::uuid and user_id = v_uid;
+      when 'delete_reminder' then
+        delete from reminders where id = (op ->> 'id')::uuid and user_id = v_uid;
       when 'restore_block' then
         update calendar_blocks
            set period = (op ->> 'period')::tstzrange, status = op ->> 'status'
@@ -519,13 +657,33 @@ begin
       when 'restore_commitment' then
         insert into commitments select * from jsonb_populate_record(null::commitments, op -> 'row');
         insert into calendar_blocks select * from jsonb_populate_recordset(null::calendar_blocks, op -> 'blocks');
+      when 'restore_reminder' then
+        insert into reminders select * from jsonb_populate_record(null::reminders, op -> 'row');
       when 'restore_rule' then
         v_rule := jsonb_populate_record(null::schedule_rules, op -> 'row');
         update schedule_rules
            set weekdays = v_rule.weekdays, start_time = v_rule.start_time,
-               duration_min = v_rule.duration_min, lead_min = v_rule.lead_min
+               duration_min = v_rule.duration_min, lead_min = v_rule.lead_min, call_lead_min = v_rule.call_lead_min
          where goal_id = v_rule.goal_id and user_id = v_uid;
         perform regenerate_goal(v_rule.goal_id);
+      when 'restore_alerts' then
+        case op ->> 'on'
+          when 'block' then
+            update calendar_blocks set lead_min = (op ->> 'lead_min')::int, call_lead_min = (op ->> 'call_lead_min')::int
+             where id = (op ->> 'id')::uuid and user_id = v_uid;
+          when 'goal' then
+            update schedule_rules set lead_min = (op ->> 'lead_min')::int, call_lead_min = (op ->> 'call_lead_min')::int
+             where goal_id = (op ->> 'id')::uuid and user_id = v_uid;
+          else
+            update commitments set lead_min = (op ->> 'lead_min')::int, call_lead_min = (op ->> 'call_lead_min')::int
+             where id = (op ->> 'id')::uuid and user_id = v_uid;
+        end case;
+      when 'restore_profile' then
+        v_profile := jsonb_populate_record(null::profiles, op -> 'row');
+        update profiles
+           set default_lead_min = v_profile.default_lead_min, default_call_min = v_profile.default_call_min,
+               call_for = v_profile.call_for, daily_call_at = v_profile.daily_call_at
+         where user_id = v_uid;
       else
         null;
     end case;
@@ -545,35 +703,37 @@ language sql stable security invoker set search_path = public, pg_temp as $$
     'milestones', (select coalesce(jsonb_agg(to_jsonb(m) order by m.goal_id, m.position), '[]') from milestones m where m.user_id = current_uid()),
     'schedule_rules', (select coalesce(jsonb_agg(to_jsonb(r)), '[]') from schedule_rules r where r.user_id = current_uid()),
     'commitments', (select coalesce(jsonb_agg(to_jsonb(c) order by c.created_at), '[]') from commitments c where c.user_id = current_uid()),
+    'reminders', (select coalesce(jsonb_agg(to_jsonb(r) order by r.created_at), '[]') from reminders r where r.user_id = current_uid()),
     'calendar_blocks', (select coalesce(jsonb_agg(to_jsonb(b) order by lower(b.period)), '[]') from calendar_blocks b where b.user_id = current_uid()),
     'devices', (select coalesce(jsonb_agg(jsonb_build_object('platform', d.platform, 'updated_at', d.updated_at)), '[]') from devices d where d.user_id = current_uid()),
+    'phone_status', (select to_jsonb(s) from phone_status s where s.user_id = current_uid()),
     'assistant_runs', (select coalesce(jsonb_agg(to_jsonb(a) - 'undo_payload' order by a.created_at), '[]') from assistant_runs a where a.user_id = current_uid())
   )
 $$;
 
 -- ───────────────────────── SECURITY DEFINER functions
--- Delete account: removes every row of the caller and their Neon Auth user (sessions
--- and accounts cascade). Runs as the owner because neon_auth is not granted to the API.
+-- Delete account: removes every row of the caller and their sign-in (its sessions cascade).
+-- Runs as the owner because Supabase Auth's tables are not granted to signed-in users.
 create or replace function delete_my_account() returns jsonb
 language plpgsql volatile security definer set search_path = public, pg_temp as $$
 declare v_uid text := require_user();
 begin
   delete from assistant_runs    where user_id = v_uid;
-  delete from notification_jobs where user_id = v_uid;
+  delete from phone_alarms      where user_id = v_uid;
+  delete from phone_status      where user_id = v_uid;
   delete from devices           where user_id = v_uid;
+  delete from reminders         where user_id = v_uid;
   delete from calendar_blocks   where user_id = v_uid;
   delete from commitments       where user_id = v_uid;
   delete from goals             where user_id = v_uid;   -- milestones and rules cascade
   delete from profiles          where user_id = v_uid;
-  if to_regclass('neon_auth."user"') is not null then
-    execute 'delete from neon_auth."user" where id::text = $1' using v_uid;
+  if to_regclass('auth.users') is not null then
+    execute 'delete from auth.users where id::text = $1' using v_uid;
   end if;
   return jsonb_build_object('deleted', true);
 end $$;
-revoke all on function delete_my_account() from public;
-grant execute on function delete_my_account() to authenticated;
 
--- Cron: mark missed sessions for everyone, and close sessions left running for hours.
+-- Cron (hourly): mark missed sessions for everyone, and close sessions left running for hours.
 create or replace function worker_mark_missed() returns jsonb
 language plpgsql volatile security definer set search_path = public, pg_temp as $$
 declare n_missed int; n_closed int;
@@ -596,7 +756,7 @@ begin
   return jsonb_build_object('missed', n_missed, 'closed', n_closed);
 end $$;
 
--- Cron (nightly): keep every user's 14-day horizon filled.
+-- Cron (nightly): keep every user's 14-day horizon filled, and drop what is long over.
 create or replace function worker_extend_horizon() returns jsonb
 language plpgsql volatile security definer set search_path = public, pg_temp as $$
 declare p record; n int := 0; c int := 0; k int;
@@ -606,118 +766,44 @@ begin
     n := n + 1;
     c := c + k;
   end loop;
+  delete from phone_alarms where at < now() - interval '2 days';
+  delete from reminders where on_date < current_date - 30;
   return jsonb_build_object('users', n, 'conflicts', c);
 end $$;
 
--- Cron (every minute, only when FCM is configured): claim due pushes for users with a
--- registered device. Quiet hours skip everything except the start push; max 6 a day.
-create or replace function worker_claim_pushes() returns table (
-  job_id bigint, user_id text, kind text, block_id uuid, goal_id uuid, title text, starts_at timestamptz,
-  ends_at timestamptz, lead_min int, language text, hide_titles boolean, tz text,
-  goal_title text, days_left int, milestones_done int, milestones_total int,
-  sessions_today int, tokens text[]
-)
+-- Cron (every minute): is any phone's alarm due that wasn't nudged yet? One cheap index
+-- look-up inside the database; the dispatcher Edge Function is only called when it is true.
+create or replace function worker_alarms_due() returns boolean
+language sql stable security definer set search_path = public, pg_temp as $$
+  select exists (
+    select 1 from phone_alarms a
+     where a.sent_at is null and a.at <= now() and a.at > now() - interval '10 minutes'
+       and exists (select 1 from devices d where d.user_id = a.user_id))
+$$;
+
+-- The dispatcher takes the due alarms once each, with the phones to nudge.
+create or replace function worker_claim_alarms()
+returns table (user_id text, alarm_id text, kind text, at timestamptz, tokens text[])
 language plpgsql volatile security definer set search_path = public, pg_temp as $$
 begin
   return query
-  with users as (
-    select p.user_id, p.timezone as tz, p.quiet_start, p.quiet_end, p.briefing_at, p.language, p.hide_titles,
-           (select array_agg(d.fcm_token) from devices d where d.user_id = p.user_id) as tokens,
-           (select count(*) from notification_jobs j where j.user_id = p.user_id and j.sent_at > now() - interval '24 hours') as sent_24h
-      from profiles p
-     where p.notifications_enabled and exists (select 1 from devices d where d.user_id = p.user_id)
-  ), candidates as (
-    -- lead reminder
-    select u.user_id, 'lead'::text as kind, b.id as block_id, b.id::text as ref,
-           lower(b.period) - make_interval(mins => r.lead_min) as due_at
-      from users u join calendar_blocks b on b.user_id = u.user_id and b.kind = 'session'
-      join schedule_rules r on r.goal_id = b.goal_id
-     where b.status in ('planned', 'snoozed') and r.lead_min > 0
-       and lower(b.period) - make_interval(mins => r.lead_min) <= now()
-       and lower(b.period) > now()
-       and not in_quiet_hours(now(), now() + interval '1 minute', u.tz, u.quiet_start, u.quiet_end)
-    union all
-    -- start
-    select u.user_id, 'start', b.id, b.id::text || ':' || extract(epoch from lower(b.period))::bigint::text, lower(b.period)
-      from users u join calendar_blocks b on b.user_id = u.user_id and b.kind = 'session'
-     where b.status in ('planned', 'snoozed')
-       and lower(b.period) <= now() and lower(b.period) > now() - interval '10 minutes'
-    union all
-    -- missed follow-up, 30 minutes after start if still not started
-    select u.user_id, 'missed', b.id, b.id::text, lower(b.period) + interval '30 minutes'
-      from users u join calendar_blocks b on b.user_id = u.user_id and b.kind = 'session'
-     where b.status in ('planned', 'snoozed')
-       and lower(b.period) + interval '30 minutes' <= now()
-       and lower(b.period) + interval '40 minutes' > now()
-       and not in_quiet_hours(now(), now() + interval '1 minute', u.tz, u.quiet_start, u.quiet_end)
-    union all
-    -- deadline warnings 7/3/1 days before, at 09:00 local
-    select u.user_id, 'deadline', null::uuid, g.id::text || ':' || (g.deadline - (now() at time zone u.tz)::date)::text,
-           (((now() at time zone u.tz)::date + time '09:00') at time zone u.tz)
-      from users u join goals g on g.user_id = u.user_id and g.status = 'active'
-     where (g.deadline - (now() at time zone u.tz)::date) in (7, 3, 1)
-       and (now() at time zone u.tz)::time >= time '09:00'
-       and (now() at time zone u.tz)::time < time '09:30'
-    union all
-    -- morning briefing at the chosen time, only when something is on today
-    select u.user_id, 'briefing', null::uuid, (now() at time zone u.tz)::date::text,
-           (((now() at time zone u.tz)::date + u.briefing_at) at time zone u.tz)
-      from users u
-     where u.briefing_at is not null
-       and (now() at time zone u.tz)::time >= u.briefing_at
-       and (now() at time zone u.tz)::time < u.briefing_at + interval '30 minutes'
-       and exists (select 1 from calendar_blocks b where b.user_id = u.user_id and b.kind = 'session'
-                     and b.status in ('planned', 'snoozed') and lower(b.period) > now()
-                     and (lower(b.period) at time zone u.tz)::date = (now() at time zone u.tz)::date)
-  ), claimed as (
-    -- A new candidate is claimed once. A failed send stays unsent and is retried by a
-    -- later tick (at most 3 attempts, 2 minutes apart), so two ticks never send twice.
-    insert into notification_jobs as j (user_id, block_id, kind, ref, due_at, attempts, claimed_at)
-    select c.user_id, c.block_id, c.kind, c.ref, c.due_at, 1, now()
-      from candidates c join users u on u.user_id = c.user_id
-     where u.sent_24h < 6 or c.kind = 'start'
-    on conflict on constraint notification_jobs_user_id_kind_ref_key do update
-       set attempts = j.attempts + 1, claimed_at = now()
-     where j.sent_at is null and j.attempts < 3 and j.claimed_at < now() - interval '2 minutes'
-    returning j.id, j.user_id, j.kind, j.block_id, j.ref
+  with due as (
+    update phone_alarms a set sent_at = now()
+     where a.sent_at is null and a.at <= now() and a.at > now() - interval '10 minutes'
+    returning a.user_id, a.alarm_id, a.kind, a.at
   )
-  select cl.id, cl.user_id, cl.kind, cl.block_id, coalesce(g.id, gd.id), b.title, lower(b.period), upper(b.period),
-         r.lead_min, u.language, u.hide_titles, u.tz,
-         coalesce(g.title, gd.title),
-         case when gd.id is not null then (gd.deadline - (now() at time zone u.tz)::date) end,
-         (select count(*)::int from milestones m where m.goal_id = coalesce(g.id, gd.id) and m.done_at is not null),
-         (select count(*)::int from milestones m where m.goal_id = coalesce(g.id, gd.id)),
-         (select count(*)::int from calendar_blocks bt where bt.user_id = cl.user_id and bt.kind = 'session'
-            and bt.status in ('planned', 'snoozed')
-            and (lower(bt.period) at time zone u.tz)::date = (now() at time zone u.tz)::date),
-         u.tokens
-    from claimed cl
-    join users u on u.user_id = cl.user_id
-    left join calendar_blocks b on b.id = cl.block_id
-    left join schedule_rules r on r.goal_id = b.goal_id
-    left join goals g on g.id = b.goal_id
-    left join goals gd on cl.kind = 'deadline' and gd.id::text = split_part(cl.ref, ':', 1);
+  select d.user_id, d.alarm_id, d.kind, d.at,
+         (select array_agg(v.fcm_token) from devices v where v.user_id = d.user_id)
+    from due d
+   where exists (select 1 from devices v where v.user_id = d.user_id);
 end $$;
 
-create or replace function worker_finish_pushes(p_sent bigint[], p_failed bigint[], p_bad_tokens text[])
-returns jsonb
+-- Tokens Firebase says are gone (the app was removed from that phone).
+create or replace function worker_drop_tokens(p_tokens text[]) returns int
 language plpgsql volatile security definer set search_path = public, pg_temp as $$
-declare n_bad int;
+declare n int;
 begin
-  update notification_jobs set sent_at = now(), last_error = null where id = any (coalesce(p_sent, '{}'));
-  update notification_jobs set last_error = 'send failed' where id = any (coalesce(p_failed, '{}'));
-  delete from devices where fcm_token = any (coalesce(p_bad_tokens, '{}'));
-  get diagnostics n_bad = row_count;
-  return jsonb_build_object('removed_tokens', n_bad);
-end $$;
-
-do $$
-declare f text;
-begin
-  foreach f in array array['worker_mark_missed()', 'worker_extend_horizon()', 'worker_claim_pushes()',
-                           'worker_finish_pushes(bigint[], bigint[], text[])']
-  loop
-    execute format('revoke all on function %s from public', f);
-    execute format('grant execute on function %s to dispatcher', f);
-  end loop;
+  delete from devices where fcm_token = any (coalesce(p_tokens, '{}'));
+  get diagnostics n = row_count;
+  return n;
 end $$;

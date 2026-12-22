@@ -1,10 +1,10 @@
 // Runtime configuration for the Edge Functions.
 //
-// The secret values are LLM_API_KEY, ASSEMBLYAI_API_KEY, ELEVENLABS_API_KEY,
-// FCM_SERVICE_ACCOUNT_JSON and NEON_DATABASE_URL_DISPATCHER. Each comes from the project's
-// Edge Function secrets or, when it isn't set there, from the project's Vault (read with
-// the service-role key through public.dw_secrets()). Everything else is public and has a
-// default, so the functions work as soon as they are deployed.
+// The secret values are LLM_API_KEY, ASSEMBLYAI_API_KEY, ELEVENLABS_API_KEY and
+// FCM_SERVICE_ACCOUNT_JSON. Each comes from the project's Edge Function secrets or, when it
+// isn't set there, from the project's Vault (read with the service-role key through
+// public.dw_secrets()). Everything else is public and has a default, so the functions work
+// as soon as they are deployed.
 
 // Env name → Vault secret name.
 const VAULT_NAMES: Record<string, string> = {
@@ -12,7 +12,6 @@ const VAULT_NAMES: Record<string, string> = {
   ASSEMBLYAI_API_KEY: 'assemblyai_api_key',
   ELEVENLABS_API_KEY: 'elevenlabs_api_key',
   FCM_SERVICE_ACCOUNT_JSON: 'fcm_service_account',
-  NEON_DATABASE_URL_DISPATCHER: 'dispatcher_db_url',
 };
 let vault: Record<string, string> = {};
 let vaultNextCheck = 0;
@@ -64,13 +63,6 @@ const LLM_DEFAULTS: Record<LlmProvider, { baseUrl: string; model: string; label:
 };
 
 export const config = {
-  neonAuthUrl:
-    env('NEON_AUTH_BASE_URL') ??
-    'https://ep-long-hall-a1adbrls.neonauth.ap-southeast-1.aws.neon.tech/neondb/auth',
-  neonDataApiUrl:
-    env('NEON_DATA_API_URL') ??
-    'https://ep-long-hall-a1adbrls.apirest.ap-southeast-1.aws.neon.tech/neondb/rest/v1',
-
   get llm() {
     const provider = llmProvider();
     const d = LLM_DEFAULTS[provider];
@@ -114,30 +106,31 @@ export const config = {
     return { projectId, serviceAccountJson };
   },
 
-  get dispatcherDbUrl() {
-    return env('NEON_DATABASE_URL_DISPATCHER');
-  },
-
-  /** Server push needs the Firebase service account and the dispatcher's database login. */
+  /** Nudging a phone when one of its alarms is due needs the Firebase service account. */
   get pushConfigured(): boolean {
     const fcm = this.fcm;
-    return Boolean(fcm.projectId && fcm.serviceAccountJson && this.dispatcherDbUrl);
+    return Boolean(fcm.projectId && fcm.serviceAccountJson);
   },
 
-  supabaseUrl: env('SUPABASE_URL'),
+  // Set by Supabase itself for every Edge Function. Newer projects hand out their keys as
+  // JSON maps instead of the two legacy ones.
+  supabaseUrl: env('SUPABASE_URL')?.replace(/\/+$/, ''),
   get supabaseServiceKey(): string | undefined {
-    const legacy = env('SUPABASE_SERVICE_ROLE_KEY');
-    if (legacy) return legacy;
-    // Newer projects expose secret keys as a JSON map.
-    const keys = env('SUPABASE_SECRET_KEYS');
-    if (!keys) return undefined;
-    try {
-      const parsed = JSON.parse(keys) as Record<string, string>;
-      return parsed.default ?? Object.values(parsed)[0];
-    } catch {
-      return undefined;
-    }
+    return env('SUPABASE_SERVICE_ROLE_KEY') ?? firstKey('SUPABASE_SECRET_KEYS');
+  },
+  /** The project's public key: it only opens the door, row-level security does the rest. */
+  get supabaseAnonKey(): string | undefined {
+    return env('SUPABASE_ANON_KEY') ?? firstKey('SUPABASE_PUBLISHABLE_KEYS');
   },
 };
 
-export const VERSION = '1.3.1';
+function firstKey(name: string): string | undefined {
+  try {
+    const keys = JSON.parse(env(name) ?? '{}') as Record<string, string>;
+    return keys.default ?? Object.values(keys)[0];
+  } catch {
+    return undefined;
+  }
+}
+
+export const VERSION = '2.0.0';

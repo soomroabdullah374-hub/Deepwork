@@ -1,6 +1,6 @@
-// Client for the Neon Data API (PostgREST-compatible). Every call carries the user's own
-// Neon Auth JWT, so Postgres runs it as `authenticated` with RLS on: the functions never
-// hold a database password for user requests.
+// Client for this project's database through PostgREST. Every call carries the user's own
+// access token, so Postgres runs it as `authenticated` with row-level security on. Only the
+// dispatcher uses the server's own key, for the worker_* functions (serviceDb()).
 
 import { config } from './env.ts';
 import { fetchWithTimeout, HttpError } from './http.ts';
@@ -36,6 +36,7 @@ export function toHttpError(status: number, body: PgError | null): HttpError {
     case '28000':
     case 'PGRST301':
     case 'PGRST302':
+    case 'PGRST303':
       return new HttpError(401, 'unauthorized', 'Your session has expired. Please sign in again.');
     case '42501':
       return new HttpError(403, 'forbidden', 'You do not have access to that.');
@@ -51,7 +52,7 @@ export function toHttpError(status: number, body: PgError | null): HttpError {
       return new HttpError(400, 'invalid', friendlyInvalid(code, message));
   }
   if (status === 401) return new HttpError(401, 'unauthorized', 'Your session has expired. Please sign in again.');
-  console.error('data api error', status, code, message);
+  console.error('database error', status, code, message);
   return new HttpError(502, 'db_error', 'The database could not finish that. Please try again.');
 }
 
@@ -63,10 +64,11 @@ function friendlyInvalid(code: string, message: string): string {
 }
 
 export class Db {
-  constructor(private readonly token: string) {}
+  constructor(private readonly token: string, private readonly apiKey: string | undefined = config.supabaseAnonKey) {}
 
   private headers(extra: Record<string, string> = {}): Record<string, string> {
     return {
+      ...(this.apiKey ? { apikey: this.apiKey } : {}),
       Authorization: `Bearer ${this.token}`,
       'Content-Type': 'application/json',
       Accept: 'application/json',
@@ -75,7 +77,7 @@ export class Db {
   }
 
   private async send<T>(path: string, init: RequestInit, attempt = 1): Promise<T> {
-    const res = await fetchWithTimeout(`${config.neonDataApiUrl}${path}`, init, 25_000);
+    const res = await fetchWithTimeout(`${config.supabaseUrl}/rest/v1${path}`, init, 25_000);
     const text = await res.text();
     let body: unknown = null;
     if (text) {
@@ -87,17 +89,13 @@ export class Db {
     }
     if (!res.ok) {
       const err = body as PgError | null;
-      // The very first query for a session (a waking compute, or a brand-new account) can
-      // be turned away before the database has taken the token in: a 401/503 from the
-      // Data API, or our own require_user() reporting "not signed in" (28000, sent as 403).
-      // The token was already verified here and nothing ran, so one short retry is safe.
-      const notYet = res.status === 401 || res.status === 503 || (res.status === 403 && err?.code === '28000');
-      if (attempt === 1 && notYet) {
-        console.warn('data api retry', res.status, err?.code ?? '', err?.message ?? '');
+      // 503: the API could not reach the database (a restart, a schema reload). Nothing ran,
+      // so one more try is safe.
+      if (attempt === 1 && res.status === 503) {
+        console.warn('database retry', err?.code ?? '', err?.message ?? '');
         await new Promise((resolve) => setTimeout(resolve, 700));
         return this.send<T>(path, init, 2);
       }
-      if (notYet) console.warn('data api refused twice', res.status, err?.code ?? '', err?.message ?? '');
       throw toHttpError(res.status, err);
     }
     return body as T;
@@ -127,4 +125,11 @@ export class Db {
       body: JSON.stringify(patch),
     });
   }
+}
+
+/** The server itself (the dispatcher): may run the worker_* functions. */
+export function serviceDb(): Db {
+  const key = config.supabaseServiceKey;
+  if (!key) throw new HttpError(503, 'not_configured', 'The server key is missing.');
+  return new Db(key, key);
 }

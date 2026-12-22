@@ -9,7 +9,7 @@
 import { z } from 'npm:zod@3.25.76';
 import { config } from '../env.ts';
 import { HttpError } from '../http.ts';
-import type { Db } from '../neon.ts';
+import type { Db } from '../db.ts';
 import type { AppState, Block } from '../state.ts';
 import { addDays, daysBetween, localDate, localTime, localToUtc, minutesBetween, weekdayOf, WEEKDAYS_LONG } from '../time.ts';
 import { type ChatMessage, chatJson, type ChatOptions } from './llm.ts';

@@ -6,7 +6,7 @@
 import type { ActionType, Plan, PlanAction } from './schema.ts';
 import type { AppState, Block, Commitment, Goal } from '../state.ts';
 import { occupies, regenerable } from '../state.ts';
-import type { Db } from '../neon.ts';
+import type { Db } from '../db.ts';
 import {
   addDays,
   addMinutes,
@@ -37,7 +37,8 @@ export interface ResolvedRule {
   weekdays: number[];
   start_time: string;
   duration_min: number;
-  lead_min: number;
+  /** null: as set for everything in the settings. */
+  lead_min: number | null;
 }
 
 export interface ResolvedAction {
@@ -450,7 +451,7 @@ class Resolver {
         }
         draft.frees = [...regenIds];
         draft.ownIgnore = [...regenIds];
-        const lead = rule.lead_min > 0 ? ` · reminder ${rule.lead_min} min before` : '';
+        const lead = rule.lead_min ? ` · reminder ${rule.lead_min} min before` : '';
         draft.action = {
           ...base,
           title: goal.title,

@@ -1,5 +1,6 @@
-# DeepWork's backend runs on Supabase Edge Functions. Data and auth live in Neon, so the
-# functions verify Neon Auth JWTs themselves; Supabase's own JWT check is turned off.
+# DeepWork's backend: Edge Functions, Postgres and Auth, all in this one Supabase project.
+# The functions check the access token themselves (sign-up and sign-in have none yet, and the
+# dispatcher is called by the database with its own secret), so the gateway's check is off.
 project_id = "kqlrbkgiedrkhzthbqxk"
 
 [functions.api]

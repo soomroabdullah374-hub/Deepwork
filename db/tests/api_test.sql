@@ -71,18 +71,22 @@ begin
   r := block_action((b ->> 'id')::uuid, 'finish', '{"minutes":85}');
   assert r ->> 'status' = 'done' and (r ->> 'minutes_done')::int = 85, format('FAIL A7: finish %s', r);
 
-  -- put a commitment right after the next session, then snooze into it
+  -- put a commitment right after the next session: a snooze then keeps the planned end, and
+  -- moving on top of the commitment is refused by name
   select block_json(x) into b from calendar_blocks x where goal_id = g and status = 'planned' order by lower(period) limit 1;
   r := save_commitment(jsonb_build_object('title', 'Call', 'weekdays', '[]'::jsonb,
          'one_off_date', ((b ->> 'ends_at')::timestamptz at time zone 'Asia/Karachi')::date,
          'start_time', to_char((b ->> 'ends_at')::timestamptz at time zone 'Asia/Karachi', 'HH24:MI'),
          'duration_min', 30));
+  r := block_action((b ->> 'id')::uuid, 'snooze');
+  assert r ->> 'status' = 'snoozed' and r ->> 'ends_at' = b ->> 'ends_at'
+     and (r ->> 'starts_at')::timestamptz = (b ->> 'starts_at')::timestamptz + interval '10 minutes', format('FAIL A7: snooze %s', r);
   begin
-    perform block_action((b ->> 'id')::uuid, 'snooze');
-    raise exception 'FAIL A7: snooze into a clash succeeded';
+    perform block_action((b ->> 'id')::uuid, 'move', jsonb_build_object('starts_at', b ->> 'ends_at'));
+    raise exception 'FAIL A7: moved on top of a commitment';
   exception when exclusion_violation then
     get stacked diagnostics d = pg_exception_detail;
-    assert d::jsonb ->> 'title' = 'Call', format('FAIL A7: snooze clash detail %s', d);
+    assert d::jsonb ->> 'title' = 'Call', format('FAIL A7: move clash detail %s', d);
   end;
   r := block_action((b ->> 'id')::uuid, 'move', jsonb_build_object('starts_at', (b ->> 'starts_at')::timestamptz - interval '2 hours'));
   assert (r ->> 'starts_at')::timestamptz = (b ->> 'starts_at')::timestamptz - interval '2 hours', format('FAIL A7: move %s', r);
@@ -91,7 +95,7 @@ begin
     raise exception 'FAIL A7: move into the past succeeded';
   exception when invalid_parameter_value then null;
   end;
-  raise notice 'PASS A7: start, finish, snooze clash ("%"), move, and past moves refused', d::jsonb ->> 'title';
+  raise notice 'PASS A7: start, finish, snooze, clash ("%"), move, and past moves refused', d::jsonb ->> 'title';
 
   -- A8: plan edits keep done state and order
   r := replace_milestones(g, (select jsonb_agg(jsonb_build_object('id', id, 'title', title, 'done', position = 0) order by position desc)
@@ -229,8 +233,8 @@ begin
   r := update_rule(g, '{"duration_min":60}');
   assert (select call_lead_min from schedule_rules where goal_id = g) = 10, 'FAIL A14: a rule edit lost the call setting';
   begin
-    perform update_rule(g, '{"call_lead_min":121}');
-    raise exception 'FAIL A14: a call 121 minutes before was saved';
+    perform update_rule(g, '{"call_lead_min":241}');
+    raise exception 'FAIL A14: a call 241 minutes before was saved';
   exception when check_violation then null;
   end;
   raise notice 'PASS A14: call reminders are kept with the rhythm and returned to the app';

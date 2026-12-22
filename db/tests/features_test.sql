@@ -1,0 +1,261 @@
+-- DeepWork — tests for reminders, focus items, call times, session actions, the assistant's
+-- newer actions, insights and what the phone reports. Run as the API role after api_test.sql.
+
+\set ON_ERROR_STOP on
+select set_config('request.jwt.claims', '{"sub":"test-user-features"}', false);
+
+create or replace function pg_temp.run(p_checks jsonb) returns uuid language sql as $$
+  insert into assistant_runs (transcript, plan, checks) values ('test', '{}', p_checks) returning id
+$$;
+
+do $$
+declare
+  s jsonb; r jsonb; g uuid; c uuid; b jsonb; n int; e text; d text; t timestamptz; v_run uuid; v_id uuid;
+  v_today date; v_block calendar_blocks;
+begin
+  -- F1: the defaults the user asked for: a reminder 30 minutes before, a call 10 before
+  s := app_state(now() - interval '7 days', now() + interval '14 days', 'Tester', 'Asia/Karachi');
+  v_today := (now() at time zone 'Asia/Karachi')::date;
+  assert (s -> 'profile' ->> 'default_lead_min')::int = 30 and (s -> 'profile' ->> 'default_call_min')::int = 10
+     and s -> 'profile' ->> 'call_for' = 'all', format('FAIL F1: %s', s -> 'profile');
+  assert s -> 'profile' ->> 'daily_call_at' = '08:00:00', 'FAIL F1: no daily schedule call';
+  assert jsonb_array_length(s -> 'reminders') = 0, 'FAIL F1: reminders missing from the state';
+  r := update_profile('{"default_lead_min":20,"default_call_min":5,"call_for":"focus","call_mode":"always","daily_call_at":"06:30","evening_at":null,"weekly_target_min":600}');
+  assert (r ->> 'default_lead_min')::int = 20 and r ->> 'call_for' = 'focus' and r ->> 'call_mode' = 'always'
+     and r ->> 'daily_call_at' = '06:30:00' and r ->> 'evening_at' is null and (r ->> 'weekly_target_min')::int = 600, format('FAIL F1: %s', r);
+  begin
+    perform update_profile('{"call_for":"everyone"}');
+    raise exception 'FAIL F1: a wrong setting was saved';
+  exception when check_violation then null;
+  end;
+  raise notice 'PASS F1: reminder, call and daily-call defaults, and they can be changed';
+
+  -- F2: deep work without a goal is a session of its own; its call times can be its own too
+  r := save_commitment(jsonb_build_object('title', 'Deep work', 'focus', true, 'note', 'Chapter 3', 'weekdays', '[1,2,3,4,5]'::jsonb,
+         'start_time', '21:00', 'duration_min', 90, 'lead_min', 45, 'call_lead_min', 15));
+  c := (r ->> 'commitment_id')::uuid;
+  select count(*) into n from calendar_blocks where commitment_id = c and kind = 'session';
+  assert n >= 9, format('FAIL F2: expected weekday sessions, got %s', n);
+  s := app_state(now() - interval '1 day', now() + interval '14 days');
+  assert (select (x ->> 'focus')::boolean and (x ->> 'lead_min')::int = 45 and (x ->> 'call_lead_min')::int = 15 and x ->> 'note' = 'Chapter 3'
+            from jsonb_array_elements(s -> 'commitments') x), format('FAIL F2: %s', s -> 'commitments');
+  -- turning focus off makes them plain commitments again, and back
+  r := save_commitment(jsonb_build_object('id', c, 'title', 'Deep work', 'focus', false, 'weekdays', '[1,2,3,4,5]'::jsonb, 'start_time', '21:00', 'duration_min', 90));
+  select count(*) into n from calendar_blocks where commitment_id = c and kind = 'session';
+  assert n = 0, 'FAIL F2: still sessions after focus was turned off';
+  r := save_commitment(jsonb_build_object('id', c, 'title', 'Deep work', 'focus', true, 'lead_min', null, 'weekdays', '[1,2,3,4,5]'::jsonb, 'start_time', '21:00', 'duration_min', 90));
+  assert (select lead_min is null and call_lead_min = 15 from commitments where id = c), 'FAIL F2: back to the default reminder time';
+  raise notice 'PASS F2: focus commitments are sessions, with their own reminder and call times';
+
+  -- F3: an edit that keeps the time leaves hand-moved occurrences alone; a new time books again
+  select x.* into v_block from calendar_blocks x where commitment_id = c and lower(period) > now() + interval '1 day' order by lower(period) limit 1;
+  r := block_action(v_block.id, 'move', jsonb_build_object('starts_at', lower(v_block.period) - interval '3 hours'));
+  r := save_commitment(jsonb_build_object('id', c, 'title', 'Deep focus', 'weekdays', '[1,2,3,4,5]'::jsonb, 'start_time', '21:00', 'duration_min', 90));
+  assert (select lower(period) = lower(v_block.period) - interval '3 hours' and title = 'Deep focus' from calendar_blocks where id = v_block.id),
+    'FAIL F3: a title change moved an occurrence back';
+  r := save_commitment(jsonb_build_object('id', c, 'title', 'Deep focus', 'weekdays', '[1,2,3,4,5]'::jsonb, 'start_time', '20:00', 'duration_min', 90));
+  assert (select bool_and((lower(period) at time zone 'Asia/Karachi')::time = '20:00') from calendar_blocks
+           where commitment_id = c and status = 'planned' and lower(period) > now()), 'FAIL F3: a new time did not rebook';
+  raise notice 'PASS F3: edits keep hand-moved occurrences unless the time itself changes';
+
+  -- F4: reminders take no calendar time, and must be in the future
+  r := save_reminder(jsonb_build_object('title', 'Call the doctor', 'mode', 'call', 'at_time', '20:15', 'on_date', (v_today + 1)::text));
+  v_id := (r ->> 'id')::uuid;
+  assert r ->> 'mode' = 'call' and r ->> 'about' = 'note' and (r ->> 'enabled')::boolean, format('FAIL F4: %s', r);
+  r := save_reminder('{"title":"My day","about":"schedule","mode":"call","at_time":"07:00","weekdays":[1,2,3,4,5,6,0]}');
+  begin
+    perform save_reminder(jsonb_build_object('title', 'Too late', 'at_time', '00:00', 'on_date', (v_today)::text));
+    raise exception 'FAIL F4: a reminder in the past was saved';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    perform save_reminder('{"title":"No day","at_time":"07:00"}');
+    raise exception 'FAIL F4: a reminder without a day was saved';
+  exception when check_violation then null;
+  end;
+  s := app_state(now() - interval '1 day', now() + interval '14 days');
+  assert jsonb_array_length(s -> 'reminders') = 2 and (s -> 'reminders' -> 0 ->> 'title') = 'My day', format('FAIL F4: %s', s -> 'reminders');
+  r := save_reminder(jsonb_build_object('id', v_id, 'title', 'Call the doctor', 'mode', 'notify', 'at_time', '20:30', 'on_date', (v_today + 1)::text, 'enabled', false));
+  assert r ->> 'mode' = 'notify' and not (r ->> 'enabled')::boolean and r ->> 'at_time' = '20:30:00', format('FAIL F4: %s', r);
+  assert delete_reminder(v_id) ->> 'deleted' = v_id::text, 'FAIL F4: delete';
+  assert delete_reminder(v_id) is null, 'FAIL F4: deleted twice';
+  raise notice 'PASS F4: reminders by call or notification, once or weekly, edited and deleted';
+
+  -- F5: "deep work now" runs at once, and says what is in the way when something is
+  delete from calendar_blocks where user_id = current_uid() and period && tstzrange(now(), now() + interval '3 hours');
+  r := start_focus('{"minutes":45}');
+  assert r ->> 'status' = 'in_progress' and r ->> 'kind' = 'session' and r ->> 'title' = 'Deep work'
+     and (r ->> 'ends_at')::timestamptz - (r ->> 'starts_at')::timestamptz = interval '45 minutes', format('FAIL F5: %s', r);
+  b := r;
+  begin
+    perform start_focus('{"minutes":30,"title":"Another"}');
+    raise exception 'FAIL F5: two sessions at once';
+  exception when exclusion_violation then
+    get stacked diagnostics d = pg_exception_detail;
+    assert d::jsonb ->> 'title' = 'Deep work', format('FAIL F5: %s', d);
+  end;
+  select count(*) into n from commitments where title = 'Another';
+  assert n = 0, 'FAIL F5: a refused session left something behind';
+  raise notice 'PASS F5: a session can start right now, and never on top of another';
+
+  -- F6: finishing early gives the time back, and keeps rating, note and planned length
+  update calendar_blocks set period = tstzrange(now() - interval '20 minutes', now() + interval '25 minutes', '[)'),
+         started_at = now() - interval '20 minutes' where id = (b ->> 'id')::uuid;
+  r := block_action((b ->> 'id')::uuid, 'finish', '{"rating":4,"note":" Good start "}');
+  assert r ->> 'status' = 'done' and (r ->> 'minutes_done')::int = 20 and (r ->> 'planned_min')::int = 45 and (r ->> 'rating')::int = 4
+     and r ->> 'note' = 'Good start' and (r ->> 'ends_at')::timestamptz = now(), format('FAIL F6: %s', r);
+  raise notice 'PASS F6: finish counts the minutes worked, frees the rest, keeps rating and note';
+  -- (out of the way of the next checks, which need the time around now)
+  update calendar_blocks set period = tstzrange(now() - interval '1 day 20 minutes', now() - interval '1 day', '[)'),
+         slot_start = slot_start - interval '1 day', started_at = started_at - interval '1 day' where id = (b ->> 'id')::uuid;
+
+  -- F7: a session started early or late moves to when it was started
+  r := create_goal(jsonb_build_object('title', 'Learn Kotlin', 'deadline', (v_today + 40)::text,
+         'rule', '{"weekdays":[0,1,2,3,4,5,6],"start_time":"11:00","duration_min":60}'::jsonb));
+  g := (r ->> 'goal_id')::uuid;
+  assert (select lead_min is null and call_lead_min is null from schedule_rules where goal_id = g), 'FAIL F7: a goal should follow the default times';
+  insert into calendar_blocks (kind, goal_id, title, period) values ('session', g, 'Learn Kotlin', tstzrange(now() + interval '30 minutes', now() + interval '90 minutes', '[)'))
+    returning id into v_id;
+  r := block_action(v_id, 'start');
+  assert (r ->> 'starts_at')::timestamptz = now() and (r ->> 'ends_at')::timestamptz = now() + interval '60 minutes', format('FAIL F7: early start %s', r);
+  -- extend it, and refuse when the next thing is in the way
+  r := block_action(v_id, 'extend', '{"minutes":15}');
+  assert (r ->> 'ends_at')::timestamptz = now() + interval '75 minutes' and (r ->> 'planned_min')::int = 60, format('FAIL F7: extend %s', r);
+  insert into calendar_blocks (kind, commitment_id, title, period) values ('commitment', (select id from commitments where user_id = current_uid() limit 1), 'Dinner',
+         tstzrange(now() + interval '80 minutes', now() + interval '140 minutes', '[)'));
+  begin
+    perform block_action(v_id, 'extend', '{"minutes":30}');
+    raise exception 'FAIL F7: extended into dinner';
+  exception when exclusion_violation then
+    get stacked diagnostics d = pg_exception_detail;
+    assert d::jsonb ->> 'title' = 'Dinner', format('FAIL F7: %s', d);
+  end;
+  -- late, with dinner next: starts now and still ends as planned
+  update calendar_blocks set status = 'planned', started_at = null, planned_min = null,
+         period = tstzrange(now() - interval '10 minutes', now() + interval '80 minutes', '[)') where id = v_id;
+  r := block_action(v_id, 'start');
+  assert (r ->> 'starts_at')::timestamptz = now() and (r ->> 'ends_at')::timestamptz = now() + interval '80 minutes' and (r ->> 'planned_min')::int = 90,
+    format('FAIL F7: late start %s', r);
+  begin
+    perform block_action((select id from calendar_blocks where title = 'Dinner' and user_id = current_uid()), 'start');
+    raise exception 'FAIL F7: dinner was started as a session';
+  exception when invalid_parameter_value then null;
+  end;
+  raise notice 'PASS F7: early and late starts move the session, extending stops at the next thing';
+
+  -- F8: snoozing into the next thing keeps the planned end; with no room left it says what is there
+  update calendar_blocks set status = 'planned', started_at = null, planned_min = null,
+         period = tstzrange(now() + interval '20 minutes', now() + interval '80 minutes', '[)') where id = v_id;
+  r := block_action(v_id, 'snooze', '{"minutes":10}');
+  assert r ->> 'status' = 'snoozed' and (r ->> 'starts_at')::timestamptz = now() + interval '30 minutes'
+     and (r ->> 'ends_at')::timestamptz = now() + interval '80 minutes' and (r ->> 'planned_min')::int = 60, format('FAIL F8: %s', r);
+  begin
+    perform block_action(v_id, 'snooze', '{"minutes":45}');
+    raise exception 'FAIL F8: snoozed to nothing';
+  exception when exclusion_violation then null;
+  end;
+  r := block_action(v_id, 'alerts', '{"lead_min":0,"call_lead_min":25}');
+  assert (r ->> 'lead_min')::int = 0 and (r ->> 'call_lead_min')::int = 25, format('FAIL F8: %s', r);
+  r := block_action(v_id, 'alerts', '{"lead_min":null}');
+  assert r ->> 'lead_min' is null and (r ->> 'call_lead_min')::int = 25, format('FAIL F8: %s', r);
+  r := block_action(v_id, 'skip', '{"reason":"Too tired"}');
+  r := block_action(v_id, 'restore');
+  assert r ->> 'status' = 'planned' and r ->> 'started_at' is null, format('FAIL F8: %s', r);
+  raise notice 'PASS F8: snooze shortens instead of clashing, one session can have its own call time';
+
+  -- F9: the assistant's newer actions, each applied and undone
+  v_run := pg_temp.run(jsonb_build_array(
+    jsonb_build_object('index', 0, 'type', 'add_commitment', 'status', 'ok', 'title', 'Night study', 'focus', true, 'local_date', (v_today + 2)::text,
+                       'local_start_time', '03:00', 'duration_min', 45, 'repeat_weekdays', '[]'::jsonb, 'lead_min', 5, 'call_lead_min', 2),
+    jsonb_build_object('index', 1, 'type', 'add_reminder', 'status', 'ok', 'title', 'Dawa', 'mode', 'call', 'about', 'note', 'local_date', (v_today + 1)::text,
+                       'local_start_time', '17:00', 'repeat_weekdays', '[]'::jsonb),
+    jsonb_build_object('index', 2, 'type', 'daily_call', 'status', 'ok', 'local_start_time', '07:15'),
+    jsonb_build_object('index', 3, 'type', 'set_alerts', 'status', 'ok', 'call_lead_min', 20),
+    jsonb_build_object('index', 4, 'type', 'set_alerts', 'status', 'ok', 'goal_id', g, 'lead_min', 60),
+    jsonb_build_object('index', 5, 'type', 'add_goal', 'status', 'ok', 'title', 'IELTS band 7', 'deadline', (v_today + 60)::text,
+                       'rule', '{"weekdays":[6],"start_time":"04:00","duration_min":60}'::jsonb),
+    jsonb_build_object('index', 6, 'type', 'show_schedule', 'status', 'ok'),
+    jsonb_build_object('index', 7, 'type', 'move_session', 'status', 'ok', 'session_id', (select id from calendar_blocks where title = 'Dinner' and user_id = current_uid()),
+                       'starts_at', now() + interval '100 minutes', 'ends_at', now() + interval '160 minutes')));
+  r := assistant_apply(v_run, array[0, 1, 2, 3, 4, 5, 6, 7]);
+  assert jsonb_array_length(r -> 'applied') = 7, format('FAIL F9: %s', r);
+  assert (select kind = 'session' from calendar_blocks where title = 'Night study'), 'FAIL F9: the study session is not a session';
+  assert (select lead_min = 5 and call_lead_min = 2 and created_by = 'assistant' from commitments where title = 'Night study'), 'FAIL F9: its own times';
+  assert exists (select 1 from reminders where title = 'Dawa' and at_time = '17:00' and on_date = v_today + 1), 'FAIL F9: no reminder';
+  assert (select daily_call_at = '07:15' and default_call_min = 20 and default_lead_min = 20 from profiles), 'FAIL F9: profile times';
+  assert (select lead_min = 60 and call_lead_min is null from schedule_rules where goal_id = g), 'FAIL F9: goal times';
+  assert exists (select 1 from goals where title = 'IELTS band 7' and created_by = 'assistant'), 'FAIL F9: no goal';
+  assert (select lower(period) = now() + interval '100 minutes' from calendar_blocks where title = 'Dinner'), 'FAIL F9: a commitment occurrence was not moved';
+  perform assistant_undo(v_run);
+  assert not exists (select 1 from commitments where title = 'Night study') and not exists (select 1 from reminders where title = 'Dawa')
+     and not exists (select 1 from goals where title = 'IELTS band 7'), 'FAIL F9: undo left things behind';
+  assert (select daily_call_at = '06:30' and default_call_min = 5 from profiles), 'FAIL F9: undo did not restore the profile';
+  assert (select lead_min is null from schedule_rules where goal_id = g), 'FAIL F9: undo did not restore the goal times';
+  assert (select lower(period) = now() + interval '80 minutes' from calendar_blocks where title = 'Dinner'), 'FAIL F9: undo did not move dinner back';
+  raise notice 'PASS F9: assistant can add focus work, reminders, goals and call times, and undo them';
+
+  -- F10: deleting a reminder through the assistant, and undo brings it back
+  select id into v_id from reminders where title = 'My day';
+  v_run := pg_temp.run(jsonb_build_array(jsonb_build_object('index', 0, 'type', 'delete_reminder', 'status', 'ok', 'reminder_id', v_id),
+                                         jsonb_build_object('index', 1, 'type', 'daily_call', 'status', 'ok')));
+  perform assistant_apply(v_run, array[0, 1]);
+  assert not exists (select 1 from reminders where id = v_id) and (select daily_call_at is null from profiles), 'FAIL F10: not removed';
+  perform assistant_undo(v_run);
+  assert exists (select 1 from reminders where id = v_id and about = 'schedule') and (select daily_call_at = '06:30' from profiles), 'FAIL F10: not back';
+  raise notice 'PASS F10: a reminder and the daily call can be stopped, and undone';
+
+  -- F11: insights count what happened, in local time
+  insert into calendar_blocks (kind, goal_id, title, period, status, minutes_done, planned_min, rating, started_at, slot_start) values
+    ('session', g, 'Learn Kotlin', tstzrange(now() - interval '5 days', now() - interval '5 days' + interval '1 hour', '[)'), 'done', 55, 60, 5, now() - interval '5 days' + interval '6 minutes', now() - interval '5 days'),
+    ('session', g, 'Learn Kotlin', tstzrange(now() - interval '4 days', now() - interval '4 days' + interval '1 hour', '[)'), 'done', 60, 60, 3, now() - interval '4 days', now() - interval '4 days');
+  insert into calendar_blocks (kind, goal_id, title, period, status, note) values
+    ('session', g, 'Learn Kotlin', tstzrange(now() - interval '3 days', now() - interval '3 days' + interval '1 hour', '[)'), 'skipped', 'Too tired'),
+    ('session', g, 'Learn Kotlin', tstzrange(now() - interval '2 days', now() - interval '2 days' + interval '1 hour', '[)'), 'missed', null);
+  r := my_insights(28);
+  assert (r -> 'sessions' ->> 'done')::int = 3 and (r -> 'sessions' ->> 'missed')::int = 1 and (r -> 'sessions' ->> 'skipped')::int = 1
+     and (r -> 'sessions' ->> 'minutes')::int = 135, format('FAIL F11: %s', r -> 'sessions');
+  assert (r ->> 'longest_streak')::int = 2, format('FAIL F11: longest streak %s', r ->> 'longest_streak');
+  assert r -> 'reasons' -> 0 ->> 'reason' = 'Too tired' and jsonb_array_length(r -> 'by_goal') = 2, format('FAIL F11: %s', r);
+  assert (r -> 'sessions' ->> 'avg_rating')::numeric = 4.0, format('FAIL F11: rating %s', r -> 'sessions');
+  assert (select sum((x ->> 'minutes')::int) from jsonb_array_elements(r -> 'by_day') x) = 135, 'FAIL F11: by day';
+  raise notice 'PASS F11: insights by day, hour, goal and reason, with rating, lateness and longest streak';
+
+  -- F12: the phone's alarm list and its own report
+  r := sync_alarms(jsonb_build_array(jsonb_build_object('id', 'a1', 'kind', 'call', 'at', now() + interval '1 hour'),
+                                     jsonb_build_object('id', 'a2', 'kind', 'notify', 'at', now() + interval '2 hours'),
+                                     jsonb_build_object('id', 'gone', 'kind', 'call', 'at', now() - interval '1 hour')));
+  assert (r ->> 'alarms')::int = 2, format('FAIL F12: %s', r);
+  update phone_alarms set sent_at = now() where alarm_id = 'a1';
+  r := sync_alarms(jsonb_build_array(jsonb_build_object('id', 'a1', 'kind', 'call', 'at', now() + interval '1 hour'),
+                                     jsonb_build_object('id', 'a3', 'kind', 'call', 'at', now() + interval '3 hours')));
+  assert (select string_agg(alarm_id, ',' order by alarm_id) from phone_alarms) = 'a1,a3', 'FAIL F12: the list was not replaced';
+  assert (select sent_at is not null from phone_alarms where alarm_id = 'a1'), 'FAIL F12: an alarm already nudged would be nudged again';
+  r := report_phone('{"app_version":"2.0.0","model":"vivo V2027","os_version":"11","checks":{"exact":true},"log":[{"id":"a1","rang":true}]}');
+  r := report_phone('{"app_version":"2.0.1","model":"vivo V2027","os_version":"11","checks":{"exact":false},"log":[]}');
+  assert (select app_version = '2.0.1' and checks ->> 'exact' = 'false' from phone_status), 'FAIL F12: the report was not replaced';
+  r := export_my_data();
+  assert jsonb_array_length(r -> 'reminders') = 1 and r -> 'phone_status' ->> 'model' = 'vivo V2027', 'FAIL F12: export';
+  raise notice 'PASS F12: the alarm list is replaced without re-sending, the phone report is kept once';
+
+  perform delete_my_account();
+  assert not exists (select 1 from reminders) and not exists (select 1 from phone_status) and not exists (select 1 from phone_alarms),
+    'FAIL F12: delete_my_account left rows';
+end $$;
+
+-- F13: without signing in there is nothing, and the workers are out of reach
+do $$
+begin
+  begin
+    perform worker_mark_missed();
+    raise exception 'FAIL F13: a signed-in user ran a worker';
+  exception when insufficient_privilege then null;
+  end;
+  assert not has_function_privilege('anon', 'app_state(timestamptz,timestamptz,text,text)', 'execute'), 'FAIL F13: anon can call app_state';
+  assert not has_function_privilege('anon', 'delete_my_account()', 'execute'), 'FAIL F13: anon can call delete_my_account';
+  assert not exists (select 1 from pg_class k where k.relnamespace = 'public'::regnamespace and k.relkind = 'r'
+                      and has_table_privilege('anon', k.oid, 'select, insert, update, delete')), 'FAIL F13: anon can reach a table';
+  assert not exists (select 1 from pg_class k where k.relnamespace = 'public'::regnamespace and k.relkind = 'r'
+                      and not (k.relrowsecurity and k.relforcerowsecurity)), 'FAIL F13: a table without row-level security';
+  raise notice 'PASS F13: nothing is open to people who are not signed in';
+end $$;
+select set_config('request.jwt.claims', '', false);

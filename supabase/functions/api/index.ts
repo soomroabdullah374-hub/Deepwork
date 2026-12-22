@@ -1,25 +1,25 @@
 // DeepWork API: one Supabase Edge Function for everything the app asks the server.
-// Every user route verifies the Neon Auth JWT and talks to Neon through the Data API
-// with that same JWT, so Postgres row-level security decides what each user can touch.
+// Every user route verifies the Supabase Auth token and talks to the database with that same
+// token, so Postgres row-level security decides what each user can touch.
 //
 //   GET    /health                      versions and which providers are configured
-//   GET    /auth/callback               bounce an OAuth redirect back into the app
-//   POST   /auth/sign-up | sign-in      email + password → { session, jwt, user }
-//   POST   /auth/code  /auth/code/verify  sign in with an emailed code
-//   POST   /auth/social /auth/social/finish  Google sign-in (browser round trip)
-//   POST   /auth/token                  session → fresh 15-minute JWT
+//   POST   /auth/sign-up | sign-in      this phone's own account → { session, jwt, user }
+//   POST   /auth/token                  session → fresh one-hour token
 //   POST   /auth/sign-out
-//   GET    /state?from&to               profile, goals, commitments, blocks, streak
+//   GET    /state?from&to               profile, goals, commitments, reminders, blocks, streak
 //   GET    /blocks?from&to&goal         blocks in a window
-//   POST   /blocks/:id/:action          start | finish | skip | cancel | snooze | move | restore
+//   POST   /blocks/:id/:action          start | finish | skip | cancel | snooze | move | extend |
+//                                       restore | alerts | note
 //   GET    /blocks/:id/free-slots       free times to move a session to (with reasons)
 //   GET    /free-slots?minutes&from&to  free starts on a 30-minute grid
+//   POST   /focus/start                 deep work right now (for a goal, or on its own)
+//   GET    /insights?days               what the last weeks looked like
 //   PATCH  /profile                     settings
 //   POST   /goals                       create (milestones + weekly rhythm)
 //   POST   /goals/draft-plan            milestone draft for the New goal flow
 //   PATCH  /goals/:id                   title, why, deadline, status
 //   DELETE /goals/:id
-//   PUT    /goals/:id/rule              weekly rhythm
+//   PUT    /goals/:id/rule              weekly rhythm, reminder and call times
 //   PUT    /goals/:id/milestones        replace the plan
 //   GET    /goals/:id/sessions          recent sessions
 //   PATCH  /milestones/:id              { done }
@@ -27,6 +27,11 @@
 //   POST   /commitments                 create
 //   PATCH  /commitments/:id             update
 //   DELETE /commitments/:id
+//   POST   /reminders                   "call me at 5", "every morning tell me my day"
+//   PATCH  /reminders/:id
+//   DELETE /reminders/:id
+//   PUT    /alarms                      the alarms this phone has set (so the server can nudge it)
+//   PUT    /phone                       what the phone says about its permissions and its last rings
 //   POST   /devices  DELETE /devices    push token
 //   GET    /export                      everything, as JSON
 //   DELETE /account                     delete the account and all data
@@ -38,13 +43,13 @@
 //   GET|POST /assistant/speak           reply → speech (ElevenLabs)
 //   POST   /assistant/eval              the 40-case eval (x-cron-secret only)
 //   POST   /assistant/voice-check       speak → transcribe → plan → speak (x-cron-secret only)
-//   POST   /call/turn                   one turn of a reminder call: what they said → reply + change
+//   POST   /call/turn                   one turn of a call: what they said → reply + change
 
 import { config, loadSecrets, VERSION } from '../_shared/env.ts';
 import { corsHeaders, errorResponse, HttpError, json, readJson } from '../_shared/http.ts';
 import { type AuthUser, requireUser } from '../_shared/auth.ts';
-import { Db } from '../_shared/neon.ts';
-import * as neonAuth from '../_shared/neon-auth.ts';
+import { Db } from '../_shared/db.ts';
+import * as accounts from '../_shared/accounts.ts';
 import type { AppState, Block } from '../_shared/state.ts';
 import { occupies, regenerable } from '../_shared/state.ts';
 import {
@@ -176,19 +181,7 @@ route('GET', '/health', () => {
   });
 });
 
-// Neon Auth sends social sign-in back here (an https URL it trusts); the app is opened
-// with the same query so it can finish the sign-in with its own verifier cookie.
-route('GET', '/auth/callback', ({ url }) => {
-  const target = `deepwork://auth/callback${url.search}`;
-  return new Response(
-    `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">` +
-      `<title>DeepWork</title><body style="font-family:system-ui;padding:32px;text-align:center">` +
-      `<p>Returning to DeepWork…</p><p><a href="${target.replace(/"/g, '&quot;')}">Open the app</a></p></body>`,
-    { status: 302, headers: { Location: target, 'Content-Type': 'text/html; charset=utf-8', ...corsHeaders } },
-  );
-});
-
-// ───────────────────────── sign-in (relayed to Neon Auth; nothing is stored here)
+// ───────────────────────── accounts (one per phone, made by the app itself)
 function validEmail(value: unknown): string {
   const email = typeof value === 'string' ? value.trim().toLowerCase() : '';
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
@@ -200,66 +193,38 @@ function validEmail(value: unknown): string {
 function validPassword(value: unknown): string {
   const password = typeof value === 'string' ? value : '';
   if (password.length < 8) throw new HttpError(400, 'weak_password', 'Use at least 8 characters.');
-  if (password.length > 128) throw new HttpError(400, 'weak_password', 'That password is too long.');
+  if (password.length > 72) throw new HttpError(400, 'weak_password', 'That password is too long.');
   return password;
 }
 
 function validSession(value: unknown): string {
   const session = typeof value === 'string' ? value.trim() : '';
-  if (!/^[^=;\s]+\.session_token=[^;\s]+$/.test(session)) throw new HttpError(401, 'signed_out', 'Please sign in again.');
+  // anything else is a session from before the accounts moved here: the app signs in again
+  if (!/^[\w.~-]{8,1024}$/.test(session)) throw new HttpError(401, 'signed_out', 'Please sign in again.');
   return session;
 }
 
 route('POST', '/auth/sign-up', async ({ req }) => {
   const body = await readJson<{ email?: unknown; password?: unknown; name?: unknown }>(req);
   const name = typeof body.name === 'string' ? body.name.trim().slice(0, 80) : '';
-  return json(await neonAuth.signUp(validEmail(body.email), validPassword(body.password), name), 201);
+  return json(await accounts.signUp(validEmail(body.email), validPassword(body.password), name), 201);
 });
 
 route('POST', '/auth/sign-in', async ({ req }) => {
   const body = await readJson<{ email?: unknown; password?: unknown }>(req);
   const password = typeof body.password === 'string' ? body.password : '';
   if (!password) throw new HttpError(400, 'invalid_credentials', 'Enter your password.');
-  return json(await neonAuth.signIn(validEmail(body.email), password));
-});
-
-route('POST', '/auth/code', async ({ req }) => {
-  const body = await readJson<{ email?: unknown }>(req);
-  await neonAuth.sendCode(validEmail(body.email));
-  return json({ sent: true });
-});
-
-route('POST', '/auth/code/verify', async ({ req }) => {
-  const body = await readJson<{ email?: unknown; code?: unknown }>(req);
-  const code = typeof body.code === 'string' ? body.code.replace(/\s/g, '') : '';
-  if (!/^\d{4,8}$/.test(code)) throw new HttpError(400, 'invalid_code', 'Enter the code from the email.');
-  return json(await neonAuth.signInWithCode(validEmail(body.email), code));
-});
-
-route('POST', '/auth/social', async ({ req, url }) => {
-  const body = await readJson<{ provider?: unknown }>(req);
-  const provider = body.provider === 'google' ? 'google' : null;
-  if (!provider) throw new HttpError(400, 'invalid', 'Unknown sign-in provider.');
-  const callback = `${config.supabaseUrl ?? url.origin}/functions/v1/api/auth/callback`;
-  return json(await neonAuth.socialStart(provider, callback));
-});
-
-route('POST', '/auth/social/finish', async ({ req }) => {
-  const body = await readJson<{ verifier?: unknown; challenge?: unknown }>(req);
-  const verifier = typeof body.verifier === 'string' ? body.verifier.trim() : '';
-  const challenge = typeof body.challenge === 'string' ? body.challenge.trim() : '';
-  if (!verifier || verifier.length > 512) throw new HttpError(400, 'invalid', 'The sign-in link is not valid.');
-  return json(await neonAuth.socialFinish(verifier, challenge));
+  return json(await accounts.signIn(validEmail(body.email), password));
 });
 
 route('POST', '/auth/token', async ({ req }) => {
   const body = await readJson<{ session?: unknown }>(req);
-  return json(await neonAuth.sessionToken(validSession(body.session)));
+  return json(await accounts.refreshSession(validSession(body.session)));
 });
 
 route('POST', '/auth/sign-out', async ({ req }) => {
   const body = await readJson<{ session?: unknown }>(req);
-  if (typeof body.session === 'string' && body.session) await neonAuth.signOut(validSession(body.session));
+  if (typeof body.session === 'string' && body.session) await accounts.signOut(validSession(body.session));
   return json({ signed_out: true });
 });
 
@@ -289,16 +254,24 @@ route('GET', '/blocks', async (ctx) => {
   );
 });
 
-const BLOCK_ACTIONS = new Set(['start', 'finish', 'skip', 'cancel', 'snooze', 'move', 'restore']);
+const BLOCK_ACTIONS = new Set([
+  'start', 'finish', 'skip', 'cancel', 'snooze', 'move', 'extend', 'restore', 'alerts', 'note',
+]);
 route('POST', '/blocks/:id/:action', async (ctx) => {
   const { db } = await user(ctx);
   const action = ctx.params.action;
   if (!BLOCK_ACTIONS.has(action)) throw new HttpError(404, 'not_found', 'Unknown action.');
   const body = await readJson<Record<string, unknown>>(ctx.req);
   const p: Record<string, unknown> = {};
-  if (action === 'finish' && body.minutes !== undefined) p.minutes = Number(body.minutes);
+  if (action === 'finish') {
+    if (body.minutes !== undefined) p.minutes = Number(body.minutes);
+    if (body.rating !== undefined && body.rating !== null) p.rating = Math.min(5, Math.max(1, Math.round(Number(body.rating)) || 3));
+  }
+  if ((action === 'finish' || action === 'note') && (typeof body.note === 'string' || body.note === null)) p.note = body.note;
   if (action === 'skip' && typeof body.reason === 'string') p.reason = body.reason.slice(0, 280);
-  if (action === 'snooze') p.minutes = Math.min(240, Math.max(5, Number(body.minutes ?? 10) || 10));
+  if (action === 'snooze') p.minutes = Math.min(240, Math.max(1, Number(body.minutes ?? 10) || 10));
+  if (action === 'extend') p.minutes = Math.min(240, Math.max(1, Number(body.minutes ?? 15) || 15));
+  if (action === 'alerts') Object.assign(p, validAlerts(body));
   if (action === 'move') {
     if (typeof body.starts_at !== 'string' || Number.isNaN(new Date(body.starts_at).getTime())) {
       throw new HttpError(400, 'invalid', 'A new start time is needed.');
@@ -312,6 +285,25 @@ route('POST', '/blocks/:id/:action', async (ctx) => {
     }
   }
   return json(await db.rpc('block_action', { p_id: uuid(ctx.params.id, 'session'), p_action: action, p }));
+});
+
+// "Deep work, now": runs from this minute, for a goal or on its own.
+route('POST', '/focus/start', async (ctx) => {
+  const { me, db } = await user(ctx);
+  const body = await readJson<Record<string, unknown>>(ctx.req);
+  await db.rpc('ensure_profile', { p_display_name: me.name ?? '', p_timezone: headerTimezone(ctx.req) });
+  return json(await db.rpc('start_focus', {
+    p: {
+      minutes: Math.min(480, Math.max(5, Math.round(Number(body.minutes ?? 60)) || 60)),
+      ...(typeof body.goal_id === 'string' ? { goal_id: uuid(body.goal_id, 'goal') } : {}),
+      ...(typeof body.title === 'string' ? { title: body.title.trim().slice(0, 80) } : {}),
+    },
+  }), 201);
+});
+
+route('GET', '/insights', async (ctx) => {
+  const { db } = await user(ctx);
+  return json(await db.rpc('my_insights', { p_days: intParam(ctx.url, 'days', 84, 7, 366) }));
 });
 
 // Move-a-missed-session sheet: the usual time first, then free evenings and days, each
@@ -410,6 +402,7 @@ route('GET', '/free-slots', async (ctx) => {
 const PROFILE_KEYS = [
   'display_name', 'timezone', 'language', 'quiet_start', 'quiet_end', 'briefing_at', 'theme',
   'notifications_enabled', 'hide_titles', 'speak_replies', 'assistant_auto_apply', 'onboarded',
+  'default_lead_min', 'default_call_min', 'call_for', 'call_mode', 'daily_call_at', 'evening_at', 'weekly_target_min',
 ];
 route('PATCH', '/profile', async (ctx) => {
   const { db } = await user(ctx);
@@ -422,6 +415,23 @@ route('PATCH', '/profile', async (ctx) => {
 });
 
 // ───────────────────────── goals
+/**
+ * When to remind and call: minutes before (0: not at all), or null for the usual times from
+ * the settings. A time left out stays as it is.
+ */
+function validAlerts(body: Record<string, unknown>): { lead_min?: number | null; call_lead_min?: number | null } {
+  const one = (value: unknown, what: string): number | null => {
+    if (value === null) return null;
+    const n = Number(value);
+    if (!(Number.isInteger(n) && n >= 0 && n <= 240)) throw new HttpError(400, 'invalid', `${what} are 0 to 240 minutes before.`);
+    return n;
+  };
+  return {
+    ...(body.lead_min !== undefined ? { lead_min: one(body.lead_min, 'Reminders') } : {}),
+    ...(body.call_lead_min !== undefined ? { call_lead_min: one(body.call_lead_min, 'Calls') } : {}),
+  };
+}
+
 function validRule(rule: unknown): Record<string, unknown> {
   const r = (rule ?? {}) as Record<string, unknown>;
   const weekdays = Array.isArray(r.weekdays) ? r.weekdays.map(Number).filter((d) => d >= 0 && d <= 6) : [];
@@ -431,18 +441,7 @@ function validRule(rule: unknown): Record<string, unknown> {
   }
   const duration = Number(r.duration_min);
   if (!(duration >= 10 && duration <= 480)) throw new HttpError(400, 'invalid', 'Sessions are 10 minutes to 8 hours.');
-  const lead = r.lead_min === undefined ? 10 : Number(r.lead_min);
-  if (!(lead >= 0 && lead <= 120)) throw new HttpError(400, 'invalid', 'Reminders are 0 to 120 minutes before.');
-  // a reminder call; left out, an edit keeps the one set before
-  const call = r.call_lead_min === undefined ? undefined : Number(r.call_lead_min);
-  if (call !== undefined && !(call >= 0 && call <= 120)) throw new HttpError(400, 'invalid', 'Calls are 0 to 120 minutes before.');
-  return {
-    weekdays,
-    start_time: hhmm(r.start_time),
-    duration_min: duration,
-    lead_min: lead,
-    ...(call !== undefined ? { call_lead_min: call } : {}),
-  };
+  return { weekdays, start_time: hhmm(r.start_time), duration_min: duration, ...validAlerts(r) };
 }
 
 function validTitle(title: unknown, min = 3, max = 80): string {
@@ -575,6 +574,10 @@ interface CommitmentInput {
   duration_min: number;
   one_off_date: string | null;
   starts_on: string | null;
+  note?: string | null;
+  focus?: boolean;
+  lead_min?: number | null;
+  call_lead_min?: number | null;
 }
 
 function validCommitment(body: Record<string, unknown>, needTitle = true): CommitmentInput {
@@ -593,6 +596,10 @@ function validCommitment(body: Record<string, unknown>, needTitle = true): Commi
     duration_min: duration,
     one_off_date: oneOff,
     starts_on: body.starts_on ? validDate(body.starts_on, 'The start date') : null,
+    // left out by an older app: kept as they are
+    ...(body.note !== undefined ? { note: typeof body.note === 'string' ? body.note.trim().slice(0, 280) : null } : {}),
+    ...(typeof body.focus === 'boolean' ? { focus: body.focus } : {}),
+    ...validAlerts(body),
   };
 }
 
@@ -676,7 +683,72 @@ route('DELETE', '/commitments/:id', async (ctx) => {
   return json(out);
 });
 
-// ───────────────────────── devices, export, account
+// ───────────────────────── reminders
+function validReminder(body: Record<string, unknown>): Record<string, unknown> {
+  const weekdays = Array.isArray(body.weekdays) ? [...new Set(body.weekdays.map(Number))].filter((d) => d >= 0 && d <= 6) : [];
+  const date = body.on_date ? validDate(body.on_date, 'The date') : null;
+  if (!date && weekdays.length === 0) throw new HttpError(400, 'invalid', 'Pick a date or at least one day.');
+  if (typeof body.at_time !== 'string' || !/^\d{1,2}:\d{2}/.test(body.at_time)) throw new HttpError(400, 'invalid', 'Pick a time.');
+  return {
+    title: validTitle(body.title, 1, 80),
+    about: body.about === 'schedule' ? 'schedule' : 'note',
+    mode: body.mode === 'notify' ? 'notify' : 'call',
+    at_time: hhmm(body.at_time),
+    on_date: date,
+    weekdays: date ? [] : weekdays,
+    ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
+  };
+}
+
+route('POST', '/reminders', async (ctx) => {
+  const { me, db } = await user(ctx);
+  const p = validReminder(await readJson(ctx.req));
+  await db.rpc('ensure_profile', { p_display_name: me.name ?? '', p_timezone: headerTimezone(ctx.req) });
+  return json(await db.rpc('save_reminder', { p }), 201);
+});
+
+route('PATCH', '/reminders/:id', async (ctx) => {
+  const { db } = await user(ctx);
+  const p = validReminder(await readJson(ctx.req));
+  return json(await db.rpc('save_reminder', { p: { ...p, id: uuid(ctx.params.id, 'reminder') } }));
+});
+
+route('DELETE', '/reminders/:id', async (ctx) => {
+  const { db } = await user(ctx);
+  const out = await db.rpc('delete_reminder', { p_id: uuid(ctx.params.id, 'reminder') });
+  if (!out) throw new HttpError(404, 'not_found', 'Reminder not found.');
+  return json(out);
+});
+
+// ───────────────────────── the phone: its alarms, its own report, its push token
+// The phone rings by itself, from alarms it sets on its own clock. It also sends the list
+// here, and the server nudges it through Firebase when one is due: a second way to ring if
+// the phone's battery saver dropped the alarm. Only ids and times, no titles.
+route('PUT', '/alarms', async (ctx) => {
+  const { db } = await user(ctx);
+  const body = await readJson<{ alarms?: unknown }>(ctx.req);
+  const alarms = (Array.isArray(body.alarms) ? body.alarms : [])
+    .map((a) => a as { id?: unknown; kind?: unknown; at?: unknown })
+    .filter((a) => typeof a.id === 'string' && a.id && typeof a.at === 'string' && !Number.isNaN(new Date(a.at).getTime()))
+    .slice(0, 400)
+    .map((a) => ({ id: String(a.id).slice(0, 120), kind: a.kind === 'call' ? 'call' : 'notify', at: new Date(String(a.at)).toISOString() }));
+  return json(await db.rpc('sync_alarms', { p_alarms: alarms }));
+});
+
+route('PUT', '/phone', async (ctx) => {
+  const { db } = await user(ctx);
+  const body = await readJson<Record<string, unknown>>(ctx.req);
+  const text = (v: unknown) => (typeof v === 'string' ? v.slice(0, 80) : null);
+  const checks = body.checks && typeof body.checks === 'object' && !Array.isArray(body.checks) ? body.checks : {};
+  const log = Array.isArray(body.log) ? body.log.slice(-60) : [];
+  if (JSON.stringify(checks).length > 8_000 || JSON.stringify(log).length > 24_000) {
+    throw new HttpError(413, 'too_long', 'That report is too long.');
+  }
+  return json(await db.rpc('report_phone', {
+    p: { app_version: text(body.app_version), model: text(body.model), os_version: text(body.os_version), checks, log },
+  }));
+});
+
 route('POST', '/devices', async (ctx) => {
   const { db } = await user(ctx);
   const body = await readJson<{ token?: unknown; platform?: unknown }>(ctx.req);
@@ -684,8 +756,9 @@ route('POST', '/devices', async (ctx) => {
   if (token.length < 20 || token.length > 4096) throw new HttpError(400, 'invalid', 'That device token is not valid.');
   const platform = body.platform === 'ios' ? 'ios' : 'android';
   const result = await db.rpc<Record<string, unknown>>('register_device', { p_token: token, p_platform: platform });
-  // `push` tells the phone whether the server sends its reminders (then it schedules none itself).
-  return json({ ...result, push: config.pushConfigured });
+  // `push: true` made app 1.3.1 and older leave every reminder to the server. The phone
+  // always sets its own now.
+  return json({ ...result, push: false });
 });
 
 route('DELETE', '/devices', async (ctx) => {

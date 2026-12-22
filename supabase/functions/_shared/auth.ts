@@ -1,25 +1,34 @@
-// Verifies the Neon Auth (Managed Better Auth) JWT the app sends on every request.
-// Keys come from Neon Auth's JWKS and are cached by jose for the life of the isolate.
+// Verifies the Supabase Auth access token the app sends on every request. The keys come from
+// the project's own JWKS and are cached by jose for the life of the isolate.
 
 import { createRemoteJWKSet, errors, type JWTPayload, jwtVerify } from 'npm:jose@5.9.6';
 import { config } from './env.ts';
 import { HttpError } from './http.ts';
 
-const jwksUrl = new URL(`${config.neonAuthUrl}/.well-known/jwks.json`);
-const issuer = new URL(config.neonAuthUrl).origin;
-const newKeySet = () => createRemoteJWKSet(jwksUrl, { cacheMaxAge: 10 * 60_000, cooldownDuration: 0, timeoutDuration: 8_000 });
+const issuer = `${config.supabaseUrl ?? 'http://localhost'}/auth/v1`;
+const newKeySet = () =>
+  createRemoteJWKSet(new URL(`${issuer}/.well-known/jwks.json`), {
+    cacheMaxAge: 10 * 60_000,
+    cooldownDuration: 0,
+    timeoutDuration: 8_000,
+  });
 let jwks = newKeySet();
 
 export interface AuthUser {
   id: string;
   email?: string;
   name?: string;
-  /** The raw JWT, forwarded to the Neon Data API so RLS sees the same user. */
+  /** The raw token, forwarded to the database so row-level security sees the same user. */
   token: string;
 }
 
 async function verify(token: string): Promise<JWTPayload> {
-  const { payload } = await jwtVerify(token, jwks, { issuer, algorithms: ['EdDSA', 'ES256', 'RS256'], clockTolerance: 30 });
+  const { payload } = await jwtVerify(token, jwks, {
+    issuer,
+    audience: 'authenticated',
+    algorithms: ['ES256', 'RS256', 'EdDSA'],
+    clockTolerance: 30,
+  });
   return payload;
 }
 
@@ -31,7 +40,10 @@ const TOKEN_ERRORS = [
   errors.JWSSignatureVerificationFailed,
   errors.JWSInvalid,
   errors.JWTInvalid,
+  errors.JOSEAlgNotAllowed,
 ];
+
+const signInAgain = () => new HttpError(401, 'unauthorized', 'Your session has expired. Please sign in again.');
 
 export async function requireUser(req: Request): Promise<AuthUser> {
   const header = req.headers.get('authorization') ?? '';
@@ -50,17 +62,17 @@ export async function requireUser(req: Request): Promise<AuthUser> {
     }
   } catch (err) {
     console.warn('jwt rejected', (err as { code?: string }).code ?? (err as Error).name, (err as Error).message);
-    throw new HttpError(401, 'unauthorized', 'Your session has expired. Please sign in again.');
+    throw signInAgain();
   }
-  const aud = payload.aud === undefined ? [] : Array.isArray(payload.aud) ? payload.aud : [payload.aud];
-  if ((aud.length > 0 && !aud.includes(issuer)) || !payload.sub) {
-    console.warn('jwt rejected', 'claims', JSON.stringify({ aud, sub: Boolean(payload.sub) }));
-    throw new HttpError(401, 'unauthorized', 'Your session has expired. Please sign in again.');
+  if (!payload.sub || payload.role !== 'authenticated') {
+    console.warn('jwt rejected', 'claims', JSON.stringify({ role: payload.role, sub: Boolean(payload.sub) }));
+    throw signInAgain();
   }
+  const meta = (payload.user_metadata ?? {}) as { name?: unknown };
   return {
     id: payload.sub,
     email: typeof payload.email === 'string' ? payload.email : undefined,
-    name: typeof payload.name === 'string' ? payload.name : undefined,
+    name: typeof meta.name === 'string' ? meta.name : undefined,
     token,
   };
 }

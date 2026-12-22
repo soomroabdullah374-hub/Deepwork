@@ -1,22 +1,17 @@
-// Dispatcher: called by pg_cron every minute with the x-cron-secret header.
+// Dispatcher: nudges phones whose alarm is due, through Firebase Cloud Messaging (HTTP v1).
 //
-// - Marks sessions missed and closes ones left running (every tick).
-// - Keeps every user's 14-day horizon filled (once an hour).
-// - Sends due pushes through Firebase Cloud Messaging HTTP v1 (only when FCM is set up).
-//
-// It connects to Neon as a member of the `dispatcher` role, which can run the worker_*
-// functions and nothing else. Until NEON_DATABASE_URL_DISPATCHER is set it does nothing:
-// the app keeps working because missed marking and the horizon also run whenever the app
-// loads, and reminders are then scheduled on the phone itself.
+// The phone rings by itself from alarms on its own clock. This is the second way: a silent,
+// high-priority message with the alarm's id. The phone rings on it only when that alarm
+// hasn't gone off already. The database calls this function (x-cron-secret) and only when an
+// alarm is due, so most minutes nothing runs at all (db/cron.sql).
 
-import { neon } from 'npm:@neondatabase/serverless@0.10.4';
 import { importPKCS8, SignJWT } from 'npm:jose@5.9.6';
 import { config, loadSecrets, VERSION } from '../_shared/env.ts';
 import { errorResponse, fetchWithTimeout, HttpError, json } from '../_shared/http.ts';
 import { hasCronSecret } from '../_shared/cron.ts';
-import { fcmMessage, type PushJob } from '../_shared/push.ts';
+import { serviceDb } from '../_shared/db.ts';
+import { alarmMessage, type DueAlarm, tokenIsGone } from '../_shared/push.ts';
 
-// ───────────────────────── FCM
 let accessToken: { value: string; expires: number } | null = null;
 
 async function fcmAccessToken(): Promise<string> {
@@ -43,58 +38,44 @@ async function fcmAccessToken(): Promise<string> {
   return accessToken.value;
 }
 
-async function sendPush(token: string, job: PushJob): Promise<'sent' | 'bad_token' | 'failed'> {
+async function send(token: string, alarm: DueAlarm): Promise<'sent' | 'gone' | 'failed'> {
   const res = await fetchWithTimeout(
     `https://fcm.googleapis.com/v1/projects/${config.fcm.projectId}/messages:send`,
     {
       method: 'POST',
       headers: { Authorization: `Bearer ${await fcmAccessToken()}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(fcmMessage(token, job)),
+      body: JSON.stringify(alarmMessage(token, alarm)),
     },
     15_000,
   );
-  if (res.ok) return 'sent';
-  const text = await res.text();
-  // Gone (404 / UNREGISTERED), malformed (400 "…registration token…") or from another
-  // Firebase project (SENDER_ID_MISMATCH): the token will never work again.
-  if (res.status === 404 || /UNREGISTERED|SENDER_ID_MISMATCH/.test(text) || (res.status === 400 && /registration token/i.test(text))) {
-    return 'bad_token';
+  if (res.ok) {
+    await res.body?.cancel();
+    return 'sent';
   }
+  const text = await res.text();
+  if (tokenIsGone(res.status, text)) return 'gone';
   console.error('fcm send failed', res.status, text.slice(0, 200));
   return 'failed';
 }
 
-// ───────────────────────── tick
 async function tick() {
-  const url = config.dispatcherDbUrl;
-  if (!url) return { skipped: 'NEON_DATABASE_URL_DISPATCHER is not set' };
-  const sql = neon(url);
-  const out: Record<string, unknown> = {};
-  out.missed = (await sql`select worker_mark_missed() as r`)[0].r;
-  if (new Date().getUTCMinutes() === 7) out.horizon = (await sql`select worker_extend_horizon() as r`)[0].r;
-
-  if (!config.pushConfigured) {
-    out.push = 'FCM is not set up';
-    return out;
-  }
-  const jobs = (await sql`select * from worker_claim_pushes()`) as unknown as PushJob[];
-  const sent: number[] = [];
-  const failed: number[] = [];
-  const bad: string[] = [];
-  for (const job of jobs) {
-    let delivered = false;
-    for (const token of job.tokens ?? []) {
-      const result = await sendPush(token, job);
-      if (result === 'sent') delivered = true;
-      if (result === 'bad_token') bad.push(token);
-    }
-    (delivered ? sent : failed).push(job.job_id);
-  }
-  if (jobs.length) {
-    out.finish = (await sql`select worker_finish_pushes(${sent}::bigint[], ${failed}::bigint[], ${bad}::text[]) as r`)[0].r;
-  }
-  out.push = { claimed: jobs.length, sent: sent.length, failed: failed.length, bad_tokens: bad.length };
-  return out;
+  if (!config.pushConfigured) return { push: 'Firebase is not set up' };
+  const db = serviceDb();
+  const due = await db.rpc<DueAlarm[]>('worker_claim_alarms');
+  const gone: string[] = [];
+  const count = { claimed: due.length, sent: 0, failed: 0 };
+  await Promise.all(due.flatMap((alarm) =>
+    (alarm.tokens ?? []).map(async (token) => {
+      const result = await send(token, alarm).catch((err) => {
+        console.error('fcm send failed', (err as Error).message);
+        return 'failed' as const;
+      });
+      if (result === 'gone') gone.push(token);
+      else count[result]++;
+    })
+  ));
+  if (gone.length) await db.rpc('worker_drop_tokens', { p_tokens: gone });
+  return { push: { ...count, gone: gone.length } };
 }
 
 Deno.serve(async (req) => {
