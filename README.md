@@ -76,9 +76,11 @@ Optional: `LLM_MODEL` (default `openai/gpt-oss-120b` on Groq), `ELEVENLABS_VOICE
 own voice instead (Urdu where the phone has an Urdu voice). A paid ElevenLabs plan brings
 the ElevenLabs voice back without any change to the app.
 
-**Roman Urdu.** Typed Roman Urdu, Urdu script and English are all understood. Urdu speech
-that is first heard as low-confidence English is transcribed again as Urdu. When the app
-language is Roman Urdu, replies are written in Roman Urdu and spoken from Urdu script.
+**Roman Urdu.** Typed Roman Urdu, Urdu script and English are all understood. Whisper on Groq
+listens first; Urdu that it takes for Hindi or another language is heard again as Urdu, and
+where it is unsure, busy or hears nothing, AssemblyAI listens too and the surer of the two
+counts. When the app language is Roman Urdu, replies are written in Roman letters and spoken
+from Urdu script.
 
 **Voice conversation.** Started by voice, the assistant keeps talking with you: it stops
 recording when you pause, speaks its reply, and listens again for the answer to its

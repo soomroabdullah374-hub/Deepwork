@@ -76,7 +76,7 @@ export function promptContext(state: AppState, now: Date): PromptContext {
         ...(g.status === 'active' ? {} : { status: g.status }),
         ...(g.start_date && g.start_date > today ? { starts: g.start_date } : {}),
         deadline: g.deadline,
-        ...(g.rule ? { weekdays: g.rule.weekdays, start_time: hhmm(g.rule.start_time), duration_min: g.rule.duration_min } : {}),
+        ...(g.rule ? { weekdays: dayNames(g.rule.weekdays), start_time: hhmm(g.rule.start_time), duration_min: g.rule.duration_min } : {}),
         ...alerts(g.rule),
       };
     });
@@ -107,7 +107,7 @@ export function promptContext(state: AppState, now: Date): PromptContext {
     .map((c) => ({
       id: ref('c', c.id),
       title: c.title,
-      ...(c.one_off_date ? { date: c.one_off_date } : { weekdays: c.weekdays }),
+      ...(c.one_off_date ? { date: c.one_off_date } : { weekdays: dayNames(c.weekdays) }),
       start_time: hhmm(c.start_time),
       duration_min: c.duration_min,
       ...alerts(c),
@@ -122,7 +122,7 @@ export function promptContext(state: AppState, now: Date): PromptContext {
       about: r.about === 'schedule' ? 'their schedule' : r.title,
       ...(r.mode === 'notify' ? { mode: r.mode } : {}),
       time: hhmm(r.at_time),
-      ...(r.on_date ? { date: r.on_date } : { weekdays: r.weekdays.length === 7 ? 'every day' : r.weekdays }),
+      ...(r.on_date ? { date: r.on_date } : { weekdays: r.weekdays.length === 7 ? 'every day' : dayNames(r.weekdays) }),
       ...alerts(r),
     })),
   ];
@@ -150,9 +150,30 @@ export function withRealIds(plan: Plan, ids: Record<string, string>): Plan {
 }
 
 /** A saved plan as the model wrote it, for the next question in the same conversation. */
-export function withShortIds(plan: Plan, ids: Record<string, string>): Plan {
+export function withShortIds(plan: Plan, ids: Record<string, string>) {
   const short = new Map(Object.entries(ids).map(([ref, id]) => [id, ref]));
-  return { ...plan, actions: plan.actions.map((a) => mapIds(a, (id) => short.get(id) ?? id)) };
+  return {
+    ...plan,
+    actions: plan.actions.map((a) => ({
+      ...mapIds(a, (id) => short.get(id) ?? id),
+      ...(a.repeat_weekdays ? { repeat_weekdays: dayNames(a.repeat_weekdays) } : {}),
+      ...(a.rule?.weekdays ? { rule: { ...a.rule, weekdays: dayNames(a.rule.weekdays) } } : {}),
+    })),
+  };
+}
+
+/** With numbers for days, the model was now and then a day off ("har jumeraat" became a Friday). */
+const dayNames = (days: number[]): string[] => days.map((d) => WEEKDAYS_SHORT[d]);
+
+/** Something weekly whose first day is none of its days: one of the two is a slip. */
+function wrongDay(plan: Plan): string | null {
+  for (const { start_local, repeat_weekdays: days } of plan.actions) {
+    const first = start_local?.slice(0, 10);
+    // "every weekday from tomorrow" may begin on a Saturday
+    if (!first || !days?.length || days.length > 3 || days.includes(weekdayOf(first))) continue;
+    return `${first} is a ${WEEKDAYS_SHORT[weekdayOf(first)]}, but repeat_weekdays says ${dayNames(days).join(', ')}. Look again at which day they said.`;
+  }
+  return null;
 }
 
 function mapIds(a: PlanAction, to: (id: string) => string): PlanAction {
@@ -230,27 +251,34 @@ export async function planWithLlm(
   let raw: unknown = null;
   let model: string | null = null;
   let tokens: PlanResult['tokens'];
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    // Provider errors (no key, rejected key, outage) go to the app as they are.
-    const out = await chatJson(messages, PLAN_JSON_SCHEMA as unknown as Record<string, unknown>, 'deepwork_plan', opts);
+  let plan: Plan | null = null;
+  let attempts = 0;
+  while (attempts < 2) {
+    let out;
+    try {
+      out = await chatJson(messages, PLAN_JSON_SCHEMA as unknown as Record<string, unknown>, 'deepwork_plan', opts);
+    } catch (err) {
+      // Provider errors (no key, rejected key, outage) go to the app as they are, unless there is a plan already.
+      if (plan) break;
+      throw err;
+    }
+    attempts++;
     raw = out.data;
     model = out.model;
     tokens = out.tokens;
     const parsed = PlanSchema.safeParse(out.data);
-    if (parsed.success) {
-      let plan = withCalls(withRealIds(parsed.data, ctx.ids), said);
-      if (ctx.romanUrdu) plan = await inRomanLetters(plan);
-      if (plan.reply_language !== 'en') plan.reply_tts = await forVoice(plan.reply_tts, plan.reply_text);
-      return { plan, model, attempts: attempt, raw, tokens };
-    }
+    if (parsed.success) plan = parsed.data;
+    const complaint = parsed.success ? wrongDay(parsed.data) : `That JSON does not match the schema (${describeIssues(parsed.error)}).`;
+    if (!complaint) break;
     messages = [
       ...messages,
       { role: 'assistant', content: JSON.stringify(out.data) },
-      {
-        role: 'user',
-        content: `That JSON does not match the schema (${describeIssues(parsed.error)}). Return the corrected JSON object only.`,
-      },
+      { role: 'user', content: `${complaint} Return the corrected JSON object only.` },
     ];
   }
-  return { plan: sayAgainPlan(guessReplyLanguage(text)), model, attempts: 2, raw, tokens };
+  if (!plan) return { plan: sayAgainPlan(guessReplyLanguage(text)), model, attempts, raw, tokens };
+  plan = withCalls(withRealIds(plan, ctx.ids), said);
+  if (ctx.romanUrdu) plan = await inRomanLetters(plan);
+  if (plan.reply_language !== 'en') plan.reply_tts = await forVoice(plan.reply_tts, plan.reply_text);
+  return { plan, model, attempts, raw, tokens };
 }

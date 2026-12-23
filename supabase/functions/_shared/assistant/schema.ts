@@ -3,6 +3,7 @@
 // Sunday written as 7, an over-long label) instead of throwing the whole plan away.
 
 import { z } from 'npm:zod@3.25.76';
+import { WEEKDAYS_SHORT } from '../time.ts';
 
 export const ACTION_TYPES = [
   'add_commitment',
@@ -23,6 +24,7 @@ export const ACTION_TYPES = [
 export type ActionType = (typeof ACTION_TYPES)[number];
 
 const nullable = (schema: Record<string, unknown>) => ({ anyOf: [schema, { type: 'null' }] });
+const DAYS = nullable({ type: 'array', items: { type: 'string', enum: WEEKDAYS_SHORT } });
 
 // Strict mode needs every property listed in `required` and no unsupported keywords,
 // so optional fields are nullable here and the limits live in Zod below.
@@ -56,14 +58,14 @@ export const PLAN_JSON_SCHEMA = {
           from_date: nullable({ type: 'string' }),
           until_date: nullable({ type: 'string' }),
           duration_min: nullable({ type: 'integer' }),
-          repeat_weekdays: nullable({ type: 'array', items: { type: 'integer' } }),
+          repeat_weekdays: DAYS,
           scope: nullable({ type: 'string', enum: ['one', 'series'] }),
           rule: nullable({
             type: 'object',
             additionalProperties: false,
             required: ['weekdays', 'start_time', 'duration_min'],
             properties: {
-              weekdays: nullable({ type: 'array', items: { type: 'integer' } }),
+              weekdays: DAYS,
               start_time: nullable({ type: 'string' }),
               duration_min: nullable({ type: 'integer' }),
             },
@@ -87,8 +89,11 @@ const opt = <T extends z.ZodTypeAny>(schema: T) =>
 
 const clip = (max: number) => z.string().transform((s) => s.trim().slice(0, max));
 
-// 7 is Sunday in ISO numbering; the app uses 0.
-const weekday = z.number().int().min(0).max(7).transform((d) => d % 7);
+// The model writes "Thu"; plans that were saved have the app's numbers (0 is Sunday, 7 too, as in ISO).
+const weekday = z.preprocess(
+  (v) => (typeof v === 'string' ? WEEKDAYS_SHORT.findIndex((d) => v.trim().toLowerCase().startsWith(d.toLowerCase())) : v),
+  z.number({ message: `days are ${WEEKDAYS_SHORT.join(', ')}` }).int().min(0, `days are ${WEEKDAYS_SHORT.join(', ')}`).max(7),
+).transform((d) => d % 7);
 const weekdays = z.array(weekday).max(14).transform((days) => [...new Set(days)].sort((a, b) => a - b));
 
 // "2026-10-26T19:00", also accepting seconds or a space instead of the T.

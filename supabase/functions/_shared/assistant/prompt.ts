@@ -52,7 +52,7 @@ Reminders: {{reminders_json}}
 // They describe the output format only and add no new behaviour.
 export const FIELD_NOTES = `
 FIELD NOTES
-- Weekdays are numbers: 0 = Sunday, 1 = Monday, ... 6 = Saturday.
+- Weekdays are Mon, Tue, Wed, Thu, Fri, Sat, Sun: peer / پیر = Mon, mangal / منگل = Tue, budh / بدھ = Wed, jumeraat / جمعرات = Thu, juma / جمعہ = Fri, hafta / ہفتہ (as a day) = Sat, itwaar / اتوار = Sun.
 - add_commitment: title, start_local (first occurrence), duration_min, repeat_weekdays only when it repeats weekly; focus true only for deep work or focus time.
 - add_session: goal_id, start_local, duration_min (or null to use the goal's duration).
 - move_session: session_id and the new start_local; duration_min only when they change its length. For one day of a commitment: commitment_id, from_date = the day it is on now, and the new start_local. cancel_session: session_id.
