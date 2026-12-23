@@ -4,6 +4,8 @@
     <item name="android:windowBackground">@color/deepwork_call_background</item>
     <item name="android:statusBarColor">@color/deepwork_call_background</item>
     <item name="android:navigationBarColor">@color/deepwork_call_background</item>
+    <!-- else Android lays a light strip under the phone's own buttons -->
+    <item name="android:enforceNavigationBarContrast">false</item>
   </style>
   <color name="deepwork_call_background">#141413</color>
 </resources>

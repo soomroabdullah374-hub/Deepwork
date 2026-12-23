@@ -26,6 +26,9 @@ internal object Notes {
   /** Silent as a channel: RingService plays the ringtone, so it can go on until you answer. */
   const val CALLS = "calls.2"
 
+  /** While the ringing screen is up: on any other channel a banner would lie over it. */
+  const val CALLS_ON_SCREEN = "calls.screen.2"
+
   /** Only when the phone refuses to start RingService: this channel rings by itself. */
   const val CALLS_LOUD = "calls.loud.2"
   const val UPDATES = "updates.2"
@@ -61,6 +64,7 @@ internal object Notes {
       setSound(null, null)
       enableVibration(false)
     }
+    make(CALLS_ON_SCREEN, "Calls (on screen)", "While a call fills the screen", NotificationManager.IMPORTANCE_LOW)
     make(CALLS_LOUD, "Calls (backup)", "Rings when the phone holds back a normal call", NotificationManager.IMPORTANCE_HIGH) {
       setSound(
         RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
@@ -96,7 +100,8 @@ internal object Notes {
     } else {
       @Suppress("DEPRECATION")
       Notification.Builder(context).apply {
-        if (channel != FOCUS && channel != UPDATES) setPriority(Notification.PRIORITY_MAX)
+        if (channel == FOCUS || channel == CALLS_ON_SCREEN) setPriority(Notification.PRIORITY_LOW)
+        else if (channel != UPDATES) setPriority(Notification.PRIORITY_MAX)
         if (channel == REMINDERS) setDefaults(Notification.DEFAULT_ALL)
       }
     }
@@ -165,20 +170,31 @@ internal object Notes {
 
   // ----- calls ------------------------------------------------------------------------------
 
-  /** The incoming call. `loud`: on the channel that rings by itself. */
-  fun call(context: Context, alarm: Alarm, loud: Boolean): Notification {
+  /** How an incoming call shows in the shade. */
+  enum class Call(val channel: String, val opensScreen: Boolean) {
+    /** Opens the ringing screen on a locked phone, and is a banner on one in use. */
+    NORMAL(CALLS, true),
+
+    /** A banner, also on the lock screen: Android shows none there for a note that could open a screen. */
+    BANNER(CALLS, false),
+    ON_SCREEN(CALLS_ON_SCREEN, false),
+    LOUD(CALLS_LOUD, true),
+  }
+
+  /** The incoming call. */
+  fun call(context: Context, alarm: Alarm, look: Call): Notification {
     val now = Clock.now()
     val words = Store.words(context)
     val screen = CallActivity.pending(context, alarm, answer = false)
     val answer = CallActivity.pending(context, alarm, answer = true)
     val decline = press(context, alarm, "decline")
     val title = alarm.title(now, words)
-    val builder = builder(context, if (loud) CALLS_LOUD else CALLS)
+    val builder = builder(context, look.channel)
       .setCategory(Notification.CATEGORY_CALL)
       .setVisibility(Notification.VISIBILITY_PUBLIC)
       .setOngoing(true)
       .setContentIntent(screen)
-      .setFullScreenIntent(screen, true)
+    if (look.opensScreen) builder.setFullScreenIntent(screen, true)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
       val caller = Person.Builder()
         .setName(title)
@@ -200,7 +216,7 @@ internal object Notes {
   }
 
   fun postLoudCall(context: Context, alarm: Alarm): Boolean {
-    val note = call(context, alarm, loud = true)
+    val note = call(context, alarm, Call.LOUD)
     note.flags = note.flags or Notification.FLAG_INSISTENT
     return post(context, null, RING_ID, note)
   }

@@ -1,5 +1,8 @@
 // Screen scaffolding: safe-area screens, top bars, avatar, loading and error states.
 
+import { NavigationBar } from 'expo-navigation-bar';
+import { useIsFocused } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
 import type { ReactNode } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, type StyleProp, View, type ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -8,6 +11,29 @@ import { fonts, screenPadding, useTheme } from '@/lib/theme';
 import { Button, IconButton } from './Button';
 import { Icon } from './Icon';
 import { T } from './Text';
+
+/** The clock, the battery and the phone's own buttons, in a colour that can be seen here. */
+export function Bars({ on }: { on: 'light' | 'dark' }) {
+  const style = on === 'dark' ? 'light' : 'dark';
+  return (
+    <>
+      <StatusBar style={style} />
+      <NavigationBar style={style} />
+    </>
+  );
+}
+
+/** For a screen that is dark whatever the theme. */
+export function DarkBars() {
+  return useIsFocused() ? <Bars on="dark" /> : null;
+}
+
+/** Keeps what scrolls by from running through the clock and the battery. */
+export function TopShade({ color }: { color?: string }) {
+  const { c } = useTheme();
+  const { top } = useSafeAreaInsets();
+  return <View pointerEvents="none" style={{ position: 'absolute', top: 0, left: 0, right: 0, height: top, backgroundColor: color ?? c.bg }} />;
+}
 
 export function Screen({
   children,
@@ -47,6 +73,7 @@ export function Screen({
       ) : (
         <View style={[{ flex: 1 }, inner, style]}>{children}</View>
       )}
+      {scroll ? <TopShade color={background} /> : null}
       {footer ? (
         <View style={{ paddingHorizontal: screenPadding, paddingTop: 8, paddingBottom: insets.bottom + 16, gap: 8 }}>
           {footer}

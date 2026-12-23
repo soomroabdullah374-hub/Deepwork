@@ -24,7 +24,7 @@ import { act } from '@/lib/sync';
 import { DarkTheme, fonts, palette } from '@/lib/theme';
 import { lengthLabel } from '@/lib/time';
 import type { Block } from '@/lib/types';
-import { Button, Chip, Icon, IconButton, T } from '@/ui';
+import { Button, Chip, DarkBars, Icon, IconButton, T } from '@/ui';
 
 const d = palette.dark;
 const MIN = 60_000;
@@ -256,6 +256,7 @@ export default function Focus() {
   if (!shown) return <Redirect href={{ pathname: '/item/[id]', params: { id } }} />;
   return (
     <DarkTheme>
+      <DarkBars />
       <Running
         block={shown}
         onOver={(message) => {

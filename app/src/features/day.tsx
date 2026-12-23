@@ -3,7 +3,7 @@
 import { router } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, View } from 'react-native';
-import { shownTitle } from '@/lib/agenda';
+import { roomNow, shownTitle } from '@/lib/agenda';
 import { api } from '@/lib/api';
 import { clockAt, clockRange } from '@/lib/clock';
 import { parseDuration } from '@/lib/duration';
@@ -60,10 +60,10 @@ export function BlockRow({ block: b, profile, rings = [], onPress }: { block: Bl
   );
 }
 
-/** A reminder or call that belongs to nothing on the calendar: the daily call, your own ones. */
-export function RingRow({ ring, tz, onPress }: { ring: Ring; tz: string; onPress: () => void }) {
+/** A reminder or call by itself: the daily call, your own ones; `day` when it isn't clear. */
+export function RingRow({ ring, tz, day, onPress }: { ring: Ring; tz: string; day?: string; onPress: () => void }) {
   const { c } = useTheme();
-  const at = clockAt(ring.at, tz);
+  const at = day ? `${day} ${clockAt(ring.at, tz)}` : clockAt(ring.at, tz);
   return (
     <Pressable
       onPress={onPress}
@@ -84,36 +84,40 @@ export function RingRow({ ring, tz, onPress }: { ring: Ring; tz: string; onPress
 
 const LENGTHS = [25, 45, 60, 90, 120];
 
+/** What they already asked for. */
+export interface FocusPreset {
+  goal_id?: string;
+  title?: string;
+  minutes?: number;
+}
+
 /** Deep work right now, for a goal or anything else, in the free time until the next thing. */
-export function FocusNowSheet({ visible, onClose }: { visible: boolean; onClose: () => void }) {
+export function FocusNowSheet({ visible, onClose, ...rest }: { visible: boolean; onClose: () => void; preset?: FocusPreset; replace?: boolean }) {
   return (
     <Sheet visible={visible} onClose={onClose}>
-      {visible ? <FocusNow onClose={onClose} /> : null}
+      {visible ? <FocusNow onClose={onClose} {...rest} /> : null}
     </Sheet>
   );
 }
 
-function FocusNow({ onClose }: { onClose: () => void }) {
+function FocusNow({ onClose, preset = {}, replace = false }: { onClose: () => void; preset?: FocusPreset; replace?: boolean }) {
   const { goals, blocks, profile } = useLoadedState();
   const now = useNow(10_000);
   const tz = profile.timezone;
+  const go = replace ? router.replace : router.push;
   const active = goals.filter((g) => g.status === 'active');
-  const [goal, setGoal] = useState<string | null>(active[0]?.id ?? null);
-  const [title, setTitle] = useState('');
-  const [picked, setPicked] = useState<number | null>(null);
+  const [goal, setGoal] = useState<string | null>(preset.goal_id ?? (preset.title ? null : active[0]?.id ?? null));
+  const [title, setTitle] = useState(preset.goal_id ? '' : (preset.title ?? ''));
+  const [picked, setPicked] = useState<number | null>(preset.minutes ?? null);
   const [typed, setTyped] = useState('');
   const [why, setWhy] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const taken = blocks
-    .filter((b) => holdsTime(b) && b.status !== 'done' && new Date(b.ends_at) > now)
-    .sort((a, b) => a.starts_at.localeCompare(b.starts_at));
-  const here = taken.find((b) => new Date(b.starts_at) <= now);
-  const next = taken.find((b) => new Date(b.starts_at) > now);
-  const free = next ? Math.floor((new Date(next.starts_at).getTime() - now.getTime()) / 60_000) : 24 * 60;
+  const { here, next, free } = roomNow({ blocks }, now);
   const lengths = LENGTHS.filter((m) => m <= free);
   if (!lengths.length && free >= 5) lengths.push(free);
-  const asked = typed.trim() ? parseDuration(typed) : picked;
+  const asked = typed.trim() ? parseDuration(typed) : picked !== null && picked <= free ? picked : null;
+  if (asked && !typed.trim() && !lengths.includes(asked)) lengths.push(asked);
   const minutes = asked ?? (lengths.includes(60) ? 60 : lengths.at(-1)) ?? null;
   const fits = minutes !== null && minutes >= 5 && minutes <= Math.min(free, 480);
 
@@ -129,7 +133,7 @@ function FocusNow({ onClose }: { onClose: () => void }) {
             icon="play"
             onPress={() => {
               onClose();
-              router.push({ pathname: '/focus/[id]', params: { id: here.id, start: '1' } });
+              go({ pathname: '/focus/[id]', params: { id: here.id, start: '1' } });
             }}
           />
         ) : null}
@@ -153,7 +157,7 @@ function FocusNow({ onClose }: { onClose: () => void }) {
       const block = await api.startFocus({ minutes, goal_id: goal ?? undefined, title: goal ? undefined : title.trim() || undefined });
       await queryClient.invalidateQueries({ queryKey: STATE_KEY });
       onClose();
-      router.push({ pathname: '/focus/[id]', params: { id: block.id } });
+      go({ pathname: '/focus/[id]', params: { id: block.id } });
     } catch (err) {
       setBusy(false);
       setWhy(whyNot(err, profile));

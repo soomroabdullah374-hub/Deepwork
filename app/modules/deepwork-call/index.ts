@@ -12,6 +12,7 @@ import type { PhoneAlarm, PhonePlan } from '../../src/lib/plan';
 export type RingWhat =
   | 'shown' | 'hidden' // a reminder; hidden: notifications are off
   | 'rang' | 'answered' | 'declined' | 'missed' | 'later' | 'ended' | 'failed' | 'busy' | 'together'
+  | 'no_screen' // it rang on a dark or locked phone that did not let the call screen open
   | 'pressed' | 'opened' | 'not_needed' | 'synced'
   | 'late' | 'phone_off' | 'blocked'; // blocked: the phone did not let it go off in time
 

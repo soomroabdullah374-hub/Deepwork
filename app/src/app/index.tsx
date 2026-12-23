@@ -11,7 +11,7 @@ import { queryClient, STATE_KEY } from '@/lib/cache';
 import { useRise } from '@/lib/motion';
 import { getFlag } from '@/lib/prefs';
 import { fonts } from '@/lib/theme';
-import { DeepWorkMark, T, Wordmark } from '@/ui';
+import { DarkBars, DeepWorkMark, T, Wordmark } from '@/ui';
 
 const IVORY = '#FAF9F5';
 
@@ -61,6 +61,7 @@ export default function Launch() {
 
   return (
     <View style={{ flex: 1, backgroundColor: '#B8532F', alignItems: 'center', justifyContent: 'center' }}>
+      <DarkBars />
       <DeepWorkMark size={132} color={IVORY} animated />
       <View style={{ height: 120, alignItems: 'center', marginTop: 28 }}>
         {showWords ? (

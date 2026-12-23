@@ -11,7 +11,7 @@ import { showBanner } from '@/lib/banner';
 import { goBack } from '@/lib/nav';
 import { phonePrefs, setPhonePrefs, usePhonePrefs } from '@/lib/prefs';
 import { useLoadedState } from '@/lib/queries';
-import { phoneHints, ringStories, ringTrouble, type SetupStep } from '@/lib/setup';
+import { phoneHints, ringStories, ringTrouble, type SetupStep, troubleText } from '@/lib/setup';
 import { useTheme } from '@/lib/theme';
 import { Button, Card, Icon, ProgressBar, Screen, SectionTitle, T, TopBar } from '@/ui';
 
@@ -144,15 +144,11 @@ export default function Setup() {
 
       {trouble ? (
         <Card tone="danger" style={{ gap: 10 }}>
-          <T variant="label">
-            {trouble.kind === 'stopped'
-              ? `Your phone held DeepWork back ${trouble.times === 1 ? 'once' : `${trouble.times} times`} in the last three days.`
-              : `${trouble.times === 1 ? 'One reminder' : `${trouble.times} reminders`} could not be shown in the last three days.`}
-          </T>
+          <T variant="label">{troubleText(trouble).text}</T>
           <T variant="bodySm" tone="secondary">
-            {trouble.kind === 'stopped' ? 'Autostart and the battery switches are the usual reason. Go through them once more.' : 'Notifications were off. Check them below.'}
+            {troubleText(trouble).how}
           </T>
-          {trouble.kind === 'stopped' && missing === 0 ? (
+          {trouble.kind !== 'hidden' && missing === 0 ? (
             <Button label="Check them again" variant="secondary" compact onPress={() => setPhonePrefs({ ticked: [] })} />
           ) : null}
         </Card>

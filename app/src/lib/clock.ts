@@ -27,6 +27,12 @@ export const clockAt = (at: Date | string | number, tz: string): string => clock
 export const clockRange = (from: Date | string | number, to: Date | string | number, tz: string): string =>
   rangeLabel(localTime(from, tz), localTime(to, tz), clock24());
 
+/** The server writes times as 18:00 and 18:00–19:00; on screen they follow this phone's clock. */
+export const clockText = (text: string): string =>
+  text.replace(/\b((?:[01]\d|2[0-3]):[0-5]\d)(?:–((?:[01]\d|2[0-3]):[0-5]\d))?\b/g, (_, from: string, to?: string) =>
+    to ? rangeLabel(from, to, clock24()) : clock(from),
+  );
+
 /** An hour on an axis: "20", or "8p" */
 export function hourTick(hour: number): string {
   const h = hour % 24;

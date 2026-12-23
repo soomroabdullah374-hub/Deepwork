@@ -14,6 +14,7 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import Svg, { Circle, Line, Path } from 'react-native-svg';
+import { clock } from '@/lib/clock';
 import { EASE } from '@/lib/motion';
 import { fonts, useTheme } from '@/lib/theme';
 import { DeepWorkMark } from './DeepWorkMark';
@@ -113,17 +114,17 @@ export function ReminderCard() {
               DeepWork
             </T>
             <T variant="caption" tone="secondary">
-              19:50
+              {clock('19:50')}
             </T>
           </View>
           <T variant="label">Time for your deep work block.</T>
           <T variant="caption" tone="secondary">
-            AI Agent project starts at 20:00.
+            {`AI Agent project starts at ${clock('20:00')}.`}
           </T>
         </View>
       </View>
       <View style={{ flexDirection: 'row', gap: 8, paddingHorizontal: 18 }}>
-        {['Start', 'Snooze 10m'].map((l) => (
+        {['Start', '10 min later'].map((l) => (
           <View key={l} style={{ flex: 1, borderRadius: 10, backgroundColor: c.surface, paddingVertical: 8, alignItems: 'center', borderWidth: 1, borderColor: c.line }}>
             <T variant="caption" style={{ fontFamily: fonts.uiBold }}>
               {l}

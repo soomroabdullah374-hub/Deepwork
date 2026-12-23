@@ -11,7 +11,7 @@ import { useDraw } from '@/lib/motion';
 import { useLoadedState, useNow } from '@/lib/queries';
 import { fonts, screenPadding, useTheme } from '@/lib/theme';
 import { addDays, localDate, localToUtc, mondayOf, MONTHS_SHORT } from '@/lib/time';
-import { Card, IconButton, onInk, ProgressBar, ProgressRing, T, TAB_BAR_SPACE } from '@/ui';
+import { Card, IconButton, onInk, ProgressBar, ProgressRing, T, TAB_BAR_SPACE, TopShade } from '@/ui';
 
 function rangeLabel(start: string, end: string): string {
   const [, sm, sd] = start.split('-').map(Number);
@@ -187,6 +187,7 @@ export default function Insights() {
           )}
         </Card>
       </ScrollView>
+      <TopShade />
     </View>
   );
 }

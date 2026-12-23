@@ -2,7 +2,6 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { useFonts } from 'expo-font';
 import { Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
-import { StatusBar } from 'expo-status-bar';
 import * as SystemUI from 'expo-system-ui';
 import { useEffect } from 'react';
 import { View } from 'react-native';
@@ -14,7 +13,7 @@ import { useThemePreference } from '@/lib/prefs';
 import { queryClient } from '@/lib/queries';
 import { start } from '@/lib/start';
 import { fontFiles, palette, ThemeProvider, useTheme } from '@/lib/theme';
-import { Banner } from '@/ui';
+import { Banner, Bars } from '@/ui';
 
 SplashScreen.preventAutoHideAsync().catch(() => undefined);
 // The saved plan and this phone's account, for every way in (launch, links, a tapped reminder).
@@ -40,7 +39,7 @@ function Shell() {
   }, [c.bg]);
   return (
     <View style={{ flex: 1, backgroundColor: c.bg }}>
-      <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
+      <Bars on={scheme} />
       <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: c.bg }, animation: 'slide_from_right' }}>
         <Stack.Screen name="index" options={{ animation: 'fade' }} />
         <Stack.Screen name="onboarding" options={{ animation: 'fade' }} />

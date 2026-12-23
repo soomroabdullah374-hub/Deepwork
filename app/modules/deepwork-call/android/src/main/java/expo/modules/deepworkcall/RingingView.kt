@@ -182,13 +182,13 @@ internal class RingingView(
     }
   }
 
-  private companion object {
+  companion object {
     const val BACKGROUND = 0xFF141413.toInt()
-    const val RAISED = 0xFF30302E.toInt()
-    const val TEXT = 0xFFFAF9F5.toInt()
-    const val MUTED = 0xFFB0AEA5.toInt()
-    const val BRAND = 0xFFD97757.toInt()
-    const val RED = 0xFFC4453C.toInt()
-    const val GREEN = 0xFF3E8E5B.toInt()
+    private const val RAISED = 0xFF30302E.toInt()
+    private const val TEXT = 0xFFFAF9F5.toInt()
+    private const val MUTED = 0xFFB0AEA5.toInt()
+    private const val BRAND = 0xFFD97757.toInt()
+    private const val RED = 0xFFC4453C.toInt()
+    private const val GREEN = 0xFF3E8E5B.toInt()
   }
 }

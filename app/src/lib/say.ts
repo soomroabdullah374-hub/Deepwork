@@ -3,11 +3,11 @@
 // Urdu) and `tts` for the voice (Urdu script for Urdu). Composed here on the phone, so a call
 // speaks at once and also without internet.
 
-import { agenda, dayToTell, shownTitle } from './agenda';
+import { agenda, dayToTell, freeGaps, shownTitle } from './agenda';
 import type { Line } from './conversation';
 import type { PhoneAlarm } from './plan';
-import { daysBetween, localDate, localTime, minutesBetween, MONTHS_LONG, timeToMinutes, WEEKDAYS_LONG, weekdayOf } from './time';
-import type { AppState, Block, Profile } from './types';
+import { addDays, daysBetween, localDate, localTime, minutesBetween, MONTHS_LONG, timeToMinutes, WEEKDAYS_LONG, weekdayOf } from './time';
+import type { AppState, AssistantPlan, Block, Profile } from './types';
 
 export type CallLanguage = Profile['language'];
 
@@ -114,13 +114,13 @@ const URDU_DAYS: Line[] = [
   { text: 'Jumeraat', tts: 'جمعرات' }, { text: 'Jumma', tts: 'جمعہ' }, { text: 'Hafta', tts: 'ہفتہ' },
 ];
 
-/** "tomorrow", "on Friday" · "kal", "Jumma ko" */
+/** "tomorrow", "on Friday", "yesterday" · "kal", "Jumma ko" */
 export function sayDay(date: string, today: string, language: CallLanguage): Line {
   const days = daysBetween(today, date);
   const urdu = language === 'ur-Latn';
   if (days === 0) return urdu ? { text: 'aaj', tts: 'آج' } : same('today');
-  if (days === 1) return urdu ? { text: 'kal', tts: 'کل' } : same('tomorrow');
-  if (days > 1 && days < 7) return urdu ? fill('{day} ko', '{day} کو', { day: URDU_DAYS[weekdayOf(date)] }) : same(`on ${WEEKDAYS_LONG[weekdayOf(date)]}`);
+  if (Math.abs(days) === 1) return urdu ? { text: 'kal', tts: 'کل' } : same(days > 0 ? 'tomorrow' : 'yesterday');
+  if (Math.abs(days) < 7) return urdu ? fill('{day} ko', '{day} کو', { day: URDU_DAYS[weekdayOf(date)] }) : same(`on ${WEEKDAYS_LONG[weekdayOf(date)]}`);
   const [, month, day] = date.split('-').map(Number);
   const name = `${day} ${MONTHS_LONG[month - 1]}`;
   return urdu ? fill('{name} ko', '{name} کو', { name }) : same(`on ${name}`);
@@ -265,6 +265,95 @@ export function sayPlanFor(state: AppState, asked: string | null | undefined, no
       : same("That is too far ahead. I can tell you your plan for the next two weeks.")];
   }
   return [urdu ? capital(fill('{day} aap ke plan mein abhi kuch nahi hai.', '{day} آپ کے پلان میں ابھی کچھ نہیں ہے۔', { day })) : same(`You have nothing planned ${day.text}.`)];
+}
+
+/** "You are free until 2 PM, and after 9:30 PM." */
+function sayFree(state: AppState, date: string, now: Date): Line {
+  const { language, timezone: tz } = state.profile;
+  const urdu = language === 'ur-Latn';
+  const day = sayDay(date, localDate(now, tz), language);
+  const gaps = freeGaps(state, date, now);
+  if (!gaps.length) return urdu ? capital(fill('{day} khaali waqt nahi hai.', '{day} خالی وقت نہیں ہے۔', { day })) : same(`There is no free time ${day.text}.`);
+  const pieces = gaps.slice(0, 3).map((g): Line => {
+    const from = sayTime(localTime(g.from, tz), language);
+    const to = sayTime(localTime(g.to, tz), language);
+    const already = g.from.getTime() <= now.getTime();
+    if (g.last && already) return urdu ? { text: 'ab se din bhar', tts: 'اب سے دن بھر' } : same('for the rest of the day');
+    if (g.last) return urdu ? fill('{from} ke baad', '{from} کے بعد', { from }) : same(`after ${from.text}`);
+    if (already) return urdu ? fill('{to} tak', '{to} تک', { to }) : same(`until ${to.text}`);
+    return urdu ? fill('{from} se {to} tak', '{from} سے {to} تک', { from, to }) : same(`from ${from.text} to ${to.text}`);
+  });
+  const list = (side: 'text' | 'tts', and: string, comma: string) =>
+    pieces.length === 1 ? pieces[0][side] : `${pieces.slice(0, -1).map((p) => p[side]).join(comma)}${and}${pieces.at(-1)?.[side]}`;
+  return urdu
+    ? fill('Aap {when} free hain.', 'آپ {when} فارغ ہیں۔', { when: { text: list('text', ' aur ', ', '), tts: list('tts', ' اور ', '، ') } })
+    : same(`You are free ${list('text', ' and ', ', ')}.`);
+}
+
+/** How the sessions of days that are over went. */
+function sayWent(state: AppState, from: string, until: string, now: Date): Line {
+  const { language, timezone: tz } = state.profile;
+  const urdu = language === 'ur-Latn';
+  const today = localDate(now, tz);
+  const over = state.blocks.filter((b) => {
+    const date = localDate(b.starts_at, tz);
+    return b.kind === 'session' && date >= from && date <= until && (b.status === 'done' || b.status === 'missed' || b.status === 'skipped');
+  });
+  const done = over.filter((b) => b.status === 'done');
+  const day = from === until ? sayDay(from, today, language) : urdu ? fill('{day} se ab tak', '{day} سے اب تک', { day: weekday(from, language) }) : same(`since ${weekday(from, language).text}`);
+  if (!over.length) return urdu ? capital(fill('{day} koi session nahi tha.', '{day} کوئی سیشن نہیں تھا۔', { day })) : same(`There were no sessions ${day.text}.`);
+  const minutes = done.reduce((sum, b) => sum + (b.minutes_done ?? minutesBetween(b.starts_at, b.ends_at)), 0);
+  const parts = { day, all: number(over.length), done: number(done.length), length: sayLength(minutes, language) };
+  if (!done.length) return urdu ? capital(fill('{day} {all} session the, magar koi nahi hua.', '{day} {all} سیشن تھے، مگر کوئی نہیں ہوا۔', parts)) : same(`${over.length} session${over.length === 1 ? ' was' : 's were'} planned ${day.text}, and none was done.`);
+  return urdu
+    ? capital(fill('{day} aap ne {all} mein se {done} session kiye, yani {length}.', '{day} آپ نے {all} میں سے {done} سیشن کیے، یعنی {length}۔', parts))
+    : same(`You did ${done.length} of ${over.length} session${over.length === 1 ? '' : 's'} ${day.text}, ${parts.length.text} in all.`);
+}
+
+const weekday = (date: string, language: CallLanguage): Line => (language === 'en' ? same(WEEKDAYS_LONG[weekdayOf(date)]) : URDU_DAYS[weekdayOf(date)]);
+
+/** Several days in short; the list itself is on the screen. */
+function sayDays(state: AppState, from: string, until: string, now: Date): Line {
+  const { profile } = state;
+  const { language, timezone: tz } = profile;
+  const urdu = language === 'ur-Latn';
+  const today = localDate(now, tz);
+  const items: Block[] = [];
+  for (let date = from; date <= until; date = addDays(date, 1)) items.push(...agenda(state, date, now));
+  const days = { from: from === today ? sayDay(from, today, language) : weekday(from, language), until: weekday(until, language) };
+  if (!items.length) {
+    return urdu ? capital(fill('{from} se {until} tak kuch nahi hai.', '{from} سے {until} تک کچھ نہیں ہے۔', days)) : same(`There is nothing from ${days.from.text} to ${days.until.text}.`);
+  }
+  const n = items.length;
+  const first = items.find((b) => new Date(b.starts_at) > now) ?? items[0];
+  const next = {
+    day: sayDay(localDate(first.starts_at, tz), today, language),
+    at: sayAt(localTime(first.starts_at, tz), language),
+    title: shownTitle(first, profile),
+  };
+  return urdu
+    ? capital(fill(`{from} se {until} tak aap ${n === 1 ? 'ka' : 'ke'} {n} kaam ${n === 1 ? 'hai' : 'hain'}. Pehla {day} {at}, {title}.`, `{from} سے {until} تک آپ ${n === 1 ? 'کا' : 'کے'} {n} کام ${n === 1 ? 'ہے' : 'ہیں'}۔ پہلا {day} {at}، {title}۔`, { ...days, ...next, n: number(n) }))
+    : same(`You have ${n} thing${n === 1 ? '' : 's'} from ${days.from.text} to ${days.until.text}. The first is ${next.title}, ${next.day.text} ${next.at.text}.`);
+}
+
+/** What they asked to see on the assistant's screen: a day and when they are free, several days in short, or how it went. */
+export function sayAsked(state: AppState, from: string, until: string | null | undefined, now: Date): Line {
+  const today = localDate(now, state.profile.timezone);
+  const last = until && until > from ? until : from;
+  if (last < today) return sayWent(state, from, last, now);
+  if (from < today) return join(sayWent(state, from, today, now), last > today ? sayDays(state, today, last, now) : join(...sayPlanFor(state, today, now)));
+  if (last > from) return sayDays(state, from, last, now);
+  const items = agenda(state, from, now);
+  return join(...sayPlanFor(state, from, now), items.length ? sayFree(state, from, now) : null);
+}
+
+/** The day or days a plan of the assistant shows, in words and in the language of its reply. */
+export function tellAsked(plan: AssistantPlan, state: AppState, now: Date): Line | null {
+  const asked = plan.actions.find((a) => a.type === 'show_schedule' && a.status === 'info');
+  if (!asked?.local_date) return null;
+  const language = plan.reply_language === 'en' ? 'en' : 'ur-Latn';
+  const said = sayAsked({ ...state, profile: { ...state.profile, language } }, asked.local_date, asked.until_date, now);
+  return plan.reply_language === 'ur' ? { text: said.tts, tts: said.tts } : said;
 }
 
 /** The answer to "what is on my plan?" on a call: the day, and then it is their turn. */

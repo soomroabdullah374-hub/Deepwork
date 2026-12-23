@@ -139,6 +139,8 @@ function describe(e: RingEntry, repeat: boolean): { text: string; tone: RingStor
       return { text: 'You asked for 10 more min', tone: 'ok' };
     case 'failed':
       return { text: 'The call screen did not open', tone: 'warn' };
+    case 'no_screen':
+      return { text: 'Your phone kept the call screen back', tone: 'warn' };
     case 'busy':
       return { text: 'You were on another call', tone: 'muted' };
     case 'together':
@@ -176,12 +178,46 @@ export function ringStories(entries: RingEntry[]): RingStory[] {
   return [...stories.values()].filter((s) => s.events.length).sort((a, b) => b.due - a.due);
 }
 
+export interface RingTrouble {
+  /** The phone stopped DeepWork, notifications were off, or the call screen may not open by itself. */
+  kind: 'stopped' | 'hidden' | 'no_screen';
+  times: number;
+}
+
 /** Trouble of the last three days that a setting on this phone would fix, or null. */
-export function ringTrouble(entries: RingEntry[], now: number): { kind: 'stopped' | 'hidden'; times: number } | null {
+export function ringTrouble(entries: RingEntry[], now: number): RingTrouble | null {
   const recent = entries.filter((e) => e.when > now - 3 * 24 * 3_600_000 && e.mode !== 'silent');
   const count = (...what: RingEntry['what'][]) => new Set(recent.filter((e) => what.includes(e.what)).map((e) => e.id.split('#')[0])).size;
   const stopped = count('blocked', 'late');
   if (stopped) return { kind: 'stopped', times: stopped };
   const hidden = count('hidden');
-  return hidden ? { kind: 'hidden', times: hidden } : null;
+  if (hidden) return { kind: 'hidden', times: hidden };
+  // only as long as it was so at the last call on a dark phone: a test call that opens clears it
+  const last = recent.filter((e) => e.what === 'rang' && e.note?.includes('screen off')).at(-1);
+  return last && recent.some((e) => e.id === last.id && e.what === 'no_screen') ? { kind: 'no_screen', times: count('no_screen') } : null;
+}
+
+/** What to say about it: on Today, and with what to do on the setup screen. */
+export function troubleText({ kind, times }: RingTrouble): { short: string; text: string; how: string } {
+  const often = times === 1 ? 'once' : `${times} times`;
+  switch (kind) {
+    case 'stopped':
+      return {
+        short: `Your phone held back ${times === 1 ? 'a reminder' : `${times} reminders`}`,
+        text: `Your phone held DeepWork back ${often} in the last three days.`,
+        how: 'Autostart and the battery switches are the usual reason. Go through them once more.',
+      };
+    case 'hidden':
+      return {
+        short: `${times === 1 ? 'A reminder' : `${times} reminders`} could not be shown`,
+        text: `${times === 1 ? 'One reminder' : `${times} reminders`} could not be shown in the last three days.`,
+        how: 'Notifications were off. Check them below.',
+      };
+    case 'no_screen':
+      return {
+        short: 'Your phone keeps the call screen back',
+        text: 'DeepWork rang, but your phone did not let the call fill the locked screen.',
+        how: 'Turn on “Display on lock screen” and background pop-ups for DeepWork, then lock the phone and try a test call.',
+      };
+  }
 }

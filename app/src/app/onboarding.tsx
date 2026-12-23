@@ -15,7 +15,7 @@ import { BrandRow, Button, IconButton, ReminderCard, RingFlag, T, WeekColumns } 
 const SLIDES = [
   { key: '1', title: 'Start with one goal.', body: "Name what you want to finish and when it's due. That's the whole setup.", art: 'ring' },
   { key: '2', title: 'Same days. Same time.', body: 'Pick your rhythm once. DeepWork books the sessions around everything else in your week.', art: 'week' },
-  { key: '3', title: 'A nudge, not a nag.', body: 'A short reminder before each block. Missed one? Move it with a tap, no guilt.', art: 'reminder' },
+  { key: '3', title: 'A nudge, not a nag.', body: 'A reminder before each block, and a call that tells you what is next. Missed one? Move it with a tap, no guilt.', art: 'reminder' },
 ] as const;
 
 export default function Onboarding() {

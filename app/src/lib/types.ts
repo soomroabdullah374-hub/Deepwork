@@ -152,8 +152,9 @@ export interface Clash {
 }
 
 export type ActionType =
-  | 'add_commitment' | 'add_session' | 'move_session' | 'cancel_session'
-  | 'delete_commitment' | 'update_rule' | 'clarify' | 'none';
+  | 'add_commitment' | 'add_session' | 'move_session' | 'cancel_session' | 'delete_commitment' | 'update_rule'
+  | 'add_goal' | 'add_reminder' | 'delete_reminder' | 'set_alerts' | 'daily_call'
+  | 'show_schedule' | 'start_now' | 'call_now' | 'clarify' | 'none';
 
 export interface AssistantAction {
   index: number;
@@ -162,12 +163,25 @@ export interface AssistantAction {
   summary: string;
   when?: string;
   note?: string;
+  /** `when`, `note`, `done_label` and the options say times as 20:00: show them with clockText(). */
   done_label?: string;
   title?: string;
+  goal_id?: string;
+  session_id?: string;
+  commitment_id?: string;
   starts_at?: string;
   ends_at?: string;
+  /** The day to show, and the last one when they asked about several. */
+  local_date?: string;
+  until_date?: string;
+  /** Of a reminder or the daily call (which has none when it is switched off). */
+  local_start_time?: string;
+  mode?: 'call' | 'notify';
+  duration_min?: number;
   clash?: Clash | null;
   question?: string;
+  /** The question in Urdu script, for the voice. */
+  question_tts?: string;
   options?: string[];
 }
 

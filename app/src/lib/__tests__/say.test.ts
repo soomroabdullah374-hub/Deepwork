@@ -1,7 +1,7 @@
 import { describe, expect, it } from '@jest/globals';
-import { closing, opening, sayAt, sayDay, sayIn, sayLength, sayPlanFor, sayTime, tellPlan } from '../say';
+import { closing, opening, sayAsked, sayAt, sayDay, sayIn, sayLength, sayPlanFor, sayTime, tellAsked, tellPlan } from '../say';
 import type { PhoneAlarm } from '../plan';
-import type { AppState } from '../types';
+import type { AppState, AssistantPlan } from '../types';
 import { block, commitment, makeState, TZ } from './fixtures';
 import { localToUtc } from '../time';
 
@@ -84,6 +84,73 @@ describe('the plan of the day you ask about', () => {
   it('on a call it ends with a question, so you know it is your turn', () => {
     expect(tellPlan(makeState(), '2026-10-26', now).text).toMatch(/hour and a half\. Would you like to change anything\?$/);
     expect(tellPlan(urdu(), '2026-10-26', now).tts).toMatch(/اس میں کچھ بدلنا ہے؟$/);
+  });
+});
+
+describe('what the assistant says about the days it shows', () => {
+  const now = at('2026-10-25T17:15');
+  const asked = (from: string, until?: string, state = makeState()) => sayAsked(state, from, until, now);
+
+  it('one day, and when you are free', () => {
+    expect(asked('2026-10-26').text).toBe(
+      'You have 2 things tomorrow. At 2 PM, Training class, until 5 PM. At 8 PM, Finish AI Agent portfolio project, for an hour and a half. You are free from 7 AM to 2 PM, from 5 PM to 8 PM and after 9:30 PM.',
+    );
+    expect(asked('2026-10-25').text).toBe('You have 1 thing today. At 6 PM, Cloud Data Engineering labs, for 1 hour. You are free until 6 PM and after 7 PM.');
+    const ur = asked('2026-10-26', undefined, urdu());
+    expect(ur.text).toMatch(/ Aap subah 7 baje se dopahar 2 baje tak, shaam 5 baje se raat 8 baje tak aur raat saade 9 baje ke baad free hain\.$/);
+    expect(ur.tts).toMatch(/ آپ صبح سات بجے سے دوپہر دو بجے تک، شام پانچ بجے سے رات آٹھ بجے تک اور رات ساڑھے نو بجے کے بعد فارغ ہیں۔$/);
+  });
+
+  it('an empty day needs no list of free hours', () => {
+    expect(asked('2026-10-30').text).toBe('You have nothing planned on Friday.');
+  });
+
+  it('says it when nothing is free', () => {
+    const full = makeState({ blocks: [block('x', 'commitment', 'Trip', '2026-10-26T06:00', '2026-10-26T23:30')] });
+    expect(asked('2026-10-26', undefined, full).text).toBe('You have 1 thing tomorrow. At 6 AM, Trip, until 11:30 PM. There is no free time tomorrow.');
+    expect(asked('2026-10-26', undefined, urdu({ blocks: full.blocks })).text).toMatch(/ Kal khaali waqt nahi hai\.$/);
+  });
+
+  it('several days in short', () => {
+    expect(asked('2026-10-26', '2026-10-28').text).toBe('You have 2 things from Monday to Wednesday. The first is Training class, tomorrow at 2 PM.');
+    expect(asked('2026-10-25', '2026-10-31').text).toBe('You have 3 things from today to Saturday. The first is Cloud Data Engineering labs, today at 6 PM.');
+    expect(asked('2026-10-28', '2026-10-30').text).toBe('There is nothing from Wednesday to Friday.');
+    expect(both(asked('2026-10-26', '2026-10-28', urdu()))).toEqual([
+      'Peer se Budh tak aap ke 2 kaam hain. Pehla kal dopahar 2 baje, Training class.',
+      'پیر سے بدھ تک آپ کے دو کام ہیں۔ پہلا کل دوپہر دو بجے، Training class۔',
+    ]);
+  });
+
+  it('how days that are over went', () => {
+    expect(asked('2026-10-24').text).toBe('1 session was planned yesterday, and none was done.');
+    expect(asked('2026-10-21').text).toBe('You did 1 of 1 session on Wednesday, an hour and a half in all.');
+    expect(asked('2026-10-23').text).toBe('There were no sessions on Friday.');
+    expect(asked('2026-10-19', '2026-10-24').text).toBe('You did 2 of 3 sessions since Monday, 2 hours 55 minutes in all.');
+    expect(both(asked('2026-10-19', '2026-10-24', urdu()))).toEqual([
+      'Peer se ab tak aap ne 3 mein se 2 session kiye, yani 2 ghante 55 minute.',
+      'پیر سے اب تک آپ نے تین میں سے دو سیشن کیے، یعنی دو گھنٹے پچپن منٹ۔',
+    ]);
+  });
+
+  it('a week that is half over: how it went, and what comes', () => {
+    expect(asked('2026-10-19', '2026-10-25').text).toBe(
+      'You did 3 of 4 sessions since Monday, 3 hours 55 minutes in all. You have 1 thing today. At 6 PM, Cloud Data Engineering labs, for 1 hour.',
+    );
+    expect(asked('2026-10-24', '2026-10-27').text).toBe(
+      'You did 1 of 2 sessions since Saturday, 1 hour in all. You have 3 things from today to Tuesday. The first is Cloud Data Engineering labs, today at 6 PM.',
+    );
+  });
+
+  it('in the language of the reply, whatever the app is set to', () => {
+    const plan = (reply_language: AssistantPlan['reply_language'], over: object = {}): AssistantPlan => ({
+      run_id: 'r', transcript: '', reply_language, reply_text: '', reply_tts: '', ready: 0,
+      actions: [{ index: 0, type: 'show_schedule', status: 'info', summary: 'Your day', local_date: '2026-10-30', ...over }],
+    });
+    expect(tellAsked(plan('en'), urdu(), now)?.text).toBe('You have nothing planned on Friday.');
+    expect(tellAsked(plan('ur-Latn'), makeState(), now)?.text).toBe('Jumma ko aap ke plan mein abhi kuch nahi hai.');
+    expect(both(tellAsked(plan('ur'), makeState(), now)!)).toEqual(['جمعہ کو آپ کے پلان میں ابھی کچھ نہیں ہے۔', 'جمعہ کو آپ کے پلان میں ابھی کچھ نہیں ہے۔']);
+    expect(tellAsked(plan('en', { status: 'invalid' }), makeState(), now)).toBeNull();
+    expect(tellAsked(plan('en', { type: 'add_goal' }), makeState(), now)).toBeNull();
   });
 });
 

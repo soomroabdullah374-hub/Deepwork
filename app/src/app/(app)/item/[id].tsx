@@ -273,7 +273,7 @@ function Details({ block, now, week }: { block: Block; now: Date; week?: string 
       />
       <Sheet visible={sheet === 'delete'} onClose={() => setSheet(null)}>
         <T variant="h2">{weekly ? `Delete ${title} from every week?` : `Delete ${title}?`}</T>
-        <T tone="secondary">All its coming times go. Deep work you already did stays in your insights.</T>
+        <T tone="secondary">{weekly ? 'All its coming times go. What is over stays as it is.' : 'It leaves your schedule, and your phone no longer rings for it.'}</T>
         <Button
           label="Delete"
           variant="danger"

@@ -22,7 +22,7 @@ import { replan } from '@/lib/sync';
 import { screenPadding, type ThemePreference, useTheme } from '@/lib/theme';
 import { deviceTimeZone, hhmm, lengthLabel, zoneLabel } from '@/lib/time';
 import type { AppState, Profile } from '@/lib/types';
-import { Avatar, Button, Card, Field, Group, IconButton, Row, Segmented, Sheet, Switch, T, TAB_BAR_SPACE } from '@/ui';
+import { Avatar, Button, Card, Field, Group, IconButton, Row, Segmented, Sheet, Switch, T, TAB_BAR_SPACE, TopShade } from '@/ui';
 
 type Page = 'profile' | 'lead' | 'call' | 'daily' | 'briefing' | 'evening' | 'target' | 'quiet' | 'delete';
 
@@ -242,6 +242,7 @@ export default function Settings() {
           {`DeepWork ${version} · Assistant ${health.isLoading ? 'checking…' : assistantReady ? 'ready' : health.error ? 'not reachable right now' : 'not set up yet'}`}
         </T>
       </ScrollView>
+      <TopShade />
 
       <MinutesSheet
         visible={page === 'lead'}

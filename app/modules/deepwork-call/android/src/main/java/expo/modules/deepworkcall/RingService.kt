@@ -54,7 +54,7 @@ class RingService : Service() {
     current = this
     val power = getSystemService(PowerManager::class.java)
     val inUse = power?.isInteractive == true && getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != true
-    if (!toForeground(next)) {
+    if (!toForeground(next, Notes.Call.NORMAL)) {
       // the phone refused a call from the background: the notification rings instead
       val shown = Notes.postLoudCall(this, next)
       Store.log(this, next, if (shown) "rang" else "hidden", "backup, $source")
@@ -65,7 +65,14 @@ class RingService : Service() {
       stopSelf()
       return
     }
-    lightUp(power)
+    if (inUse) {
+      lightUp(power)
+    } else {
+      // The note opens the ringing screen, and that lights the phone. Lit from here at the same
+      // moment, Android could take the phone to be in use and lay a banner over that screen.
+      handler.postDelayed({ lightUp(power) }, LIGHT_MS)
+      handler.postDelayed(::screenKeptBack, SCREEN_MS)
+    }
     takeFocus()
     val sound = ringtone()
     vibrate()
@@ -90,8 +97,27 @@ class RingService : Service() {
     }
   }
 
-  private fun toForeground(alarm: Alarm): Boolean = try {
-    val note = Notes.call(this, alarm, loud = false)
+  /** Some makers have a switch of their own that keeps the ringing screen off the lock screen. */
+  private fun screenKeptBack() {
+    val ringing = alarm ?: return
+    if (CallActivity.visible) return
+    Store.log(this, ringing, "no_screen")
+    toForeground(ringing, Notes.Call.BANNER)
+  }
+
+  private fun showOnScreen(up: Boolean) {
+    val ringing = alarm ?: return
+    val locked = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
+    when {
+      up -> toForeground(ringing, Notes.Call.ON_SCREEN)
+      // left with the power button: the phone stays dark
+      getSystemService(PowerManager::class.java)?.isInteractive != true -> return
+      else -> toForeground(ringing, if (locked) Notes.Call.BANNER else Notes.Call.NORMAL)
+    }
+  }
+
+  private fun toForeground(alarm: Alarm, look: Notes.Call): Boolean = try {
+    val note = Notes.call(this, alarm, look)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
       startForeground(Notes.RING_ID, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL)
     } else {
@@ -226,6 +252,8 @@ class RingService : Service() {
     private const val SOURCE = "source"
     private const val AGAIN_AFTER = 5 * MINUTE
     const val RING_MS = 50_000L
+    private const val LIGHT_MS = 800L
+    private const val SCREEN_MS = 3_000L
     val VIBRATION = longArrayOf(0, 900, 700, 900, 1500)
 
     private var current: RingService? = null
@@ -322,6 +350,11 @@ class RingService : Service() {
 
     fun quiet() {
       current?.quiet()
+    }
+
+    /** The ringing screen has come up, or was left while it still rings. */
+    fun screen(up: Boolean) {
+      current?.showOnScreen(up)
     }
 
     private fun end(context: Context, alarm: Alarm) {

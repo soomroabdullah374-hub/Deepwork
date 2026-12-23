@@ -2,7 +2,7 @@
 // to listen for next, and how to read a short spoken answer ("haan", "theek hai kar do",
 // "nahi rehne do", "ہاں", "no thanks") in English, Roman Urdu and Urdu.
 
-import type { AssistantPlan } from './types';
+import type { ActionType, AssistantAction, AssistantPlan } from './types';
 
 export type ReplyLanguage = AssistantPlan['reply_language'];
 
@@ -85,26 +85,61 @@ export function joinLines(...lines: (Line | null | undefined)[]): Line {
   return { text: parts.map((l) => l.text).join(' '), tts: parts.map((l) => l.tts || l.text).join(' ') };
 }
 
+/** Kept once you say yes; everything else is only shown, or happens at once. */
+const SAVES = new Set<ActionType>([
+  'add_commitment', 'add_session', 'move_session', 'cancel_session', 'delete_commitment', 'update_rule',
+  'add_goal', 'add_reminder', 'delete_reminder', 'set_alerts', 'daily_call',
+]);
+export const saves = (a: Pick<AssistantAction, 'type'>): boolean => SAVES.has(a.type);
+
+/** "Start now" or "call me now": done at once, unless something else still waits for an answer. */
+export function doNow(plan: AssistantPlan, saved = Boolean(plan.auto_applied)): AssistantAction | null {
+  if (plan.actions.some((a) => a.status === 'needs_answer' || (saves(a) && !saved))) return null;
+  return plan.actions.find((a) => a.status === 'info' && (a.type === 'start_now' || a.type === 'call_now')) ?? null;
+}
+
 const normal = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
+
+/** The reply without a question at its end, when the app asks the exact one. */
+const withoutQuestion = (s: string) => s.replace(/(^|[.!۔])[^.!?؟۔]*[?؟]\s*$/, '$1').trim();
+
+/** The reply, and then the question of that card, asked once. */
+function asking(reply: Line, a: AssistantAction, lang: ReplyLanguage): Line {
+  const text = a.question ?? '';
+  const asks = /[?؟]\s*$/.test(reply.text);
+  if (!text || normal(reply.text).includes(normal(text)) || (a.type === 'clarify' && asks)) return reply;
+  if (a.question_tts || lang === 'en') {
+    const tts = a.question_tts ?? text;
+    return joinLines({ text: withoutQuestion(reply.text), tts: withoutQuestion(reply.tts) }, { text, tts });
+  }
+  // a question in Roman Urdu has no copy for the voice; the reply for the voice asks it
+  return { text: `${reply.text} ${text}`.trim(), tts: reply.tts || text };
+}
+
+/** "Training class is at that time." */
+function isTaken(a: AssistantAction, lang: ReplyLanguage): Line | null {
+  const title = a.clash?.title;
+  if (!title) return null;
+  if (lang === 'en') return { text: `${title} is at that time.`, tts: `${title} is at that time.` };
+  const tts = `اس وقت ${title} ہے۔`;
+  return { text: lang === 'ur' ? tts : `Us waqt ${title} hai.`, tts };
+}
 
 /**
  * After a plan comes back: the reply, plus the question that moves things on, and what
  * to listen for. A question card or a clash comes first; ready changes are confirmed;
- * an answer with nothing to change asks if there is anything else.
+ * an answer with nothing to change asks if there is anything else. `told`: the part of
+ * the calendar they asked about, in words.
  */
-export function nextTurn(plan: AssistantPlan, mutating: string[]): { say: Line; listen: Listen } {
-  const reply: Line = { text: plan.reply_text, tts: plan.reply_tts || plan.reply_text };
+export function nextTurn(plan: AssistantPlan, told: Line | null = null): { say: Line; listen: Listen } {
+  const reply = joinLines({ text: plan.reply_text, tts: plan.reply_tts || plan.reply_text }, told);
   const lang = plan.reply_language;
   const question = plan.actions.find((a) => a.status === 'needs_answer');
-  if (question) {
-    const q = question.question ?? '';
-    const asked = q && !normal(plan.reply_text).includes(normal(q)) ? { text: q, tts: q } : null;
-    return { say: joinLines(reply, asked), listen: { kind: 'answer', index: question.index } };
-  }
-  const clash = plan.actions.find((a) => a.status === 'clash' && mutating.includes(a.type));
-  if (clash) return { say: joinLines(reply, line('when', lang)), listen: { kind: 'answer', index: clash.index } };
+  if (question) return { say: asking(reply, question, lang), listen: { kind: 'answer', index: question.index } };
+  const clash = plan.actions.find((a) => a.status === 'clash' && saves(a));
+  if (clash) return { say: joinLines(reply, isTaken(clash, lang), line('when', lang)), listen: { kind: 'answer', index: clash.index } };
   if (plan.auto_applied) return { say: joinLines(reply, line('more', lang)), listen: { kind: 'more' } };
-  const ready = plan.actions.filter((a) => a.status === 'ok' && mutating.includes(a.type)).length;
+  const ready = plan.actions.filter((a) => a.status === 'ok' && saves(a)).length;
   if (ready) return { say: joinLines(reply, line(ready === 1 ? 'confirmOne' : 'confirmMany', lang)), listen: { kind: 'confirm' } };
   return { say: joinLines(reply, line('more', lang)), listen: { kind: 'more' } };
 }

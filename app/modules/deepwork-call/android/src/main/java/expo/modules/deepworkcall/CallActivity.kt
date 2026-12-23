@@ -16,6 +16,7 @@ import android.view.KeyEvent
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
+import androidx.core.view.WindowCompat
 import com.facebook.react.ReactActivity
 import org.json.JSONObject
 import kotlin.math.ceil
@@ -30,6 +31,7 @@ class CallActivity : ReactActivity() {
 
   private var alarm: Alarm? = null
   private var phase = Phase.RINGING
+  private var shown = false
   private var loaded = false
   private var cover: RingingView? = null
   private var quietVolume = -1
@@ -39,6 +41,7 @@ class CallActivity : ReactActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     overLockScreen()
     super.onCreate(null)
+    darkBars()
     val next = alarmOf(intent)
     if (next == null || savedInstanceState != null) {
       // started again by Android after the call was over
@@ -59,6 +62,18 @@ class CallActivity : ReactActivity() {
       next.id == alarm?.id -> if (answer) answer()
       else -> open(next, answer)
     }
+  }
+
+  override fun onResume() {
+    super.onResume()
+    shown = true
+    if (phase == Phase.RINGING) RingService.screen(up = true)
+  }
+
+  override fun onStop() {
+    super.onStop()
+    shown = false
+    if (phase == Phase.RINGING && !isFinishing) RingService.screen(up = false)
   }
 
   private fun open(next: Alarm, answered: Boolean) {
@@ -206,6 +221,16 @@ class CallActivity : ReactActivity() {
     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
   }
 
+  /** Light signs on the dark call. React Native picks them by the phone's own theme. */
+  private fun darkBars() {
+    @Suppress("DEPRECATION")
+    window.navigationBarColor = RingingView.BACKGROUND
+    WindowCompat.getInsetsController(window, window.decorView).apply {
+      isAppearanceLightStatusBars = false
+      isAppearanceLightNavigationBars = false
+    }
+  }
+
   /** The voice uses the media volume, which is often turned right down. Put back afterwards. */
   private fun makeAudible() {
     volumeControlStream = AudioManager.STREAM_MUSIC
@@ -273,6 +298,10 @@ class CallActivity : ReactActivity() {
     /** You are speaking with DeepWork right now. */
     val talking: Boolean
       get() = current?.let { it.phase != Phase.RINGING && !it.isFinishing } ?: false
+
+    /** The person sees it. */
+    val visible: Boolean
+      get() = current?.shown == true
 
     /** For the app's side of the call: {phase, alarm}, or null when there is none. */
     fun state(): String? {

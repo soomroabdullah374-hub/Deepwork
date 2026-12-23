@@ -12,7 +12,7 @@ import { useLoadedState, useNow } from '@/lib/queries';
 import { fonts, screenPadding, useTheme } from '@/lib/theme';
 import { localDate, shortDate, WEEKDAYS_SHORT, weekdayOf } from '@/lib/time';
 import type { AppState, Goal, GoalStatus } from '@/lib/types';
-import { Card, Chip, IconButton, ProgressRing, Segmented, T, TAB_BAR_SPACE } from '@/ui';
+import { Card, Chip, IconButton, ProgressRing, Segmented, T, TAB_BAR_SPACE, TopShade } from '@/ui';
 
 function GoalCard({ state, goal, index, now }: { state: AppState; goal: Goal; index: number; now: Date }) {
   const rise = useRise(index);
@@ -105,6 +105,7 @@ export default function Goals() {
           goals.map((g, i) => <GoalCard key={g.id} state={state} goal={g} index={i} now={now} />)
         )}
       </ScrollView>
+      <TopShade />
     </View>
   );
 }

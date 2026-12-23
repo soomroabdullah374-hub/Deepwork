@@ -2,12 +2,14 @@ package expo.modules.deepworkcall
 
 import android.app.AlarmManager
 import android.app.Application
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
@@ -26,6 +28,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowAlarmManager
+import org.robolectric.shadows.ShadowPowerManager
 import java.time.Duration
 
 /** Android 11 (the phones DeepWork was first made for) and 14, which is much stricter. */
@@ -43,6 +46,7 @@ class PhoneTest {
     SystemClock.setCurrentTimeMillis(evening)
     Clock.now = SystemClock::uptimeMillis
     ShadowAlarmManager.setCanScheduleExactAlarms(true)
+    ShadowPowerManager.clearWakeLocks()
     Notes.channels(app)
   }
 
@@ -319,6 +323,71 @@ class PhoneTest {
     assertNull(RingService.ringing)
     pass(20)
     assertEquals(listOf("c rang", "c pressed", "c declined"), history)
+  }
+
+  private val ringNote: Notification? get() = notes.getNotification(Notes.RING_ID)
+
+  /** The power button: Android tells every app that the screen went off. */
+  private fun screen(on: Boolean, locked: Boolean = !on) {
+    shadowOf(app.getSystemService(PowerManager::class.java)).turnScreenOn(on)
+    shadowOf(app.getSystemService(KeyguardManager::class.java)).setKeyguardLocked(locked)
+  }
+
+  @Test
+  fun `the ringing screen has no banner over it, and one again when it is left`() {
+    plan(missable())
+    pass(30)
+    assertEquals(Notes.CALLS, ringNote?.channelId)
+    RingService.screen(up = true)
+    assertEquals(Notes.CALLS_ON_SCREEN, ringNote?.channelId)
+    assertNull(ringNote?.fullScreenIntent)
+    RingService.screen(up = false)
+    assertEquals(Notes.CALLS, ringNote?.channelId)
+    assertNotNull(ringNote?.fullScreenIntent)
+    assertEquals("c", RingService.ringing?.id)
+  }
+
+  @Test
+  fun `the power button leaves the phone dark`() {
+    plan(missable())
+    pass(30)
+    RingService.screen(up = true)
+    screen(on = false)
+    RingService.screen(up = false)
+    assertEquals(Notes.CALLS_ON_SCREEN, ringNote?.channelId)
+  }
+
+  @Test
+  fun `a dark phone is lit by the ringing screen first, and then kept lit`() {
+    screen(on = false)
+    plan(missable())
+    pass(30)
+    assertNull(ShadowPowerManager.getLatestWakeLock())
+    pass(0, 1)
+    assertTrue(ShadowPowerManager.getLatestWakeLock().isHeld)
+    RingService.decline(app, RingService.ringing!!)
+    assertFalse(ShadowPowerManager.getLatestWakeLock().isHeld)
+  }
+
+  @Test
+  fun `a locked phone that keeps the ringing screen back gets a banner with the buttons`() {
+    screen(on = false)
+    plan(missable())
+    pass(30, 5)
+    assertEquals(listOf("c rang", "c no_screen"), history)
+    // Android shows no banner on the lock screen for a note that could open a screen
+    assertNull(ringNote?.fullScreenIntent)
+    assertEquals(Notes.CALLS, ringNote?.channelId)
+    assertEquals(2, ringNote?.actions?.size)
+  }
+
+  @Test
+  fun `a phone in use only gets the banner, and nothing is wrong with that`() {
+    screen(on = true)
+    plan(missable())
+    pass(30, 5)
+    assertEquals(listOf("c rang"), history)
+    assertNotNull(ringNote?.fullScreenIntent)
   }
 
   @Test

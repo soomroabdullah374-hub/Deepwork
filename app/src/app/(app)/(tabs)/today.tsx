@@ -27,12 +27,12 @@ import { usePulse, useRise } from '@/lib/motion';
 import { useAppState, useLoadedState, useNow } from '@/lib/queries';
 import { type Ring, ringsAhead } from '@/lib/rings';
 import { whyNot } from '@/lib/session';
-import { ringTrouble } from '@/lib/setup';
+import { ringTrouble, troubleText } from '@/lib/setup';
 import { act } from '@/lib/sync';
 import { fonts, screenPadding, useTheme } from '@/lib/theme';
 import { dayLabel, lengthLabel, localDate, longDay, mondayOf, relativeIn, WEEKDAYS_LONG, weekdayOf } from '@/lib/time';
 import type { AppState, Block } from '@/lib/types';
-import { Avatar, BrandRow, Button, Card, DayRibbon, Icon, onInk, ProgressBar, RingFlag, Rows, SectionTitle, T, TAB_BAR_SPACE } from '@/ui';
+import { Avatar, BrandRow, Button, Card, DayRibbon, Icon, onInk, ProgressBar, RingFlag, Rows, SectionTitle, T, TAB_BAR_SPACE, TopShade } from '@/ui';
 
 function Rise({ i, children }: { i: number; children: React.ReactNode }) {
   return <Animated.View style={useRise(i)}>{children}</Animated.View>;
@@ -185,9 +185,7 @@ function PhoneCard({ now }: { now: Date }) {
   const trouble = ringTrouble(useRingLog(), now.getTime());
   if (!missing && !trouble) return null;
   const text = trouble
-    ? trouble.kind === 'stopped'
-      ? `Your phone held back ${trouble.times === 1 ? 'a reminder' : `${trouble.times} reminders`}`
-      : `${trouble.times === 1 ? 'A reminder' : `${trouble.times} reminders`} could not be shown`
+    ? troubleText(trouble).short
     : `${missing} step${missing === 1 ? '' : 's'} until your phone really rings`;
   return (
     <Card tone="danger" onPress={() => router.push('/setup')} accessibilityLabel={`${text}. Open phone setup`}>
@@ -323,6 +321,7 @@ export default function Today() {
           </>
         )}
       </ScrollView>
+      <TopShade />
       <FocusNowSheet visible={starting} onClose={() => setStarting(false)} />
     </View>
   );

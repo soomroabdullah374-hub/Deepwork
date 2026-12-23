@@ -43,11 +43,11 @@ export function TabBar() {
       </Pressable>
     );
   };
+  const bottom = Math.max(insets.bottom, 12) + 8;
   return (
-    <View
-      pointerEvents="box-none"
-      style={{ position: 'absolute', left: 16, right: 16, bottom: Math.max(insets.bottom, 12) + 8 }}
-    >
+    <View pointerEvents="box-none" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, paddingHorizontal: 16, paddingBottom: bottom }}>
+      {/* lists end behind the bar, not between the phone's own buttons */}
+      <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: bottom + 34, backgroundColor: c.bg }} />
       <View
         accessibilityRole="tablist"
         style={{

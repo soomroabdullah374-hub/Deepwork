@@ -1,6 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
 import type { PhoneChecks, RingEntry } from '../../../modules/deepwork-call';
-import { phoneHints, ringStories, ringTrouble, setupSteps } from '../setup';
+import { phoneHints, ringStories, ringTrouble, setupSteps, troubleText } from '../setup';
 
 const GOOD: PhoneChecks = {
   notifications: true, reminders_channel: 'ok', calls_channel: 'ok', exact_alarms: true, battery: true, restricted: false,
@@ -91,5 +91,23 @@ describe('what happened to your reminders and calls', () => {
     expect(ringTrouble([entry('a', 'hidden', 5)], now)).toEqual({ kind: 'hidden', times: 1 });
     // old news
     expect(ringTrouble([entry('a', 'blocked', 5)], now + 5 * 24 * 60 * MIN)).toBeNull();
+  });
+
+  it('notices when the phone keeps the call screen off the lock screen, until a call opens it', () => {
+    const now = T0 + 24 * 60 * MIN;
+    const dark = { note: 'alarm, screen off' };
+    const kept = [entry('a', 'rang', 0, dark), entry('a', 'no_screen', 0.05), entry('a', 'missed', 1)];
+    expect(ringTrouble(kept, now)).toEqual({ kind: 'no_screen', times: 1 });
+    expect(ringStories(kept)[0]).toMatchObject({ tone: 'warn', events: ['Rang', 'Your phone kept the call screen back', 'Not answered'] });
+    // a call while the phone was in use says nothing about it
+    expect(ringTrouble([...kept, entry('b', 'rang', 10, { note: 'alarm, phone in use' })], now)).toEqual({ kind: 'no_screen', times: 1 });
+    expect(ringTrouble([...kept, entry('test-1', 'rang', 20, dark), entry('test-1', 'answered', 20.1)], now)).toBeNull();
+  });
+
+  it('has words for every kind of trouble', () => {
+    expect(troubleText({ kind: 'stopped', times: 1 }).short).toBe('Your phone held back a reminder');
+    expect(troubleText({ kind: 'stopped', times: 3 }).text).toBe('Your phone held DeepWork back 3 times in the last three days.');
+    expect(troubleText({ kind: 'hidden', times: 2 }).short).toBe('2 reminders could not be shown');
+    expect(troubleText({ kind: 'no_screen', times: 1 }).how).toContain('Display on lock screen');
   });
 });
