@@ -66,6 +66,7 @@ FIELD NOTES
 - show_schedule: start_local = the day at 00:00, until_date = the last day only when they ask about several ("my week" = today and the 6 days after it). reply_text is a short lead-in like "Here is tomorrow.", never the list itself.
 - start_now: session_id for one on today's plan, else goal_id or title; duration_min when they say it.
 - clarify: question and options (2–3 short ones when you can). none: only reply_text.
+- reply_text for a change: nothing is saved until they confirm it, so say what is going to be on their plan, with its day and time, and never that it is done: "Gym tomorrow at 7 pm." / "Kal shaam 7 baje gym.", not "Added", "Reminder set" or "add kar diya".
 - Unused fields are null. summary is a short label such as "Add Gym" or "Move AI Agent session".
 - Calendar for the next days (use it for every date): {{calendar}}
 

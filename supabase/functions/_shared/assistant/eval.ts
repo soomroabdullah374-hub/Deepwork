@@ -1,14 +1,15 @@
-// The assistant's exam: 40 sentences from 02_Prompts/ASSISTANT_SYSTEM_PROMPT.md, and more for
-// goals, reminders, calls and alert times. Fixed "now" (Sunday 25 Oct 2026, 17:15, Asia/Karachi),
+// The assistant's exam: 40 sentences from 02_Prompts/ASSISTANT_SYSTEM_PROMPT.md, more for goals,
+// reminders, calls and alert times, and a few that go on from what was said before. Fixed "now" (Sunday 25 Oct 2026, 17:15, Asia/Karachi),
 // text input, real model, and the context as the app builds it.
 // A case passes when the plan's actions match on type, ids, start_local and duration
 // (plus weekly repeat days and rhythm fields where the case states them). A clarify
 // counts as correct when a clarify is expected. Titles are not compared.
 
 import { config } from '../env.ts';
+import { type Earlier, planNext } from './follow.ts';
 import { DAILY_CALL, planWithLlm, promptContext } from './planner.ts';
 import { SCHEDULE_TITLE } from './resolve.ts';
-import type { Plan, PlanAction } from './schema.ts';
+import { type Plan, type PlanAction, PlanSchema } from './schema.ts';
 import type { AppState, Block, Goal } from '../state.ts';
 import { localToUtc } from '../time.ts';
 import { transcribeSpoken } from './stt.ts';
@@ -93,11 +94,24 @@ export interface EvalCase {
   expect: Expect[];
   /** Another good answer. */
   or?: Expect[];
+  /** What they said right before it, with the plan that came of it: still waiting for a yes, or done. */
+  after?: { text: string; actions: Partial<PlanAction>[]; done?: true };
 }
 
 const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6];
 const clarify: Expect = { type: 'clarify' };
 const none: Expect = { type: 'none' };
+
+const gymOnTuesday = {
+  text: 'Gym on Tuesday at 7 pm',
+  actions: [{ type: 'add_commitment' as const, summary: 'Gym', title: 'Gym', start_local: '2026-10-27T19:00', duration_min: 60 }],
+};
+const milk = { type: 'add_reminder' as const, summary: 'Milk', title: 'Doodh lana', start_local: '2026-10-26T17:00' };
+const newClass = {
+  text: 'I have a training class from Monday to Thursday, 2 to 5 pm',
+  actions: [{ type: 'add_commitment' as const, summary: 'Class', title: 'Training class', start_local: '2026-10-26T14:00', duration_min: 180, repeat_weekdays: [1, 2, 3, 4] }],
+  done: true as const,
+};
 
 export const EVAL_CASES: EvalCase[] = [
   { n: 1, text: 'Add gym on Sunday at seven for an hour', expect: [clarify] },
@@ -164,6 +178,15 @@ export const EVAL_CASES: EvalCase[] = [
   { n: 61, text: 'Give me a ring and go through my plan for tomorrow with me', expect: [{ type: 'add_reminder', mode: 'call', about: 'schedule', start: null, day: '2026-10-26' }] },
   { n: 62, text: 'mera phone baja do aur bata do ke aaj kya kya karna hai', expect: [{ type: 'add_reminder', mode: 'call', about: 'schedule', start: null }] },
   { n: 63, text: 'raat 9:15 pe call karke yaad dilana ke dawai leni hai', expect: [{ type: 'add_reminder', mode: 'call', about: 'note', start: '2026-10-25T21:15' }] },
+  // the conversation goes on
+  { n: 64, after: gymOnTuesday, text: 'No, make it 8', expect: [{ type: 'add_commitment', start: '2026-10-27T20:00', min: 60 }] },
+  { n: 65, after: gymOnTuesday, text: 'Yes, and remind me to buy milk tomorrow at 5 pm', expect: [{ type: 'add_commitment', start: '2026-10-27T19:00', min: 60 }, { type: 'add_reminder', mode: 'usual', about: 'note', start: '2026-10-26T17:00' }] },
+  { n: 66, after: gymOnTuesday, text: 'aur jumme ko bhi isi waqt', expect: [{ type: 'add_commitment', start: '2026-10-27T19:00', min: 60 }, { type: 'add_commitment', start: '2026-10-30T19:00', min: 60 }] },
+  { n: 67, after: { text: 'Mangal ko shaam 7 baje gym, aur kal 5 baje doodh lana yaad dilana', actions: [...gymOnTuesday.actions, milk] }, text: 'gym rehne do', expect: [{ type: 'add_reminder', mode: 'usual', about: 'note', start: '2026-10-26T17:00' }] },
+  { n: 68, after: gymOnTuesday, text: 'do ghante ka kar do', expect: [{ type: 'add_commitment', start: '2026-10-27T19:00', min: 120 }] },
+  { n: 69, after: gymOnTuesday, text: 'Never mind', expect: [none] },
+  { n: 70, after: newClass, text: 'Make it 3 instead', expect: [{ type: 'update_rule', commitment: 'c_class', rule: { start_time: '15:00' } }] },
+  { n: 71, after: newClass, text: 'jumeraat ko class nahi hoti, baqi din theek hain', expect: [{ type: 'update_rule', commitment: 'c_class', rule: { weekdays: [1, 2, 3] } }] },
 ];
 
 /** Everything that does something (a plan that only talks has none of these). */
@@ -268,6 +291,10 @@ export interface EvalResult {
 
 const compact = ({ summary: _summary, expect_free: _free, ...a }: PlanAction): Partial<PlanAction> => stripUndefined(a) as Partial<PlanAction>;
 
+const before = ({ after }: EvalCase): Earlier | null => after
+  ? { transcript: after.text, plan: PlanSchema.parse({ reply_language: 'en', reply_text: '', reply_tts: '', actions: after.actions }), done: !!after.done }
+  : null;
+
 export async function runEval(numbers?: number[], smaller = false): Promise<{ results: EvalResult[]; passed: number; total: number }> {
   const cases = numbers?.length ? EVAL_CASES.filter((c) => numbers.includes(c.n)) : EVAL_CASES;
   const results: EvalResult[] = [];
@@ -275,7 +302,7 @@ export async function runEval(numbers?: number[], smaller = false): Promise<{ re
     const t0 = Date.now();
     try {
       // nobody waits for the exam: it is about one model, the main one or the smaller one that stands in for it
-      const { plan, attempts, model, tokens } = await planWithLlm(c.text, EVAL_CONTEXT, [], {
+      const { plan, attempts, model, tokens } = await planNext(before(c), c.text, EVAL_CONTEXT, {
         model: smaller ? config.llm.fallbackModel : undefined, fallbackModel: undefined, waitBudgetMs: 60_000,
       });
       results.push({

@@ -80,7 +80,9 @@ import {
   withShortIds,
   sayAgainPlan,
 } from '../_shared/assistant/planner.ts';
+import { type Earlier, earlier, keepOpen, planNext } from '../_shared/assistant/follow.ts';
 import { quickPlan } from '../_shared/assistant/quick.ts';
+import { notDoneYet, savedLine } from '../_shared/assistant/reply.ts';
 import { isAutoApplicable, MUTATING_TYPES, type ResolvedAction, resolvePlan } from '../_shared/assistant/resolve.ts';
 import { type Plan, PlanSchema } from '../_shared/assistant/schema.ts';
 import { draftPlan } from '../_shared/assistant/draft.ts';
@@ -674,19 +676,33 @@ interface RunRow {
   plan: Plan & { meta?: unknown };
   checks: ResolvedAction[];
   applied_at: string | null;
+  undone_at: string | null;
+}
+const RUN = 'select=id,transcript,language,plan,checks,applied_at,undone_at';
+
+/** The request before this one, while its plan is still on the screen: `run_id`, and what was taken out of it by hand. */
+async function runBefore(db: Db, body: { run_id?: unknown; left?: unknown }): Promise<Earlier | null> {
+  if (typeof body.run_id !== 'string' || !UUID.test(body.run_id)) return null;
+  const [run] = await db.select<RunRow>('assistant_runs', `id=eq.${body.run_id}&${RUN}`);
+  const left = Array.isArray(body.left) ? body.left.map(Number) : [];
+  return run ? earlier({ ...run, plan: PlanSchema.parse(run.plan) }, left) : null;
 }
 
-function planResponse(run: { id: string; transcript: string }, plan: Plan, actions: ResolvedAction[], extra = {}) {
+function planResponse(run: { id: string; transcript: string }, plan: Plan, actions: ResolvedAction[], auto: { auto_applied: boolean }) {
   const changes = actions.filter((a) => MUTATING_TYPES.includes(a.type));
+  const reply = !changes.length ? plan : auto.auto_applied ? savedLine(plan) : {
+    reply_text: notDoneYet(plan.reply_text, plan.reply_language),
+    reply_tts: notDoneYet(plan.reply_tts, plan.reply_language),
+  };
   return {
     run_id: run.id,
     transcript: run.transcript,
     reply_language: plan.reply_language,
-    reply_text: plan.reply_text,
-    reply_tts: plan.reply_tts,
+    reply_text: reply.reply_text,
+    reply_tts: reply.reply_tts,
     actions,
     ready: changes.filter((a) => a.status === 'ok').length,
-    ...extra,
+    ...auto,
   };
 }
 
@@ -707,13 +723,14 @@ async function maybeAutoApply(db: Db, state: AppState, runId: string, actions: R
 
 route('POST', '/assistant/plan', async (ctx) => {
   const { me, db } = await user(ctx);
-  const body = await readJson<{ text?: unknown; confidence?: unknown; language?: unknown }>(ctx.req);
+  const body = await readJson<{ text?: unknown; confidence?: unknown; language?: unknown; run_id?: unknown; left?: unknown }>(ctx.req);
   const text = typeof body.text === 'string' ? body.text.trim().slice(0, 1000) : '';
   if (!text) throw new HttpError(400, 'invalid', 'Say or type what to change.');
   const confidence = typeof body.confidence === 'number' ? body.confidence : null;
   const spoken = typeof body.language === 'string' ? body.language : null;
 
-  const state = await loadState(ctx, db, me);
+  const [state, before] = await Promise.all([loadState(ctx, db, me), runBefore(db, body)]);
+  const open = before && !before.done ? before : null;
   const now = new Date();
 
   let plan: Plan;
@@ -725,9 +742,10 @@ route('POST', '/assistant/plan', async (ctx) => {
     meta = { quick: true };
   } else if (confidence !== null && confidence < LOW_CONFIDENCE) {
     plan = sayAgainPlan(spoken === 'ur' ? 'ur-Latn' : guessReplyLanguage(text));
+    if (open) plan = keepOpen(open.plan, plan, text);
     meta = { low_confidence: confidence };
   } else {
-    const result = await planWithLlm(text, promptContext(state, now));
+    const result = await planNext(before, text, promptContext(state, now));
     plan = result.plan;
     model = result.model;
     meta = { model, attempts: result.attempts, tokens: result.tokens };
@@ -735,13 +753,13 @@ route('POST', '/assistant/plan', async (ctx) => {
 
   const actions = await resolvePlan(plan, { state, now }, db);
   const run = await db.insert<{ id: string; transcript: string }>('assistant_runs', {
-    transcript: text.slice(0, 2000),
+    transcript: (open ? `${open.transcript}\n${text}` : text).slice(-2000),
     language: spoken,
     plan: { ...plan, meta },
     checks: actions,
   });
   const auto = await maybeAutoApply(db, state, run.id, actions, model);
-  return json(planResponse(run, plan, actions, auto));
+  return json(planResponse({ id: run.id, transcript: text }, plan, actions, auto));
 });
 
 // Answer one question card ("Cloud lab on Friday. What time?" → "18:00"), or give a new
@@ -756,7 +774,7 @@ route('POST', '/assistant/answer', async (ctx) => {
   if (!answer) throw new HttpError(400, 'invalid', 'Pick or say an answer.');
 
   const [rows, state] = await Promise.all([
-    db.select<RunRow>('assistant_runs', `id=eq.${runId}&select=id,transcript,language,plan,checks,applied_at`),
+    db.select<RunRow>('assistant_runs', `id=eq.${runId}&${RUN}`),
     loadState(ctx, db, me),
   ]);
   const run = rows[0];
