@@ -1,7 +1,9 @@
-// What an Urdu voice reads out has to be in Urdu script: it cannot read English letters.
+// What an Urdu voice reads out has to be in Urdu script: it cannot read English letters. And
+// someone who reads Urdu in Roman letters gets those on the screen.
 
 import { config } from '../env.ts';
 import { chatJson } from './llm.ts';
+import type { Plan } from './schema.ts';
 
 export const URDU_SCRIPT = /[\u0600-\u06FF]/;
 
@@ -30,4 +32,42 @@ export async function forVoice(voice: string, text: string, ask: typeof chatJson
     console.warn('no Urdu script for the voice', (err as Error).message);
   }
   return voice || text;
+}
+
+const ROMAN_SCHEMA = {
+  type: 'object', additionalProperties: false, required: ['roman'], properties: { roman: { type: 'array', items: { type: 'string' } } },
+};
+const ASK_ROMAN =
+  'Each text in the list is Urdu. Write each one in Roman Urdu, word for word, the way people in Pakistan type it on a phone: "امی کو فون کرنا" is "Ammi ko phone karna", "شام پانچ بجے" is "shaam 5 baje". Return them in the same order, as many as you got.';
+
+/**
+ * The plan for someone whose app is in Roman Urdu, when the model wrote Urdu script after all:
+ * the small model writes everything they get to see again. The voice keeps the Urdu script.
+ */
+export async function inRomanLetters(plan: Plan, ask: typeof chatJson = chatJson): Promise<Plan> {
+  const shown = [plan.reply_text, ...plan.actions.flatMap((a) => [a.summary, a.title, a.question, ...(a.options ?? [])])];
+  const urdu = [...new Set(shown.filter((t): t is string => !!t && URDU_SCRIPT.test(t)))];
+  if (!urdu.length) return plan;
+  let roman: string[] = [];
+  try {
+    const { data } = await ask([{ role: 'system', content: ASK_ROMAN }, { role: 'user', content: JSON.stringify(urdu) }], ROMAN_SCHEMA, 'roman_urdu', {
+      model: config.llm.fallbackModel,
+      reasoningEffort: 'low',
+      maxTokens: 1200,
+      waitBudgetMs: 0,
+    });
+    const list = (data as { roman?: unknown } | null)?.roman;
+    roman = Array.isArray(list) ? list.map((t) => String(t).trim()) : [];
+  } catch (err) {
+    console.warn('no Roman letters for the plan', (err as Error).message);
+  }
+  if (roman.length !== urdu.length || roman.some((t) => !t || URDU_SCRIPT.test(t))) return plan;
+  const write = <T extends string | undefined>(t: T): T => (urdu.includes(t ?? '') ? roman[urdu.indexOf(t!)] : t) as T;
+  return {
+    ...plan,
+    ...(URDU_SCRIPT.test(plan.reply_text)
+      ? { reply_language: 'ur-Latn' as const, reply_text: write(plan.reply_text), reply_tts: URDU_SCRIPT.test(plan.reply_tts) ? plan.reply_tts : plan.reply_text }
+      : {}),
+    actions: plan.actions.map((a) => ({ ...a, summary: write(a.summary), title: write(a.title), question: write(a.question), options: a.options?.map(write) })),
+  };
 }

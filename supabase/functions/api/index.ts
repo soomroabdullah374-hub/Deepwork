@@ -780,6 +780,7 @@ route('POST', '/assistant/answer', async (ctx) => {
       { role: 'user', content: run.transcript },
       { role: 'assistant', content: JSON.stringify(withShortIds(original, context.ids)) },
     ],
+    { said: `${run.transcript}\n${answer}` },
   );
 
   // splice the answer's actions in place of the question, dropping repeats of other cards

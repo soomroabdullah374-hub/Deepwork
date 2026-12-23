@@ -1,0 +1,42 @@
+// Every reminder and everything planned comes with a notification and then a call: that is what
+// this app is for. The model now and then leaves the call out although nobody asked for that,
+// so whether there is one depends on what they said themselves.
+
+import { plain } from './quick.ts';
+import type { Plan, PlanAction } from './schema.ts';
+
+/** On words with one space between them and one at both ends. */
+const NO_CALL = [
+  // "don't call me", "no phone calls please", "I don't want you to call", "turn off the calls"
+  / (?:no|not|without|dont|do not|never|stop|skip|disable|mute|cancel|remove|off)(?: (?:a|an|any|all|the|my|more|me|want|need|you|to|be|by|with|get|have|give|make|send|phone|please|pls|plz))* (?:calls?|calling|ring|ringing|phone me) /,
+  / calls (?:are |is |to )?off /,
+  // "just a notification", "notification only", "silently"
+  / (?:only|just|simply)(?: [a-z]+){0,4} notif[a-z]* | notif[a-z]*(?: me)? only | silent(?:ly)? | quietly /,
+  // "call mat karna", "phone na karna", "call ki zaroorat nahi", "calls band kar do"; "call nahi ki" is about the past
+  / (?:calls?|kall|kal[ei]n|phone|fone)(?: (?:ki|ka|ke|ko|karne|karna|krna|zaroorat|zarurat|zrurat|koi|mujhe|bilkul|please|pls|plz))* (?:mat|mt|na|nah|nahi|nahin|nhi|nai|band|bnd|off|hata|hatao|khatam)(?! (?:ki|kiya|kia|a+[iy]a?[iy]?|hu[iaw]?[iy]?|lag[ai]|mil[ai]|uth[a-z]*|k[a]?r (?:sak|pay)[a-z]*) ) /,
+  / (?:mat|na|nahi) (?:calls?|phone) k/,
+  / (?:baghair|bagair|baghayr|bagher|bina|bena)(?: kisi)? (?:calls?|phone) | (?:calls?|phone) (?:ke|k|kay) (?:baghair|bagair|baghayr|bagher|bina|bena) /,
+  / (?:sirf|srf|bas|bass|faqat)(?: [a-z]+){0,3} (?:notif[a-z]*|message|msg) | notif[a-z]* (?:hi|bas|sirf) | (?:khamoshi|chupke) se /,
+  // the same in Urdu script
+  / (?:کال|کالز|کالیں|فون)(?: (?:کی|کا|کے|کو|کرنے|کرنا|ضرورت|کوئی|مجھے|بالکل|پلیز))* (?:مت|نہ|نا|نہیں|بند|آف|ہٹا|ہٹاؤ|ختم)(?! (?:کی|کیا|آئی|آیا|ہوئی|ہوا|لگی|لگا|ملی|ملا|اٹھ[^ ]*|کر (?:سک|پای)[^ ]*) ) /,
+  / (?:مت|نہ|نہیں) (?:کال|فون) کر/,
+  / (?:بغیر|بنا|بلا)(?: کسی)? (?:کال|فون) | (?:کال|فون) کے (?:بغیر|بنا) /,
+  / (?:صرف|بس|فقط)(?: [^ ]+){0,3} (?:نوٹ[یف][^ ]*|نوٹس|میسج) | نوٹ[یف][^ ]* (?:ہی|بس|صرف) | (?:خاموشی|چپکے) سے /,
+];
+
+/** They want no call: "don't call me", "only a notification", "call mat karna". "No, call me" is something else. */
+export const wantsNoCall = (said: string): boolean =>
+  said.split(/[,.;:!?،۔؟\n]+/).some((part) => NO_CALL.some((form) => form.test(` ${plain(part)} `)));
+
+/** The plan with the calls that were left out without being asked. `said`: everything they said in this conversation. */
+export function withCalls(plan: Plan, said: string): Plan {
+  if (wantsNoCall(said)) return plan;
+  const withCall = (a: PlanAction): PlanAction => {
+    const off = a.call_lead_min === 0;
+    if (a.type === 'set_alerts' && off) return { ...a, call_lead_min: undefined };
+    // "call me at 5" rings at 5: no minutes before is right there
+    if (a.type !== 'add_reminder' || a.mode === 'call' || (!off && a.mode !== 'notify')) return a;
+    return { ...a, mode: undefined, lead_min: a.lead_min || undefined, call_lead_min: a.call_lead_min || undefined };
+  };
+  return { ...plan, actions: plan.actions.map(withCall) };
+}

@@ -61,7 +61,7 @@ const TODAY = /^(?:todays?|aaj|aj|آج)$/;
 const TOMORROW = /^(?:tomorrows?|kal|کل)$/;
 
 /** Lower case, one space between words, no punctuation or vowel marks; the letters of Urdu, not Arabic. */
-const plain = (text: string): string =>
+export const plain = (text: string): string =>
   text
     .toLowerCase()
     .replace(/[\u064B-\u0652\u0670]/g, '')

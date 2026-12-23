@@ -3,10 +3,11 @@
 // error, then a polite "say it again" if the second answer is still unusable.
 
 import { config } from '../env.ts';
+import { withCalls } from './calls.ts';
 import { type ChatMessage, chatJson, type ChatOptions } from './llm.ts';
 import { buildSystemPrompt, type PromptContext } from './prompt.ts';
 import { describeIssues, type Plan, PLAN_JSON_SCHEMA, type PlanAction, PlanSchema } from './schema.ts';
-import { forVoice, URDU_SCRIPT } from './script.ts';
+import { forVoice, inRomanLetters, URDU_SCRIPT } from './script.ts';
 import type { AppState } from '../state.ts';
 import { addDays, hhmm, localDate, localStamp, localTime, longDayLabel, weekdayOf, WEEKDAYS_LONG, WEEKDAYS_SHORT } from '../time.ts';
 
@@ -210,13 +211,14 @@ export const fromFallback = (model: string | null) => !!model && model === confi
 
 /**
  * Ask the model for a plan. `history` carries an earlier exchange when the user answers
- * one of the assistant's questions (its plan through withShortIds()).
+ * one of the assistant's questions (its plan through withShortIds()); `said` is then everything
+ * in their own words, without what the assistant wrote around it.
  */
 export async function planWithLlm(
   text: string,
   ctx: PromptContext,
   history: ChatMessage[] = [],
-  opts: ChatOptions = {},
+  { said = text, ...opts }: ChatOptions & { said?: string } = {},
 ): Promise<PlanResult> {
   // Someone is waiting for the answer, and the app gives up after 30 seconds.
   opts = { maxTokens: 2000, moreTokens: 3500, fallbackModel: config.llm.fallbackModel, patienceMs: 4000, waitBudgetMs: 12_000, ...opts };
@@ -236,7 +238,8 @@ export async function planWithLlm(
     tokens = out.tokens;
     const parsed = PlanSchema.safeParse(out.data);
     if (parsed.success) {
-      const plan = withRealIds(parsed.data, ctx.ids);
+      let plan = withCalls(withRealIds(parsed.data, ctx.ids), said);
+      if (ctx.romanUrdu) plan = await inRomanLetters(plan);
       if (plan.reply_language !== 'en') plan.reply_tts = await forVoice(plan.reply_tts, plan.reply_text);
       return { plan, model, attempts: attempt, raw, tokens };
     }
