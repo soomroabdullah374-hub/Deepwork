@@ -74,3 +74,16 @@ export function callInTwo(plan: Plan, said: string): string | null {
   if (!call || !rest) return null;
   return `They want one call at ${call.start_local!.slice(11, 16)}, about what they want to be reminded of. Make both one add_reminder with that as its title and mode "call", and ask nothing about its time.`;
 }
+
+/**
+ * "Give me a ring and go through my plan for tomorrow": a call right now and one day's schedule are
+ * one thing, the call about that day. As two, the call would tell today's.
+ */
+export function callAboutDay(plan: Plan, today: string): Plan {
+  const calls = plan.actions.filter((a) => a.type === 'add_reminder' && a.mode === 'call' && !a.start_local && !a.title);
+  const days = plan.actions.filter((a) => a.type === 'show_schedule');
+  const day = days[0]?.start_local?.slice(0, 10);
+  if (calls.length !== 1 || days.length !== 1 || !day || (days[0].until_date && days[0].until_date !== day)) return plan;
+  const about = { ...calls[0], from_date: calls[0].from_date ?? (day === today ? undefined : day) };
+  return { ...plan, actions: plan.actions.filter((a) => a !== days[0]).map((a) => (a === calls[0] ? about : a)) };
+}

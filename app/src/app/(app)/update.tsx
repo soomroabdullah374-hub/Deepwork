@@ -67,7 +67,7 @@ export default function Update() {
         <Card style={{ gap: 6 }}>
           <T variant="label">Android asks before it updates</T>
           <T variant="bodySm" tone="secondary">
-            Tap Update on its page. The first time it may say that DeepWork is not allowed to install apps: then open Settings there, turn on “Allow from this source” and go back.
+            Tap Update or Install on its page. The first time it may say that DeepWork is not allowed to install apps: then open Settings there, turn on “Allow from this source” and go back.
           </T>
         </Card>
       ) : null}

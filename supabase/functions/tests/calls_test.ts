@@ -1,5 +1,5 @@
 import { assertEquals } from 'jsr:@std/assert@1';
-import { wantsNoCall, withCalls } from '../_shared/assistant/calls.ts';
+import { callAboutDay, wantsNoCall, withCalls } from '../_shared/assistant/calls.ts';
 import { type Plan, PlanSchema } from '../_shared/assistant/schema.ts';
 
 const plan = (...actions: Record<string, unknown>[]): Plan =>
@@ -125,4 +125,17 @@ Deno.test('"remind me in 20 minutes" rings in 20 minutes, not a quarter of an ho
   assertEquals(mode('Remind me in 20 minutes', { call_lead_min: 5 }), undefined);
   assertEquals(mode('20 minute baad yaad dilana, call mat karna', { mode: 'notify' }), 'notify');
   assertEquals(mode('Remind me every day in 20 minutes', { repeat_weekdays: ['Mon'] }), undefined);
+});
+
+Deno.test('a call right now with one day of the schedule is a call about that day', () => {
+  const now = { type: 'add_reminder', mode: 'call' };
+  const show = (start_local: string, until_date?: string) => ({ type: 'show_schedule', start_local, until_date });
+  const about = (...actions: Record<string, unknown>[]) => callAboutDay(plan(...actions), '2026-10-25').actions.map((a) => [a.type, a.from_date]);
+  assertEquals(about(now, show('2026-10-26T00:00', '2026-10-26')), [['add_reminder', '2026-10-26']]);
+  assertEquals(about(show('2026-10-26T00:00'), now), [['add_reminder', '2026-10-26']]);
+  assertEquals(about(now, show('2026-10-25T00:00')), [['add_reminder', undefined]]);
+  // a whole week is for the screen, and a call at a time or about something has its own words
+  assertEquals(about(now, show('2026-10-25T00:00', '2026-10-31')).length, 2);
+  assertEquals(about({ ...now, start_local: '2026-10-26T08:00' }, show('2026-10-26T00:00')).length, 2);
+  assertEquals(about({ ...now, title: 'Medicine' }, show('2026-10-26T00:00')).length, 2);
 });
