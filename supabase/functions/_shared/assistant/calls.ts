@@ -34,7 +34,7 @@ export const wantsNoCall = (said: string): boolean =>
  */
 const FROM_NOW = [
   / (?:remind|call|ring|phone)(?: me)?(?: again| back)? in (?:about )?(?:[0-9]+|an?|one|two|three|five|ten|fifteen|twenty|thirty|half)(?: [a-z0-9]+){0,2} (?:minutes?|mins?|hours?|hrs?) /,
-  / in (?:about )?(?:[0-9]+|an?|one|two|three|five|ten|fifteen|twenty|thirty|half)(?: [a-z0-9]+){0,2} (?:minutes?|mins?|hours?|hrs?) (?:please )?(?:remind|call|ring|phone) /,
+  /(?<! (?:is|are|be|its|starts?|begins?|due|ends?|opens?|closes?|leaves?|leaving)) in (?:about )?(?:[0-9]+|an?|one|two|three|five|ten|fifteen|twenty|thirty|half)(?: [a-z0-9]+){0,2} (?:minutes?|mins?|hours?|hrs?) (?:please )?(?:remind|call|ring|phone) /,
   / (?:minutes?|minat|mint|mins?|ghant[aeiy]+|hours?) (?:(?:ke |k |kay )?(?:baa?d)|mein|main|me|mai)(?: (?!hai |hain |he |hy |h |hoga |hogi )[a-z0-9]+){0,7} (?:yaad|yad|remind|call|kall|phone) /,
   / (?:منٹ|گھنٹے|گھنٹہ|گھنٹوں) (?:(?:کے )?بعد|میں)(?: (?!ہے |ہیں |ہوگا |ہوگی )[^ ]+){0,7} (?:یاد|کال|فون) /,
 ];
