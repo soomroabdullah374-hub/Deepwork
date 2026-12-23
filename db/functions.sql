@@ -559,10 +559,11 @@ begin
         v_undo := v_undo || jsonb_build_object('op', 'delete_goal', 'id', v_id);
 
       when 'add_reminder' then
-        insert into reminders (user_id, title, about, mode, at_time, on_date, weekdays, created_by)
+        insert into reminders (user_id, title, about, mode, at_time, on_date, weekdays, lead_min, call_lead_min, created_by)
         values (v_uid, a ->> 'title', coalesce(a ->> 'about', 'note'), coalesce(a ->> 'mode', 'call'),
                 (a ->> 'local_start_time')::time,
-                case when cardinality(v_days) = 0 then (a ->> 'local_date')::date end, v_days, 'assistant')
+                case when cardinality(v_days) = 0 then (a ->> 'local_date')::date end, v_days,
+                (a ->> 'lead_min')::int, (a ->> 'call_lead_min')::int, 'assistant')
         returning id into v_id;
         v_undo := v_undo || jsonb_build_object('op', 'delete_reminder', 'id', v_id);
 

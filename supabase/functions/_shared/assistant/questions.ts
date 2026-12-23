@@ -76,8 +76,8 @@ export const OPTION = {
   twoWeeks: ['In 2 weeks', '2 hafte mein', '2 ہفتے میں'] as Question,
   oneMonth: ['In 1 month', '1 mahine mein', '1 مہینے میں'] as Question,
   threeMonths: ['In 3 months', '3 mahine mein', '3 مہینے میں'] as Question,
-  remind30: ['Remind me 30 min before', '30 minute pehle yaad dilana', '30 منٹ پہلے یاد دلانا'] as Question,
-  call10: ['Call me 10 min before', '10 minute pehle call karna', '10 منٹ پہلے کال کرنا'] as Question,
+  notify30: ['Notify me 30 min before', '30 minute pehle yaad dilana', '30 منٹ پہلے یاد دلانا'] as Question,
+  call15: ['Call me 15 min before', '15 minute pehle call karna', '15 منٹ پہلے کال کرنا'] as Question,
   noCalls: ['No calls', 'Call na karna', 'کال نہ کرنا'] as Question,
   dailyCall: ['The daily call', 'Rozana wali call', 'روزانہ والی کال'] as Question,
   days: [

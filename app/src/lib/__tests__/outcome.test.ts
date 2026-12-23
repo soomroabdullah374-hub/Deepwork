@@ -35,9 +35,13 @@ describe('after saving', () => {
   it.each([
     ['Done. Your week still has no overlaps.', [action('add_commitment'), action('move_session')]],
     ['Done. Your goal is set, and the sessions are booked.', [action('add_goal')]],
-    ['Done. I’ll call you.', [action('add_reminder', { mode: 'call' })]],
-    ['Done. I’ll call you.', [action('add_reminder')]],
-    ['Done. I’ll remind you.', [action('add_reminder', { mode: 'call' }), action('add_reminder', { mode: 'notify' })]],
+    // "call me at 5"; "remind me", which notifies first; and only a notification
+    ['Done. I’ll call you.', [action('add_reminder', { mode: 'call', about: 'note', lead_min: 0, call_lead_min: 0 })]],
+    ['Done. I’ll call you.', [action('add_reminder', { mode: 'call', about: 'schedule' })]],
+    ['Done. I’ll notify you, then call you.', [action('add_reminder', { mode: 'call', about: 'note' })]],
+    ['Done. I’ll notify you, then call you.', [action('add_reminder', { mode: 'call', about: 'note', lead_min: 60, call_lead_min: 5 })]],
+    ['Done. I’ll notify you.', [action('add_reminder', { mode: 'notify', about: 'note' })]],
+    ['Done. I’ll remind you.', [action('add_reminder', { mode: 'call', about: 'note' }), action('add_reminder', { mode: 'notify', about: 'note' })]],
     ['Done. That won’t ring again.', [action('delete_reminder')]],
     ['Done. I’ll call you every day.', [action('daily_call', { local_start_time: '08:00' })]],
     ['Done. No more daily call.', [action('daily_call')]],

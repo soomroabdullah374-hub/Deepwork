@@ -54,10 +54,14 @@ export interface Reminder {
   id: string;
   title: string;
   about: 'note' | 'schedule';
+  /** notify: never a call. */
   mode: 'call' | 'notify';
   at_time: string; // "17:00:00"
   on_date: string | null;
   weekdays: number[];
+  /** Minutes before its time; null: the usual ones. 0: no notification before it, the call right at it. */
+  lead_min: number | null;
+  call_lead_min: number | null;
   enabled: boolean;
   created_by: string;
   created_at: string;

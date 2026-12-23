@@ -121,9 +121,10 @@ export function promptContext(state: AppState, now: Date): PromptContext {
     ...state.reminders.filter((r) => r.enabled).map((r) => ({
       id: ref('r', r.id),
       about: r.about === 'schedule' ? 'their schedule' : r.title,
-      mode: r.mode,
+      ...(r.mode === 'notify' ? { mode: r.mode } : {}),
       time: hhmm(r.at_time),
       ...(r.on_date ? { date: r.on_date } : { weekdays: r.weekdays.length === 7 ? 'every day' : r.weekdays }),
+      ...alerts(r),
     })),
   ];
 
@@ -166,7 +167,7 @@ export const DAILY_CALL = 'daily_call';
 
 /** Only when it differs from the usual times, so most goals say nothing. */
 const alerts = (of: { lead_min: number | null; call_lead_min: number | null } | null) => ({
-  ...(of?.lead_min != null ? { reminder_min_before: of.lead_min } : {}),
+  ...(of?.lead_min != null ? { notify_min_before: of.lead_min } : {}),
   ...(of?.call_lead_min != null ? { call_min_before: of.call_lead_min } : {}),
 });
 
@@ -180,8 +181,11 @@ function facts(state: AppState, today: string): string {
   });
   const count = (status: string) => week.filter((b) => b.status === status).length;
   const minutes = week.reduce((sum, b) => sum + (b.status === 'done' ? b.minutes_done ?? 0 : 0), 0);
-  const calls = profile.call_for === 'off' || !profile.default_call_min ? 'no calls' : `a call ${profile.default_call_min} min before`;
-  return `Usual alerts: ${profile.default_lead_min ? `a reminder ${profile.default_lead_min} min` : 'no reminder'}, ${calls}.\n` +
+  const notified = profile.default_lead_min ? `a notification ${profile.default_lead_min} min before` : 'no notification before';
+  const called = profile.call_for === 'off' || !profile.default_call_min
+    ? 'no calls'
+    : `a call ${profile.default_call_min} min before${profile.call_for === 'focus' ? ' focus sessions' : ''}`;
+  return `Usual alerts for everything on their plan and every reminder: ${notified}, ${called}.\n` +
     `This week since Monday: ${minutes} min focused, ${count('done')} sessions done, ${count('missed')} missed, ${count('skipped')} skipped. Streak: ${streak.count} days.`;
 }
 

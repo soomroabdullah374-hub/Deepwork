@@ -69,7 +69,7 @@ import {
   WEEKDAYS_LONG,
 } from '../_shared/time.ts';
 import { transcribe, transcribeQuick } from '../_shared/assistant/stt.ts';
-import { type CallLine, type CallSubject, callTurn } from '../_shared/assistant/call.ts';
+import { type CallLine, type CallSubject, callTurn, reminderTime } from '../_shared/assistant/call.ts';
 import { speak } from '../_shared/assistant/tts.ts';
 import {
   fromFallback,
@@ -80,6 +80,7 @@ import {
   withShortIds,
   sayAgainPlan,
 } from '../_shared/assistant/planner.ts';
+import { quickPlan } from '../_shared/assistant/quick.ts';
 import { isAutoApplicable, MUTATING_TYPES, type ResolvedAction, resolvePlan } from '../_shared/assistant/resolve.ts';
 import { type Plan, PlanSchema } from '../_shared/assistant/schema.ts';
 import { draftPlan } from '../_shared/assistant/draft.ts';
@@ -348,8 +349,9 @@ route('PATCH', '/profile', async (ctx) => {
 
 // ───────────────────────── goals
 /**
- * When to remind and call: minutes before (0: not at all), or null for the usual times from
- * the settings. A time left out stays as it is.
+ * When to notify and call: minutes before, or null for the usual times from the settings. 0 is
+ * not at all, except for the call of a reminder: that rings at its time. A time left out stays
+ * as it is.
  */
 function validAlerts(body: Record<string, unknown>): { lead_min?: number | null; call_lead_min?: number | null } {
   const one = (value: unknown, what: string): number | null => {
@@ -359,7 +361,7 @@ function validAlerts(body: Record<string, unknown>): { lead_min?: number | null;
     return n;
   };
   return {
-    ...(body.lead_min !== undefined ? { lead_min: one(body.lead_min, 'Reminders') } : {}),
+    ...(body.lead_min !== undefined ? { lead_min: one(body.lead_min, 'Notifications') } : {}),
     ...(body.call_lead_min !== undefined ? { call_lead_min: one(body.call_lead_min, 'Calls') } : {}),
   };
 }
@@ -663,6 +665,7 @@ function validReminder(body: Record<string, unknown>): Record<string, unknown> {
     at_time: hhmm(body.at_time),
     on_date: date,
     weekdays: date ? [] : weekdays,
+    ...validAlerts(body),
     ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
   };
 }
@@ -829,7 +832,11 @@ route('POST', '/assistant/plan', async (ctx) => {
   let plan: Plan;
   let model: string | null = null;
   let meta: Record<string, unknown> = {};
-  if (confidence !== null && confidence < LOW_CONFIDENCE) {
+  const quick = quickPlan(text, localDate(now, state.profile.timezone));
+  if (quick) {
+    plan = quick;
+    meta = { quick: true };
+  } else if (confidence !== null && confidence < LOW_CONFIDENCE) {
     plan = sayAgainPlan(spoken === 'ur' ? 'ur-Latn' : guessReplyLanguage(text));
     meta = { low_confidence: confidence };
   } else {
@@ -945,9 +952,14 @@ function callSubject(body: Record<string, unknown>, state: AppState): CallSubjec
   const about = older ? 'block' : body.about;
   if (about === 'day' || about === 'test') return { about, block: null, note: null };
   if (about === 'note') {
-    const saved = state.reminders.find((r) => r.id === body.reminder_id)?.title;
-    const note = (typeof body.title === 'string' ? body.title.trim() : '') || saved || '';
-    return { about, block: null, note: note.slice(0, 120) || null };
+    const saved = state.reminders.find((r) => r.id === body.reminder_id);
+    const note = (typeof body.title === 'string' ? body.title.trim() : '') || saved?.title || '';
+    return {
+      about,
+      block: null,
+      note: note.slice(0, 120) || null,
+      at: saved ? reminderTime(saved, new Date(), state.profile.timezone) : null,
+    };
   }
   if (about !== 'block') throw new HttpError(400, 'invalid', 'What is the call about?');
   const id = uuid(typeof body.block_id === 'string' ? body.block_id : undefined, 'session');

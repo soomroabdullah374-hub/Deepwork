@@ -180,7 +180,11 @@ export interface AssistantAction {
   until_date?: string;
   /** Of a reminder or the daily call (which has none when it is switched off). */
   local_start_time?: string;
+  about?: 'note' | 'schedule';
   mode?: 'call' | 'notify';
+  /** Minutes before, when they said how many; a reminder's call at 0 rings at its time. */
+  lead_min?: number;
+  call_lead_min?: number;
   duration_min?: number;
   clash?: Clash | null;
   question?: string;
@@ -311,8 +315,8 @@ export interface CallTurn {
   /** Nothing that sounded like words. */
   silent?: boolean;
   reply?: { text: string; voice: string; language: 'en' | 'ur-Latn' };
-  /** `plan`: read out the plan of `date` next; `start`: `block_id` runs now. */
-  action?: { type: string; ok: boolean; block_id?: string | null; date?: string | null };
+  /** `plan`: read out the plan of `date` next; `start`: `block_id` runs now; `finished`: the reminder it was about is settled. */
+  action?: { type: string; ok: boolean; block_id?: string | null; date?: string | null; finished?: boolean };
   changed?: boolean;
   pending: CallPending | null;
   end_call?: boolean;

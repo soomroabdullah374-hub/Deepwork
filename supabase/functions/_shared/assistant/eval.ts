@@ -52,7 +52,7 @@ export const EVAL_STATE: AppState = {
   }],
   reminders: [{
     id: 'r_vitamins', title: 'Take vitamins', about: 'note', mode: 'notify', at_time: '09:00:00', on_date: null,
-    weekdays: [0, 1, 2, 3, 4, 5, 6], enabled: true, created_by: 'app', created_at: '2026-10-01T00:00:00Z',
+    weekdays: [0, 1, 2, 3, 4, 5, 6], lead_min: null, call_lead_min: null, enabled: true, created_by: 'app', created_at: '2026-10-01T00:00:00Z',
   }],
   blocks: [
     session('s_sun25', EVAL_GOALS[1], '2026-10-25T18:00', '2026-10-25T19:00'),
@@ -79,8 +79,8 @@ type Expect =
   | { type: 'update_rule'; goal?: string; commitment?: string; rule: Partial<Rhythm> }
   /** `until` may be a month ("2027-03"); a rhythm they did not say must be left open. */
   | { type: 'add_goal'; until: string; rule: Partial<Rhythm> }
-  /** `start: null`: right away. */
-  | { type: 'add_reminder'; mode: 'call' | 'notify'; about: 'note' | 'schedule'; start: string | null; repeat?: number[] }
+  /** `usual`: a notification, then a call. `start: null`: right away, about today or that `day`. */
+  | { type: 'add_reminder'; mode: 'usual' | 'call' | 'notify'; about: 'note' | 'schedule'; start: string | null; day?: string; repeat?: number[] }
   | { type: 'delete_reminder'; reminder: string }
   | { type: 'set_alerts'; lead?: number; call?: number; goal?: string; commitment?: string }
   | { type: 'show_schedule'; date: string; until?: string }
@@ -153,11 +153,15 @@ export const EVAL_CASES: EvalCase[] = [
   { n: 51, text: 'Show me my week', expect: [{ type: 'show_schedule', date: '2026-10-25', until: '2026-10-31' }] },
   { n: 52, text: 'Start deep work for 45 minutes', expect: [{ type: 'start_now', min: 45 }] },
   { n: 53, text: 'Call me 5 minutes before every session and remind me 20 minutes before', expect: [{ type: 'set_alerts', lead: 20, call: 5 }] },
-  { n: 54, text: 'Remind me in 20 minutes to drink water', expect: [{ type: 'add_reminder', mode: 'notify', about: 'note', start: '2026-10-25T17:35' }] },
+  { n: 54, text: 'Remind me in 20 minutes to drink water', expect: [{ type: 'add_reminder', mode: 'call', about: 'note', start: '2026-10-25T17:35' }] },
   { n: 55, text: 'mujhe 5 minute baad call karo', expect: [{ type: 'add_reminder', mode: 'call', about: 'schedule', start: '2026-10-25T17:20' }] },
   { n: 56, text: 'vitamins wala reminder band kar do', expect: [{ type: 'delete_reminder', reminder: 'r_vitamins' }] },
-  { n: 57, text: 'Har jumeraat shaam 6 baje ammi ko phone karna yaad dilana', expect: [{ type: 'add_reminder', mode: 'notify', about: 'note', start: '2026-10-29T18:00', repeat: [4] }] },
+  { n: 57, text: 'Har jumeraat shaam 6 baje ammi ko phone karna yaad dilana', expect: [{ type: 'add_reminder', mode: 'usual', about: 'note', start: '2026-10-29T18:00', repeat: [4] }] },
   { n: 58, text: 'Main kal kab free hoon?', expect: [{ type: 'show_schedule', date: '2026-10-26' }] },
+  { n: 59, text: 'Remind me to pay the electricity bill at 9 tonight', expect: [{ type: 'add_reminder', mode: 'usual', about: 'note', start: '2026-10-25T21:00' }] },
+  { n: 60, text: 'kal shaam 5 baje sirf notification bhejna ke kapray uthane hain, call mat karna', expect: [{ type: 'add_reminder', mode: 'notify', about: 'note', start: '2026-10-26T17:00' }] },
+  { n: 61, text: 'Give me a ring and go through my plan for tomorrow with me', expect: [{ type: 'add_reminder', mode: 'call', about: 'schedule', start: null, day: '2026-10-26' }] },
+  { n: 62, text: 'mera phone baja do aur bata do ke aaj kya kya karna hai', expect: [{ type: 'add_reminder', mode: 'call', about: 'schedule', start: null }] },
 ];
 
 /** Everything that does something (a plan that only talks has none of these). */
@@ -202,8 +206,11 @@ function matches(e: Expect, a: PlanAction): boolean {
       return (a.until_date ?? '').startsWith(e.until) && sameSet(a.rule?.weekdays ?? [], e.rule.weekdays ?? []) &&
         a.rule?.start_time === e.rule.start_time;
     case 'add_reminder': {
-      const now = !a.start_local || a.start_local === '2026-10-25T17:15';
-      return a.mode === e.mode && (e.about === 'note') === (!!a.title && !SCHEDULE_TITLE.test(a.title)) && sameSet(a.repeat_weekdays ?? [], e.repeat ?? []) &&
+      const today = '2026-10-25';
+      const now = (!a.start_local || a.start_local === `${today}T17:15`) && (a.from_date ?? today) === (e.day ?? today);
+      // no mode, or the usual minutes spelled out
+      const mode = a.mode ?? (a.call_lead_min === 0 ? 'notify' : 'usual');
+      return mode === e.mode && (e.about === 'note') === (!!a.title && !SCHEDULE_TITLE.test(a.title)) && sameSet(a.repeat_weekdays ?? [], e.repeat ?? []) &&
         // a repeat's first day does not matter, its time does
         (e.start === null ? now : e.repeat ? a.start_local?.slice(11) === e.start.slice(11) : a.start_local === e.start);
     }

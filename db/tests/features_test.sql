@@ -13,15 +13,15 @@ declare
   s jsonb; r jsonb; g uuid; c uuid; b jsonb; n int; e text; d text; t timestamptz; v_run uuid; v_id uuid;
   v_today date; v_block calendar_blocks;
 begin
-  -- F1: the defaults the user asked for: a reminder 30 minutes before, a call 10 before
+  -- F1: the defaults the user asked for: a notification 30 minutes before, a call 15 before, every time
   s := app_state(now() - interval '7 days', now() + interval '14 days', 'Tester', 'Asia/Karachi');
   v_today := (now() at time zone 'Asia/Karachi')::date;
-  assert (s -> 'profile' ->> 'default_lead_min')::int = 30 and (s -> 'profile' ->> 'default_call_min')::int = 10
+  assert (s -> 'profile' ->> 'default_lead_min')::int = 30 and (s -> 'profile' ->> 'default_call_min')::int = 15 and s -> 'profile' ->> 'call_mode' = 'always'
      and s -> 'profile' ->> 'call_for' = 'all', format('FAIL F1: %s', s -> 'profile');
   assert s -> 'profile' ->> 'daily_call_at' = '08:00:00', 'FAIL F1: no daily schedule call';
   assert jsonb_array_length(s -> 'reminders') = 0, 'FAIL F1: reminders missing from the state';
-  r := update_profile('{"default_lead_min":20,"default_call_min":5,"call_for":"focus","call_mode":"always","daily_call_at":"06:30","evening_at":null,"weekly_target_min":600}');
-  assert (r ->> 'default_lead_min')::int = 20 and r ->> 'call_for' = 'focus' and r ->> 'call_mode' = 'always'
+  r := update_profile('{"default_lead_min":20,"default_call_min":5,"call_for":"focus","call_mode":"missed","daily_call_at":"06:30","evening_at":null,"weekly_target_min":600}');
+  assert (r ->> 'default_lead_min')::int = 20 and r ->> 'call_for' = 'focus' and r ->> 'call_mode' = 'missed'
      and r ->> 'daily_call_at' = '06:30:00' and r ->> 'evening_at' is null and (r ->> 'weekly_target_min')::int = 600, format('FAIL F1: %s', r);
   begin
     perform update_profile('{"call_for":"everyone"}');
@@ -62,6 +62,17 @@ begin
   r := save_reminder(jsonb_build_object('title', 'Call the doctor', 'mode', 'call', 'at_time', '20:15', 'on_date', (v_today + 1)::text));
   v_id := (r ->> 'id')::uuid;
   assert r ->> 'mode' = 'call' and r ->> 'about' = 'note' and (r ->> 'enabled')::boolean, format('FAIL F4: %s', r);
+  -- without times of its own it follows the usual ones; a call at 0 is at its time
+  assert r ? 'lead_min' and r ->> 'lead_min' is null and r ->> 'call_lead_min' is null, format('FAIL F4: %s', r);
+  r := save_reminder(jsonb_build_object('id', v_id, 'title', 'Call the doctor', 'at_time', '20:15', 'on_date', (v_today + 1)::text, 'lead_min', 45, 'call_lead_min', 0));
+  assert (r ->> 'lead_min')::int = 45 and (r ->> 'call_lead_min')::int = 0, format('FAIL F4: %s', r);
+  r := save_reminder(jsonb_build_object('id', v_id, 'title', 'Call the doctor', 'at_time', '20:15', 'on_date', (v_today + 1)::text, 'lead_min', null));
+  assert r ->> 'lead_min' is null and (r ->> 'call_lead_min')::int = 0, format('FAIL F4: %s', r);
+  begin
+    perform save_reminder(jsonb_build_object('title', 'Too early', 'at_time', '20:15', 'on_date', (v_today + 1)::text, 'call_lead_min', 241));
+    raise exception 'FAIL F4: a call five hours before was saved';
+  exception when check_violation then null;
+  end;
   r := save_reminder('{"title":"My day","about":"schedule","mode":"call","at_time":"07:00","weekdays":[1,2,3,4,5,6,0]}');
   begin
     perform save_reminder(jsonb_build_object('title', 'Too late', 'at_time', '00:00', 'on_date', (v_today)::text));
@@ -204,7 +215,7 @@ begin
     jsonb_build_object('index', 0, 'type', 'add_commitment', 'status', 'ok', 'title', 'Night study', 'focus', true, 'local_date', (v_today + 2)::text,
                        'local_start_time', '03:00', 'duration_min', 45, 'repeat_weekdays', '[]'::jsonb, 'lead_min', 5, 'call_lead_min', 2),
     jsonb_build_object('index', 1, 'type', 'add_reminder', 'status', 'ok', 'title', 'Dawa', 'mode', 'call', 'about', 'note', 'local_date', (v_today + 1)::text,
-                       'local_start_time', '17:00', 'repeat_weekdays', '[]'::jsonb),
+                       'local_start_time', '17:00', 'repeat_weekdays', '[]'::jsonb, 'lead_min', 0, 'call_lead_min', 0),
     jsonb_build_object('index', 2, 'type', 'daily_call', 'status', 'ok', 'local_start_time', '07:15'),
     jsonb_build_object('index', 3, 'type', 'set_alerts', 'status', 'ok', 'call_lead_min', 20),
     jsonb_build_object('index', 4, 'type', 'set_alerts', 'status', 'ok', 'goal_id', g, 'lead_min', 60),
@@ -217,7 +228,7 @@ begin
   assert jsonb_array_length(r -> 'applied') = 7, format('FAIL F9: %s', r);
   assert (select kind = 'session' from calendar_blocks where title = 'Night study'), 'FAIL F9: the study session is not a session';
   assert (select lead_min = 5 and call_lead_min = 2 and created_by = 'assistant' from commitments where title = 'Night study'), 'FAIL F9: its own times';
-  assert exists (select 1 from reminders where title = 'Dawa' and at_time = '17:00' and on_date = v_today + 1), 'FAIL F9: no reminder';
+  assert exists (select 1 from reminders where title = 'Dawa' and at_time = '17:00' and on_date = v_today + 1 and lead_min = 0 and call_lead_min = 0), 'FAIL F9: no reminder';
   assert (select daily_call_at = '07:15' and default_call_min = 20 and default_lead_min = 20 from profiles), 'FAIL F9: profile times';
   assert (select lead_min = 60 and call_lead_min is null from schedule_rules where goal_id = g), 'FAIL F9: goal times';
   assert exists (select 1 from goals where title = 'IELTS band 7' and created_by = 'assistant'), 'FAIL F9: no goal';
@@ -232,12 +243,13 @@ begin
 
   -- F10: deleting a reminder through the assistant, and undo brings it back
   select id into v_id from reminders where title = 'My day';
+  update reminders set lead_min = 10 where id = v_id;
   v_run := pg_temp.run(jsonb_build_array(jsonb_build_object('index', 0, 'type', 'delete_reminder', 'status', 'ok', 'reminder_id', v_id),
                                          jsonb_build_object('index', 1, 'type', 'daily_call', 'status', 'ok')));
   perform assistant_apply(v_run, array[0, 1]);
   assert not exists (select 1 from reminders where id = v_id) and (select daily_call_at is null from profiles), 'FAIL F10: not removed';
   perform assistant_undo(v_run);
-  assert exists (select 1 from reminders where id = v_id and about = 'schedule') and (select daily_call_at = '06:30' from profiles), 'FAIL F10: not back';
+  assert exists (select 1 from reminders where id = v_id and about = 'schedule' and lead_min = 10) and (select daily_call_at = '06:30' from profiles), 'FAIL F10: not back';
   raise notice 'PASS F10: a reminder and the daily call can be stopped, and undone';
 
   -- F11: insights count what happened, in local time
@@ -379,6 +391,7 @@ begin
   raise notice 'PASS F16: free times reach through tomorrow';
 
   -- F17: "my class is at 2 from now on": the assistant changes a weekly commitment, and back
+  delete from calendar_blocks where goal_id = g; -- 30 hours from now may be the middle of the night
   r := save_commitment('{"title":"Early class","note":"Room 4","weekdays":[0,1,2,3,4,5,6],"start_time":"01:00","duration_min":30,"lead_min":45}');
   c := (r ->> 'commitment_id')::uuid;
   select id into v_next from calendar_blocks where commitment_id = c and lower(period) > now() order by lower(period) offset 2 limit 1;

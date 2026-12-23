@@ -102,7 +102,7 @@ describe('a call', () => {
     io.ask
       .mockResolvedValueOnce(turn({ action: { type: 'done', ok: true, block_id: 'b7' }, changed: true }))
       .mockResolvedValueOnce(turn({ action: { type: 'done', ok: false, block_id: null } }))
-      .mockResolvedValueOnce(turn({ action: { type: 'done', ok: true, block_id: null }, end_call: true }));
+      .mockResolvedValueOnce(turn({ action: { type: 'done', ok: true, block_id: null, finished: true }, end_call: true }));
     await begin();
     await talk();
     expect(io.finished).not.toHaveBeenCalled(); // that one is on the plan

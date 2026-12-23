@@ -64,6 +64,8 @@ function fakeCallDb(opts: { clash?: boolean; free?: string[] } = {}) {
 
 const DAY: CallSubject = { about: 'day', block: null, note: null };
 const aboutBlock = (block: Block): CallSubject => ({ about: 'block', block, note: null });
+/** A call 15 minutes before "Take medicine" at 17:30. */
+const MEDICINE: CallScope = { subject: { about: 'note', block: null, note: 'Take medicine', at: '2026-10-25T12:30:00Z' }, items: [] };
 
 function setup(romanUrdu = false) {
   const state: AppState = makeState();
@@ -109,6 +111,10 @@ Deno.test('a call about the day, a reminder or nothing has the whole plan too', 
   const note = callSystemPrompt(callContext(state, { about: 'note', block: null, note: 'Call the doctor' }, NOW, []));
   assertStringIncludes(note, 'asked you to remind them: "Call the doctor"');
   assertStringIncludes(note, 'end the call warmly');
+  const timed = (at: string) => callSystemPrompt(callContext(state, { ...MEDICINE.subject, at }, NOW, []));
+  assertStringIncludes(timed('2026-10-25T12:30:00Z'), 'You called because they asked you to remind them: "Take medicine", at 17:30, in 15 minutes.');
+  assertStringIncludes(timed('2026-10-25T12:15:00Z'), '"Take medicine", at 17:15, now.');
+  assertStringIncludes(timed('2026-10-25T12:05:00Z'), '"Take medicine", at 17:05, 10 minutes ago.');
   assertStringIncludes(callSystemPrompt(callContext(state, { about: 'test', block: null, note: null }, NOW, [])), 'to try out how your calls work');
   // an empty calendar is fine as well
   assertStringIncludes(callSystemPrompt(callContext({ ...state, blocks: [], goals: [], reminders: [] }, DAY, NOW, [])), 'Their plan for today and tomorrow: nothing.');
@@ -319,7 +325,8 @@ Deno.test('"call me at 5" sets a call and takes no time on the calendar', async 
   const seven = await remind({ title: 'Call the doctor', time: '19:00' });
   assertEquals(seven.fn, 'save_reminder');
   assertEquals(seven.out, { ok: true, changed: true });
-  assertEquals(seven.p, { title: 'Call the doctor', about: 'note', mode: 'call', on_date: '2026-10-25', at_time: '19:00', weekdays: [] });
+  // they said when to call: it rings exactly then, not before it
+  assertEquals(seven.p, { title: 'Call the doctor', about: 'note', mode: 'call', on_date: '2026-10-25', at_time: '19:00', weekdays: [], lead_min: 0, call_lead_min: 0 });
   assertEquals((await remind({ title: 'Medicine', time: '17:00' })).p!.on_date, '2026-10-26');
   assertEquals((await remind({ title: 'Medicine', date: '2026-10-28', time: '17:00' })).p!.on_date, '2026-10-28');
   // for nothing in particular: DeepWork tells the plan then, like a schedule call set in the app
@@ -331,11 +338,41 @@ Deno.test('"call me at 5" sets a call and takes no time on the calendar', async 
   // over midnight
   assertEquals((await remind({ minutes: 60 }, day, new Date('2026-10-25T18:30:00Z'))).p!.on_date, '2026-10-26');
   // "again in 10 minutes" on a call about their own reminder is about the same thing
-  const again = await remind({ minutes: 10 }, { subject: { about: 'note', block: null, note: 'Take medicine' }, items: [] });
+  const again = await remind({ minutes: 10 }, MEDICINE);
   assertEquals([again.p!.about, again.p!.title], ['note', 'Take medicine']);
   // no time, or a time that is over
   assertStringIncludes((await remind({ title: 'x' })).out.problem!, 'missing');
   assertStringIncludes((await remind({ title: 'x', date: '2026-10-25', time: '09:00' })).out.problem!, 'passed');
+});
+
+Deno.test('on a call about their own reminder, "I took it" and "later" are about that reminder', async () => {
+  const { state } = setup();
+  const turn = async (a: Partial<CallAction>) => {
+    const db = fakeCallDb();
+    const out = await callTurn(
+      { db, state, now: NOW, subject: MEDICINE.subject, history: [], said: 'x', pending: null, readsPlan: true },
+      () => Promise.resolve(reply({ action: action(a), end_call: true })),
+    );
+    return { out, changes: db.changes() };
+  };
+  // the phone puts it away by itself: nothing to look for on the calendar, and no "which one?"
+  for (const type of ['done', 'skip'] as const) {
+    const { out, changes } = await turn({ type });
+    assertEquals([out.action?.type, out.action?.ok, out.action?.block_id, out.changed, out.end_call], [type, true, null, false, true]);
+    assertEquals([out.action?.finished, changes], [true, []]);
+  }
+  // "das minute baad" and "7 baje kar do": it calls again then
+  const later = await turn({ type: 'snooze', minutes: 10 });
+  assertEquals([later.out.action?.type, later.out.action?.ok, later.out.changed, later.out.action?.finished], ['remind', true, true, false]);
+  assertEquals(later.changes.map((c) => c.fn), ['save_reminder']);
+  const p = later.changes[0].args.p as Record<string, unknown>;
+  assertEquals([p.title, p.on_date, p.at_time, p.call_lead_min], ['Take medicine', '2026-10-25', '17:25', 0]);
+  const moved = await turn({ type: 'move', date: '2026-10-25', time: '19:00' });
+  assertEquals([moved.out.action?.type, (moved.changes[0].args.p as Record<string, unknown>).at_time], ['remind', '19:00']);
+  assert(moved.out.action?.finished, 'the new time replaces this one');
+  // something on their plan, named by its number, is still that thing
+  const item = await turn({ type: 'done', item: 1 });
+  assertEquals([item.out.action?.block_id, item.out.action?.finished, item.changes[0]?.fn], [S_SUN25, false, 'block_action']);
 });
 
 Deno.test('asked for the plan, the app gets the day to read out', async () => {
@@ -488,7 +525,7 @@ Deno.test('a turn: said, done, and remembered', async () => {
   assertEquals(await t.run(), {
     heard: 'das minute baad',
     reply: { text: 'Theek hai, session 10 minute baad kar diya.', voice: 'ٹھیک ہے، سیشن دس منٹ بعد کر دیا۔', language: 'ur-Latn' },
-    action: { type: 'snooze', ok: true, block_id: S_SUN25, minutes: 10, date: null, time: null },
+    action: { type: 'snooze', ok: true, block_id: S_SUN25, minutes: 10, date: null, time: null, finished: false },
     changed: true,
     pending: { run_id: '', summary: '', offered: [], done: [`snooze@${S_SUN25}`] },
     end_call: true,

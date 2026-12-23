@@ -214,7 +214,7 @@ export default function Assistant() {
     if (a.type === 'call_now') {
       if (!phoneAvailable) return showBanner('Calls need the installed app.', 'danger');
       goBack();
-      return callMeNow();
+      return callMeNow(a.local_date ?? undefined);
     }
     const start = startNow(latest(), a, new Date());
     if ('open' in start) return router.replace({ pathname: '/focus/[id]', params: { id: start.open, start: '1' } });

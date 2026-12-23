@@ -28,7 +28,7 @@ function ideal(c: (typeof EVAL_CASES)[number]): Plan {
       case 'add_goal':
         return { type: 'add_goal', summary: 'Goal', title: 'X', until_date: e.until.length === 7 ? `${e.until}-31` : e.until, rule: { weekdays: null, start_time: null, duration_min: null, ...e.rule } };
       case 'add_reminder':
-        return { type: 'add_reminder', summary: 'Remind', mode: e.mode, title: e.about === 'note' ? 'X' : null, start_local: e.start, repeat_weekdays: e.repeat ?? null };
+        return { type: 'add_reminder', summary: 'Remind', mode: e.mode === 'usual' ? null : e.mode, title: e.about === 'note' ? 'X' : null, start_local: e.start, from_date: e.day, repeat_weekdays: e.repeat ?? null };
       case 'delete_reminder':
         return { type: 'delete_reminder', summary: 'Stop', reminder_id: e.reminder };
       case 'set_alerts':
@@ -43,7 +43,7 @@ function ideal(c: (typeof EVAL_CASES)[number]): Plan {
 }
 
 Deno.test('a perfect plan passes every case of the eval', () => {
-  assertEquals(EVAL_CASES.map((c) => c.n), Array.from({ length: 58 }, (_, i) => i + 1));
+  assertEquals(EVAL_CASES.map((c) => c.n), Array.from({ length: 62 }, (_, i) => i + 1));
   for (const c of EVAL_CASES) assert(scorePlan(c, ideal(c)), `case ${c.n} should pass with its ideal plan`);
   // and no case takes a plan that belongs to another one (a question or small talk fits many)
   const talk = (c: (typeof EVAL_CASES)[number]) => c.expect.every((e) => e.type === 'clarify' || e.type === 'none');

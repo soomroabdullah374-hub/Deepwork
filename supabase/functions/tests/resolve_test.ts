@@ -148,7 +148,7 @@ Deno.test('a question is asked in their language, with Urdu script for the voice
 Deno.test('deep work without a goal has a timer and may have its own reminder and call', async () => {
   const [a] = await resolve(plan({ type: 'add_commitment', focus: true, start_local: '2026-10-26T10:00', duration_min: 120, lead_min: 15, call_lead_min: 0 }));
   assertEquals([a.status, a.title, a.focus, a.lead_min, a.call_lead_min], ['ok', 'Deep work', true, 15, 0]);
-  assertEquals(a.when, 'Mon 26 Oct · 10:00–12:00 · reminder 15 min before · no call');
+  assertEquals(a.when, 'Mon 26 Oct · 10:00–12:00 · notification 15 min before · no call');
 });
 
 Deno.test('one day of a class moves, the rest stays', async () => {
@@ -216,11 +216,13 @@ Deno.test('a goal by voice: its rhythm is checked, and what is missing is asked 
 Deno.test('"call me at 6:30 about my medicine" rings once, at that time', async () => {
   const [a] = await resolve(plan({ type: 'add_reminder', mode: 'call', title: 'Take medicine', start_local: '2026-10-25T18:30' }));
   assertEquals([a.status, a.type, a.about, a.mode, a.local_date, a.local_start_time, a.repeat_weekdays], ['ok', 'add_reminder', 'note', 'call', '2026-10-25', '18:30', []]);
-  assertEquals([a.when, a.note, a.done_label], ['Sun 25 Oct · 18:30', 'Rings like a call.', 'Take medicine, call Sun 18:30']);
+  assertEquals([a.when, a.note, a.done_label], ['Sun 25 Oct · 18:30', 'Call at its time', 'Take medicine, call Sun 18:30']);
+  assertEquals([a.lead_min, a.call_lead_min], [0, 0]);
   assert(isAutoApplicable([a]));
+  // "and remind me 20 minutes before" on top of it
+  const [early] = await resolve(plan({ type: 'add_reminder', mode: 'call', title: 'Take medicine', start_local: '2026-10-25T18:30', lead_min: 20 }));
+  assertEquals([early.lead_min, early.call_lead_min, early.note], [20, 0, 'Notification 20 min before, call at its time']);
 
-  const [weekly] = await resolve(plan({ type: 'add_reminder', title: 'Call mum', start_local: '2026-10-29T18:00', repeat_weekdays: [4] }));
-  assertEquals([weekly.mode, weekly.when, weekly.done_label], ['notify', 'Every Thu · 18:00', 'Call mum, reminder every Thu 18:00']);
   const [passed] = await resolve(plan({ type: 'add_reminder', mode: 'call', title: 'Tea', start_local: '2026-10-25T16:00' }));
   assertEquals([passed.status, passed.question, passed.options], ['needs_answer', 'That time has already passed. When should I call you?', ['Tomorrow 16:00']]);
   const [noTime] = await resolve(plan({ type: 'add_reminder', title: 'Tea' }));
@@ -231,23 +233,58 @@ Deno.test('"call me at 6:30 about my medicine" rings once, at that time', async 
 
   const reminder: Reminder = {
     id: '00000000-0000-4000-8000-0000000000d1', title: 'Take medicine', about: 'note', mode: 'call', at_time: '18:30:00', on_date: '2026-10-25',
-    weekdays: [], enabled: true, created_by: 'app', created_at: '2026-10-01T00:00:00Z',
+    weekdays: [], lead_min: 0, call_lead_min: 0, enabled: true, created_by: 'app', created_at: '2026-10-01T00:00:00Z',
   };
-  const [twice] = await resolve(
-    plan({ type: 'add_reminder', mode: 'call', title: 'take medicine', start_local: '2026-10-25T18:30' }),
-    (state) => state.reminders.push(reminder),
-  );
+  const again = { type: 'add_reminder', mode: 'call', title: 'take medicine', start_local: '2026-10-25T18:30' } as const;
+  const [twice] = await resolve(plan(again), (state) => state.reminders.push(reminder));
   assertEquals([twice.status, twice.note], ['invalid', 'You already have that one.']);
+  // the same thing with other alerts is something new
+  const [other] = await resolve(plan({ ...again, call_lead_min: 5 }), (state) => state.reminders.push(reminder));
+  assertEquals([other.status, other.note], ['ok', 'Call 5 min before']);
+});
+
+Deno.test('"remind me" is a notification and then a call, before its time', async () => {
+  const mum = { type: 'add_reminder', title: 'Call mum', start_local: '2026-10-29T18:00', repeat_weekdays: [4] } as const;
+  const [weekly] = await resolve(plan(mum));
+  // no times of its own: it follows the usual ones, also when they change later
+  assertEquals([weekly.status, weekly.mode, weekly.lead_min, weekly.call_lead_min], ['ok', 'call', undefined, undefined]);
+  assertEquals([weekly.when, weekly.note, weekly.done_label], ['Every Thu · 18:00', 'Notification 30 min before, call 15 min before', 'Call mum, every Thu 18:00']);
+  const [own] = await resolve(plan({ ...mum, lead_min: 60, call_lead_min: 5 }));
+  assertEquals([own.mode, own.lead_min, own.call_lead_min, own.note], ['call', 60, 5, 'Notification 1 h before, call 5 min before']);
+
+  // they want no call: said in words, by a zero, or in Settings
+  const [quiet] = await resolve(plan({ ...mum, mode: 'notify' }));
+  assertEquals([quiet.mode, quiet.call_lead_min, quiet.note, quiet.done_label], ['notify', undefined, 'Notification 30 min before', 'Call mum, notification every Thu 18:00']);
+  const [zero] = await resolve(plan({ ...mum, call_lead_min: 0 }));
+  assertEquals([zero.mode, zero.call_lead_min], ['notify', undefined]);
+  for (const call_for of ['off', 'focus'] as const) {
+    const [off] = await resolve(plan(mum), (state) => (state.profile.call_for = call_for));
+    assertEquals([off.mode, off.note], ['call', 'Notification 30 min before']);
+  }
+  const [never] = await resolve(plan(mum), (state) => Object.assign(state.profile, { default_lead_min: 0, default_call_min: 0 }));
+  assertEquals(never.note, 'Notification at its time');
+
+  // it is 17:15: only what is still ahead is promised
+  const soon = async (time: string) => (await resolve(plan({ type: 'add_reminder', title: 'Water', start_local: `2026-10-25T${time}` })))[0].note;
+  assertEquals(await soon('17:45'), 'Call 15 min before');
+  assertEquals(await soon('17:46'), 'Notification 30 min before, call 15 min before');
+  assertEquals(await soon('17:25'), 'Call at its time');
 });
 
 Deno.test('"call me and tell me my schedule": now, at a time, or every day', async () => {
-  for (const start_local of [null, '2026-10-25T17:15']) {
-    const [now] = await resolve(plan({ type: 'add_reminder', mode: 'call', start_local }));
-    assertEquals([now.type, now.status, now.about], ['call_now', 'info', 'schedule']);
+  for (const over of [{ mode: 'call' }, { mode: 'call', start_local: '2026-10-25T17:15' }, { title: 'Tell me my schedule' }] as const) {
+    const [now] = await resolve(plan({ type: 'add_reminder', start_local: null, ...over }));
+    assertEquals([now.type, now.status, now.about, now.local_date], ['call_now', 'info', 'schedule', undefined]);
     assert(!isAutoApplicable([now]), 'nothing to save');
   }
+  // "call me and tell me tomorrow's schedule"; a day that is over is no plan
+  const [tomorrow] = await resolve(plan({ type: 'add_reminder', mode: 'call', start_local: null, from_date: '2026-10-26' }));
+  assertEquals([tomorrow.type, tomorrow.local_date], ['call_now', '2026-10-26']);
+  const [past] = await resolve(plan({ type: 'add_reminder', mode: 'call', start_local: null, from_date: '2026-10-20' }));
+  assertEquals([past.type, past.local_date], ['call_now', undefined]);
   const [once] = await resolve(plan({ type: 'add_reminder', mode: 'call', title: 'My schedule', start_local: '2026-10-25T21:00' }));
   assertEquals([once.type, once.about, once.title, once.note], ['add_reminder', 'schedule', 'My schedule', 'Rings like a call and reads out your day.']);
+  assertEquals([once.mode, once.lead_min, once.call_lead_min], ['call', undefined, undefined]);
 
   const everyDay = [0, 1, 2, 3, 4, 5, 6];
   const [daily] = await resolve(plan({ type: 'add_reminder', mode: 'call', start_local: '2026-10-26T06:30', repeat_weekdays: everyDay }));
@@ -273,13 +310,13 @@ Deno.test('stopping a reminder or the daily call', async () => {
 
 Deno.test('alert times: for everything, one goal, one series or one day', async () => {
   const [all] = await resolve(plan({ type: 'set_alerts', lead_min: 15, call_lead_min: 0 }));
-  assertEquals([all.status, all.title, all.when], ['ok', 'Everything', 'reminder 15 min before · no call']);
+  assertEquals([all.status, all.title, all.when], ['ok', 'Everything', 'notification 15 min before · no call']);
   assertEquals(all.note, '3 things keep their own times.');
   const [calls] = await resolve(plan({ type: 'set_alerts', call_lead_min: 5 }));
   assertEquals([calls.when, calls.note, calls.lead_min], ['call 5 min before', 'For everything on your plan.', undefined]);
 
   const [goal] = await resolve(plan({ type: 'set_alerts', goal_id: G_CLOUD, lead_min: 60 }));
-  assertEquals([goal.goal_id, goal.when, goal.note], [G_CLOUD, 'reminder 1 h before', 'Every time.']);
+  assertEquals([goal.goal_id, goal.when, goal.note], [G_CLOUD, 'notification 1 h before', 'Every time.']);
   const [series] = await resolve(plan({ type: 'set_alerts', commitment_id: C_CLASS, call_lead_min: 0 }));
   assertEquals([series.commitment_id, series.session_id, series.when], [C_CLASS, undefined, 'no call']);
   const [day] = await resolve(plan({ type: 'set_alerts', commitment_id: C_CLASS, from_date: '2026-10-26', call_lead_min: 0 }));
@@ -290,7 +327,7 @@ Deno.test('alert times: for everything, one goal, one series or one day', async 
   const [quiet] = await resolve(plan({ type: 'set_alerts', commitment_id: C_CLASS, call_lead_min: 10 }), (state) => (state.profile.call_for = 'focus'));
   assertStringIncludes(quiet.note ?? '', 'for focus sessions only in Settings');
   const [ask] = await resolve(plan({ type: 'set_alerts', goal_id: G_CLOUD }));
-  assertEquals([ask.status, ask.options?.length], ['needs_answer', 3]);
+  assertEquals([ask.status, ask.options], ['needs_answer', ['Notify me 30 min before', 'Call me 15 min before', 'No calls']]);
   const [unknown] = await resolve(plan({ type: 'set_alerts', session_id: 'made-up', lead_min: 5 }));
   assertEquals(unknown.status, 'needs_answer');
 });

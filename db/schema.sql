@@ -41,12 +41,12 @@ create table profiles (
   display_name          text not null default '' check (char_length(display_name) <= 80),
   timezone              text not null default 'Asia/Karachi',
   language              text not null default 'en' check (language in ('en', 'ur-Latn')),
-  -- Reminders and calls for everything on the calendar, unless an item has its own times.
-  default_lead_min      int  not null default 30 check (default_lead_min between 0 and 240),   -- 0: no reminder
-  default_call_min      int  not null default 10 check (default_call_min between 0 and 240),   -- 0: no call
+  -- Notifications and calls for everything on the calendar and every reminder, unless it has its own times.
+  default_lead_min      int  not null default 30 check (default_lead_min between 0 and 240),   -- 0: no notification
+  default_call_min      int  not null default 15 check (default_call_min between 0 and 240),   -- 0: no call
   call_for              text not null default 'all' check (call_for in ('all', 'focus', 'off')),
-  -- missed: ring only when the reminder was not answered; always: ring every time
-  call_mode             text not null default 'missed' check (call_mode in ('missed', 'always')),
+  -- always: ring every time; missed: ring only when the notification was not answered
+  call_mode             text not null default 'always' check (call_mode in ('missed', 'always')),
   daily_call_at         time default '08:00',            -- the call that tells the day (null: off)
   briefing_at           time default '07:30',            -- the morning note (null: off)
   evening_at            time default '21:30',            -- the evening review note (null: off)
@@ -148,6 +148,9 @@ create table reminders (
   at_time    time not null,
   on_date    date,                    -- set for once instead of weekly
   weekdays   smallint[] not null default '{}' check (weekdays <@ array[0,1,2,3,4,5,6]::smallint[]),
+  -- minutes before at_time (null: the usual ones); 0: no notification before it, the call right at it
+  lead_min      int check (lead_min between 0 and 240),
+  call_lead_min int check (call_lead_min between 0 and 240),
   enabled    boolean not null default true,
   created_by text not null default 'app' check (created_by in ('app', 'assistant')),
   created_at timestamptz not null default now(),

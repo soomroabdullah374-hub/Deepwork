@@ -11,7 +11,7 @@ import { z } from 'npm:zod@3.25.76';
 import { config } from '../env.ts';
 import { HttpError } from '../http.ts';
 import type { Db } from '../db.ts';
-import type { AppState, Block } from '../state.ts';
+import type { AppState, Block, Reminder } from '../state.ts';
 import {
   addDays,
   daysBetween,
@@ -101,6 +101,16 @@ export interface CallSubject {
   about: 'block' | 'day' | 'note' | 'test';
   block: Block | null;
   note: string | null;
+  /** When that reminder is for: the phone usually rings before it. */
+  at?: string | null;
+}
+
+/** The time a reminder is for that is closest to now: it rings around it, also over midnight. */
+export function reminderTime(r: Pick<Reminder, 'at_time' | 'on_date'>, now: Date, tz: string): string {
+  const today = localDate(now, tz);
+  const days = r.on_date ? [r.on_date] : [-1, 0, 1].map((n) => addDays(today, n));
+  const away = (at: Date) => Math.abs(at.getTime() - now.getTime());
+  return days.map((d) => localToUtc(`${d}T${hhmm(r.at_time)}`, tz)).sort((a, b) => away(a) - away(b))[0].toISOString();
 }
 
 export interface CallContext {
@@ -109,6 +119,8 @@ export interface CallContext {
   now: string; // "Wednesday 2026-11-04, 19:52"
   about: CallSubject['about'];
   note: string | null;
+  /** The time their reminder is for, "at 17:30, in 15 minutes". */
+  noteAt: string | null;
   /** Something on the calendar: what it is and how soon. */
   subject: {
     item: number;
@@ -129,6 +141,9 @@ export interface CallContext {
   /** The app reads the plan out itself when asked (2.0 and later). */
   readsPlan: boolean;
 }
+
+const minutesText = (n: number) => `${n} minute${n === 1 ? '' : 's'}`;
+const howSoon = (minutes: number) => (minutes > 0 ? `in ${minutesText(minutes)}` : minutes === 0 ? 'now' : `${minutesText(-minutes)} ago`);
 
 const dayWord = (date: string, today: string) => {
   const d = daysBetween(today, date);
@@ -194,6 +209,7 @@ export function callContext(
     now: `${WEEKDAYS_LONG[weekdayOf(today)]} ${today}, ${localTime(now, tz)}`,
     about: subject.about,
     note: subject.note,
+    noteAt: subject.at ? `at ${localTime(subject.at, tz)}, ${howSoon(Math.round(minutesBetween(now, subject.at)))}` : null,
     subject: block
       ? {
         item: items.indexOf(block) + 1,
@@ -237,17 +253,16 @@ export function pickFreeTimes(starts: string[], block: Pick<Block, 'starts_at'> 
   return picked;
 }
 
-const minutesText = (n: number) => `${n} minute${n === 1 ? '' : 's'}`;
 
 /** Why the phone rang, for the agent. */
 function whyCalled(c: CallContext): string {
   if (c.subject) {
     const s = c.subject;
-    const until = s.minutesUntil > 0 ? `starts in ${minutesText(s.minutesUntil)}` : s.minutesUntil === 0 ? 'starts now' : `started ${minutesText(-s.minutesUntil)} ago`;
+    const until = `${s.minutesUntil < 0 ? 'started' : 'starts'} ${howSoon(s.minutesUntil)}`;
     return `You called because ${s.kind === 'session' ? 'the focus session ' : ''}"${s.title}" (item ${s.item}) ${until}.` +
       (s.why ? ` Why it matters to them (use it only briefly, to encourage): ${s.why}` : '');
   }
-  if (c.about === 'note') return `You called because they asked you to remind them: "${c.note}".`;
+  if (c.about === 'note') return `You called because they asked you to remind them: "${c.note}"${c.noteAt ? `, ${c.noteAt}` : ''}.`;
   if (c.about === 'test') return 'They started this call themselves, to try out how your calls work.';
   return 'You called to tell them their plan, and have just read it out.';
 }
@@ -288,7 +303,8 @@ Put exactly one action in "action". Whenever you talk about something on their p
 - remind: they want a call or a reminder at a time (${ex('"5 baje call karna", "20 minute baad phir yaad dilana"', '"call me at 5", "remind me again in 20 minutes"')}): "title" is what for (null: you will tell them their plan then), and "date" and "time", or "minutes" from now. It takes no time on the calendar. You will call them then, so say so.
 - ${c.readsPlan ? `plan: they ask what is on their plan or schedule: "date" is the day they mean. The app reads that day out right after your words, so only say something like ${ex('"Ji, suniye."', '"Sure, here it is."')} and never list it yourself.` : 'For a question about their plan: none, and tell them in short, each thing with its time.'}
 - change: any other change, or several at once (their weekly rhythm, removing something from every week, a call or reminder every day, how early calls come): write the whole request in plain English in "request", with the names, days and times, e.g. "Move Friday's gym to Saturday 6 pm". It is checked and saved at once.
-- none: just talking, or you need to ask something.
+- none: just talking, or you need to ask something.${c.about === 'note' ? `
+For "${c.note}" itself leave "item" null: done when they did it or will do it now, skip for not this time (after either it stays quiet); snooze or move when they want your call again a little later or at another time: say that you will call them then (${ex('"Theek hai, das minute baad phir call aayegi."', '"Okay, I will call you again in ten minutes."')}).` : ''}
 
 Rules:
 - The action you return is carried out at once. So never ask ${ex('"theek hai?"', '"okay?"')} or "confirm?" about it: say it is done, e.g. ${ex('"Theek hai, session 9:06 par kar diya."', '"Okay, the session is now at 9:06."')}
@@ -353,6 +369,16 @@ export interface CallScope {
 }
 
 const ON_ITEM = new Set<CallActionType>(['start', 'snooze', 'move', 'skip', 'done']);
+
+/** It is about what they asked to be reminded of, which is not on the calendar. */
+const onNote = (a: Pick<CallAction, 'item'>, subject: CallSubject) => subject.about === 'note' && !a.item;
+
+/** "Later" and "at 7" on a call about their own reminder: another call about it, nothing moves on the calendar. */
+export function callAgain(a: CallAction, subject: CallSubject): CallAction {
+  if (!onNote(a, subject)) return a;
+  if (a.type === 'snooze') return { ...a, type: 'remind', title: null, date: null, time: null, minutes: a.minutes ?? 10 };
+  return a.type === 'move' ? { ...a, type: 'remind', title: null } : a;
+}
 
 /** The item an action is for: the one with its number, or what the call is about. */
 export function targetOf(a: Pick<CallAction, 'item'>, { subject, items }: CallScope): Block | null {
@@ -454,6 +480,8 @@ export interface Outcome {
   date?: string;
   /** What a bigger change turned out to be: reading the plan, or starting something. */
   as?: 'plan' | 'start';
+  /** Their reminder is settled: the phone says no more about it this time. */
+  finished?: boolean;
 }
 
 interface ClashDetail {
@@ -509,6 +537,7 @@ export async function runCallAction(a: CallAction, input: ActionInput): Promise<
   const tz = state.profile.timezone;
   const today = localDate(now, tz);
   const cannot = (problem: string): Outcome => ({ ok: false, changed: false, problem });
+  if ((a.type === 'done' || a.type === 'skip') && onNote(a, subject)) return { ok: true, changed: false, finished: true };
   const target = ON_ITEM.has(a.type) ? targetOf(a, input) : null;
   if (ON_ITEM.has(a.type) && !target) return cannot('it is not clear which item on their plan they mean, so ask which one');
   const done = (changed = true): Outcome => ({ ok: true, changed, ...(target ? { block_id: target.id } : {}) });
@@ -574,6 +603,8 @@ export async function runCallAction(a: CallAction, input: ActionInput): Promise<
           p: {
             title: (title || 'My schedule').slice(0, 80), about: title ? 'note' : 'schedule', mode: 'call',
             on_date: local.slice(0, 10), at_time: local.slice(11), weekdays: [],
+            // they said when to call: exactly then
+            lead_min: 0, call_lead_min: 0,
           },
         });
         return done();
@@ -718,7 +749,16 @@ export interface TurnInput {
 export interface TurnAnswer {
   heard: string;
   reply: { text: string; voice: string; language: 'en' | 'ur-Latn' };
-  action?: { type: CallActionType; ok: boolean; block_id: string | null; minutes: number | null; date: string | null; time: string | null };
+  action?: {
+    type: CallActionType;
+    ok: boolean;
+    block_id: string | null;
+    minutes: number | null;
+    date: string | null;
+    time: string | null;
+    /** What the call was about, a reminder of their own, needs nothing more from the phone. */
+    finished: boolean;
+  };
   changed: boolean;
   pending: { run_id: ''; summary: ''; offered: string[]; done: string[] } | null;
   end_call: boolean;
@@ -749,8 +789,10 @@ export async function callTurn(input: TurnInput, ask: typeof callReply = callRep
   const done = doneFrom(pending);
   const scope: CallScope = { subject, items: callItems(state, now, block) };
   const context = callContext(state, subject, now, pickFreeTimes(free.map((f) => f.starts_at), block), offered, readsPlan);
+  let instead = false; // "at 7": the new call replaces the reminder this one is about
   const tidy = (r: CallReply): CallReply => {
-    const action = holdRepeat(matchOffered(r.action, offered, said), done, said, scope);
+    instead = r.action.type === 'move' && onNote(r.action, subject);
+    const action = holdRepeat(callAgain(matchOffered(r.action, offered, said), subject), done, said, scope);
     return { ...r, action: action.type === 'plan' && !readsPlan ? { ...action, type: 'none' } : action };
   };
   const run = (a: CallAction) => runCallAction(a, { db, state, now, ...scope });
@@ -837,6 +879,7 @@ export async function callTurn(input: TurnInput, ask: typeof callReply = callRep
       minutes: action.minutes ?? null,
       date: outcome.date ?? action.date ?? null,
       time: action.time ?? null,
+      finished: outcome.ok && (outcome.finished === true || (instead && outcome.changed)),
     },
     changed: outcome.changed,
     pending: nextOffered.length || nextDone.length ? { run_id: '', summary: '', offered: nextOffered, done: nextDone } : null,

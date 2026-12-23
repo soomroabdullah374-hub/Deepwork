@@ -431,7 +431,8 @@ begin
 end $$;
 
 -- ───────────────────────── reminders ("call me at 5", "every morning tell me my day")
--- p = {id?, title, about: note|schedule, mode: call|notify, at_time, on_date? | weekdays[], enabled?}
+-- p = {id?, title, about: note|schedule, mode: call|notify, at_time, on_date? | weekdays[],
+--      lead_min?, call_lead_min? (null: the usual times), enabled?}
 create or replace function save_reminder(p jsonb) returns jsonb
 language plpgsql volatile security invoker set search_path = public, pg_temp as $$
 declare
@@ -448,14 +449,17 @@ begin
     v_days := '{}';
   end if;
   if p ->> 'id' is null then
-    insert into reminders (user_id, title, about, mode, at_time, on_date, weekdays, enabled)
+    insert into reminders (user_id, title, about, mode, at_time, on_date, weekdays, lead_min, call_lead_min, enabled)
     values (v_uid, btrim(p ->> 'title'), coalesce(p ->> 'about', 'note'), coalesce(p ->> 'mode', 'call'),
-            (p ->> 'at_time')::time, v_date, v_days, coalesce((p ->> 'enabled')::boolean, true))
+            (p ->> 'at_time')::time, v_date, v_days, (p ->> 'lead_min')::int, (p ->> 'call_lead_min')::int,
+            coalesce((p ->> 'enabled')::boolean, true))
     returning * into v;
   else
     update reminders set
       title = btrim(p ->> 'title'), about = coalesce(p ->> 'about', about), mode = coalesce(p ->> 'mode', mode),
       at_time = (p ->> 'at_time')::time, on_date = v_date, weekdays = v_days,
+      lead_min = case when p ? 'lead_min' then (p ->> 'lead_min')::int else lead_min end,
+      call_lead_min = case when p ? 'call_lead_min' then (p ->> 'call_lead_min')::int else call_lead_min end,
       enabled = coalesce((p ->> 'enabled')::boolean, enabled)
     where id = (p ->> 'id')::uuid and user_id = v_uid
     returning * into v;

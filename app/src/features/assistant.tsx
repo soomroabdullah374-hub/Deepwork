@@ -15,7 +15,7 @@ import { dayLines } from '@/lib/agenda';
 import { clockRange, clockText } from '@/lib/clock';
 import { useDraw, usePulse, useRise } from '@/lib/motion';
 import { goBack } from '@/lib/nav';
-import { cardsOf, changesOf, heading, ringsFor, savedLink, savedTitle } from '@/lib/outcome';
+import { callsThen, cardsOf, changesOf, heading, ringsFor, savedLink, savedTitle } from '@/lib/outcome';
 import { useLoadedState, useNow } from '@/lib/queries';
 import { ringsAhead } from '@/lib/rings';
 import { fonts, palette, radius, screenPadding, useTheme } from '@/lib/theme';
@@ -269,7 +269,7 @@ const ICONS: Record<ActionType, IconName> = {
   clarify: 'question',
   none: 'check',
 };
-const iconOf = (a: AssistantAction): IconName => (a.type === 'add_reminder' && a.mode === 'call' ? 'phone' : (ICONS[a.type] ?? 'check'));
+const iconOf = (a: AssistantAction): IconName => (callsThen(a) ? 'phone' : (ICONS[a.type] ?? 'check'));
 
 /** The same change after an answer moved the others around. */
 export const cardKey = (a: AssistantAction) => `${a.type}|${a.summary}|${a.when ?? ''}`;

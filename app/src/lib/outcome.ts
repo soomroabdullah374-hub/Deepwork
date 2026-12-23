@@ -28,11 +28,21 @@ export function heading(plan: AssistantPlan): string {
 
 const CALENDAR: ActionType[] = ['add_commitment', 'add_session', 'move_session', 'cancel_session', 'delete_commitment', 'update_rule'];
 
+/** "Call me at 5": the phone rings then, not before it. */
+export const callsThen = (a: AssistantAction): boolean =>
+  a.type === 'add_reminder' && a.mode === 'call' && (a.about === 'schedule' || a.call_lead_min === 0);
+
+function reminderTitle(applied: AssistantAction[]): string {
+  if (applied.every(callsThen)) return 'Done. I’ll call you.';
+  if (applied.every((a) => a.mode === 'notify')) return 'Done. I’ll notify you.';
+  return applied.every((a) => a.mode === 'call') ? 'Done. I’ll notify you, then call you.' : 'Done. I’ll remind you.';
+}
+
 export function savedTitle(applied: AssistantAction[]): string {
   const only = (...types: ActionType[]) => applied.length > 0 && applied.every((a) => types.includes(a.type));
   if (only(...CALENDAR)) return 'Done. Your week still has no overlaps.';
   if (only('add_goal')) return `Done. Your goal${applied.length === 1 ? ' is' : 's are'} set, and the sessions are booked.`;
-  if (only('add_reminder')) return applied.every((a) => a.mode !== 'notify') ? 'Done. I’ll call you.' : 'Done. I’ll remind you.';
+  if (only('add_reminder')) return reminderTitle(applied);
   if (only('delete_reminder')) return 'Done. That won’t ring again.';
   if (only('daily_call')) return applied.some((a) => a.local_start_time) ? 'Done. I’ll call you every day.' : 'Done. No more daily call.';
   if (only('set_alerts')) return 'Done. Your phone follows the new times.';

@@ -554,19 +554,35 @@ class Resolver {
       case 'add_reminder': {
         const about = a.title && !SCHEDULE_TITLE.test(a.title) ? 'note' : 'schedule';
         const title = about === 'note' ? a.title! : 'My schedule';
-        const mode = a.mode ?? 'notify';
+        // "Call me at 5" rings at 5. "Remind me" is the usual: a notification and then a call, before it.
+        const exact = a.mode === 'call';
+        const mode = a.mode === 'notify' || (!exact && a.call_lead_min === 0) ? 'notify' : 'call';
         const call = mode === 'call';
-        const info = { about, mode, title } as const;
+        const alerts = about === 'schedule' ? {} : alertsOf({
+          lead_min: a.lead_min ?? (exact ? 0 : undefined),
+          call_lead_min: call ? a.call_lead_min ?? (exact ? 0 : undefined) : undefined,
+        });
+        const info = { about, mode, title, ...alerts } as const;
         const repeat = a.repeat_weekdays ?? [];
         const callNow = (): Draft => {
-          draft.action = { ...base, type: 'call_now', status: 'info', ...info, when: 'Now', note: 'Your phone rings in a moment.' };
+          draft.action = {
+            ...base,
+            type: 'call_now',
+            status: 'info',
+            about,
+            mode,
+            title,
+            ...(a.from_date && a.from_date > this.today ? { local_date: a.from_date } : {}),
+            when: 'Now',
+            note: 'Your phone rings in a moment.',
+          };
           draft.tier = 9;
           return draft;
         };
         if (!a.start_local) {
           // "call me and tell me my schedule": right away
           if (about === 'schedule' && call && !repeat.length) return callNow();
-          return ask(call ? ASK.callWhen : ASK.remindWhen);
+          return ask(exact ? ASK.callWhen : ASK.remindWhen);
         }
         let date = a.start_local.slice(0, 10);
         let time = a.start_local.slice(11, 16);
@@ -590,7 +606,7 @@ class Resolver {
         if (!repeat.length) {
           if (daysBetween(this.today, date) > MAX_REMINDER_DAYS) return reject('That is more than a year away.');
           const at = localToUtc(`${date}T${time}`, this.tz);
-          if (at.getTime() < this.now.getTime() - 2 * MINUTE) return ask(call ? ASK.callPassed : ASK.remindPassed, [this.tomorrow(time)]);
+          if (at.getTime() < this.now.getTime() - 2 * MINUTE) return ask(exact ? ASK.callPassed : ASK.remindPassed, [this.tomorrow(time)]);
           if (at.getTime() < this.now.getTime() + MINUTE) {
             if (about === 'schedule' && call) return callNow();
             // "now": the next full minute that is still ahead once this is saved
@@ -602,9 +618,12 @@ class Resolver {
         const days = repeat.join();
         const known = this.state.reminders.some((r) =>
           r.enabled && r.about === about && r.mode === mode && hhmm(r.at_time) === time &&
+          (r.lead_min ?? undefined) === alerts.lead_min && (r.call_lead_min ?? undefined) === alerts.call_lead_min &&
           r.title.toLowerCase() === title.toLowerCase() && (r.on_date ? !days && r.on_date === date : [...r.weekdays].sort().join() === days)
         );
         if (known) return reject('You already have that one.');
+        const ahead = repeat.length ? Infinity : minutesBetween(this.now, localToUtc(`${date}T${time}`, this.tz));
+        const how = !call ? 'notification ' : exact || about === 'schedule' ? 'call ' : '';
         draft.action = {
           ...base,
           ...info,
@@ -612,10 +631,10 @@ class Resolver {
           local_start_time: time,
           repeat_weekdays: repeat,
           when: `${repeat.length ? daysText(repeat) : dayLabel(date)} · ${time}`,
-          note: call
-            ? `Rings like a call${about === 'schedule' ? ' and reads out your day' : ''}.`
-            : about === 'schedule' ? 'A notification with your day.' : 'A notification.',
-          done_label: `${title}, ${call ? 'call' : 'reminder'} ${repeat.length ? daysText(repeat).replace(/^./, (x) => x.toLowerCase()) : WEEKDAYS_SHORT[weekdayOf(date)]} ${time}`,
+          note: about === 'note'
+            ? this.alertLine(mode, alerts, ahead)
+            : call ? 'Rings like a call and reads out your day.' : 'A notification with your day.',
+          done_label: `${title}, ${how}${repeat.length ? daysText(repeat).replace(/^./, (x) => x.toLowerCase()) : WEEKDAYS_SHORT[weekdayOf(date)]} ${time}`,
         };
         return draft;
       }
@@ -655,7 +674,7 @@ class Resolver {
 
       case 'set_alerts': {
         if (a.lead_min === undefined && a.call_lead_min === undefined) {
-          return ask(ASK.howLongBefore, [OPTION.remind30, OPTION.call10, OPTION.noCalls].map((o) => this.pick(o)));
+          return ask(ASK.howLongBefore, [OPTION.notify30, OPTION.call15, OPTION.noCalls].map((o) => this.pick(o)));
         }
         const { profile } = this.state;
         const wantsCall = (a.call_lead_min ?? 0) > 0;
@@ -737,6 +756,21 @@ class Resolver {
         return draft;
       }
     }
+  }
+
+  /** "Notification 30 min before, call 15 min before": what is still to come when it is this many minutes away. */
+  alertLine(mode: 'call' | 'notify', own: Alerts, ahead: number): string {
+    const { profile } = this.state;
+    const usual = profile.call_for === 'all' && profile.default_call_min > 0 ? profile.default_call_min : null;
+    const lead = own.lead_min ?? profile.default_lead_min;
+    const call = mode === 'call' ? own.call_lead_min ?? usual : null;
+    const parts = [
+      ...(lead && lead < ahead ? [{ minutes: lead, text: `notification ${lengthText(lead)} before` }] : []),
+      ...(call && call < ahead ? [{ minutes: call, text: `call ${lengthText(call)} before` }] : []),
+    ].sort((x, y) => y.minutes - x.minutes).map((x) => x.text);
+    if (call !== null && (call === 0 || call >= ahead)) parts.push('call at its time');
+    const line = parts.join(', ') || 'notification at its time';
+    return line[0].toUpperCase() + line.slice(1);
   }
 
   /** "Tomorrow 19:00", as an answer to tap. */
@@ -946,10 +980,10 @@ const alertsOf = (a: Alerts) => ({
   ...(a.call_lead_min !== undefined ? { call_lead_min: a.call_lead_min } : {}),
 });
 
-/** "reminder 15 min before · no call" */
+/** "notification 15 min before · no call" */
 const alertsText = ({ lead_min, call_lead_min }: Alerts): string =>
   [
-    lead_min === undefined ? '' : lead_min ? `reminder ${lengthText(lead_min)} before` : 'no reminder',
+    lead_min === undefined ? '' : lead_min ? `notification ${lengthText(lead_min)} before` : 'no notification',
     call_lead_min === undefined ? '' : call_lead_min ? `call ${lengthText(call_lead_min)} before` : 'no call',
   ].filter(Boolean).join(' · ');
 
