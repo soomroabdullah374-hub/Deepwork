@@ -1,8 +1,8 @@
 import { describe, expect, it } from '@jest/globals';
 import { savedDays } from '../api';
 import {
-  aheadOfLastWeek, cadenceLetters, dayRibbon, daySpan, goalProgress, greeting, hourSpan, missedSessions, nextSession,
-  overlapCount, sessionsBetween, shortLabel, timeBefore, todaySummary, usualTimes, weekStats,
+  aheadOfLastWeek, cadenceLetters, dayRibbon, daySpan, deadlineIn, goalProgress, greeting, hourSpan, missedSessions, nextSession,
+  overlapCount, sessionNumber, sessionsBetween, shortLabel, timeBefore, todaySummary, usualTimes, weekStats,
 } from '../model';
 import { addDays, localToUtc } from '../time';
 import { block, makeState, NOW, reminder, TZ } from './fixtures';
@@ -53,8 +53,25 @@ describe('Today', () => {
 describe('Goals', () => {
   it('measures progress by milestones and shows the cadence', () => {
     const g = makeState().goals[0];
-    expect(goalProgress(g)).toBeCloseTo(0.4);
-    expect(cadenceLetters(g.rule!.weekdays)).toBe('M · W · S');
+    expect(goalProgress(g, TZ)).toBeCloseTo(0.4);
+    expect(cadenceLetters(g.rule!.weekdays)).toBe('M·W·S');
+  });
+
+  it('measures it by sessions when there are no milestones', () => {
+    const g = { ...makeState().goals[0], milestones: [] };
+    const { of } = sessionNumber(g, TZ);
+    expect(of).toBeGreaterThan(20);
+    expect(goalProgress(g, TZ)).toBeCloseTo(2 / of);
+    expect(goalProgress({ ...g, sessions_done: 900 }, TZ)).toBeLessThanOrEqual(1);
+    expect(goalProgress({ ...g, status: 'done' }, TZ)).toBe(1);
+  });
+
+  it('says how far the deadline is, or how long ago', () => {
+    // Sunday 25 Oct 2026
+    expect(deadlineIn({ deadline: '2026-11-06' }, NOW, TZ)).toEqual({ big: '12 days', small: 'until the deadline', short: '12 days left', late: false });
+    expect(deadlineIn({ deadline: '2026-10-26' }, NOW, TZ)).toMatchObject({ big: '1 day', short: '1 day left' });
+    expect(deadlineIn({ deadline: '2026-10-25' }, NOW, TZ)).toEqual({ big: 'Today', small: 'is the deadline', short: 'Due today', late: false });
+    expect(deadlineIn({ deadline: '2026-10-22' }, NOW, TZ)).toEqual({ big: '3 days', small: 'past the deadline', short: '3 days late', late: true });
   });
 
   it('reminds at its own time, else at the usual one', () => {

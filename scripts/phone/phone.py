@@ -10,6 +10,7 @@ import base64
 import gzip
 import io
 import json
+import math
 import re
 import subprocess
 import threading
@@ -19,11 +20,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+import imageio_ffmpeg
 import uiautomator2 as u2
 from PIL import Image
 
 APP = 'com.deepwork.app'
 SYSTEM_UI = 'com.android.systemui'
+COVER = 'DeepWork. Show up. Go deep.'
 Wanted = str | re.Pattern
 
 
@@ -212,7 +215,8 @@ class Phone:
                     focused=e.get('focused') == 'true',
                 )
             )
-        return found
+        # the starting animation lies over the app: nobody can see or tap what is under it yet
+        return [n for n in found if n.label == COVER] or found
 
     def find(self, what: Wanted, app: str | None = None, nodes: list[Node] | None = None) -> Node | None:
         """What a person would tap: a button with these words before plain text."""
@@ -397,6 +401,38 @@ class Phone:
         self.shots.append((name, base64.b64encode(small.getvalue()).decode()))
         return name
 
+    def film(self, seconds: int, act: Callable[[], None]) -> list[Image.Image]:
+        """Films the screen while `act` runs. Fifteen pictures for every second."""
+        movie = '/data/local/tmp/film.mp4'
+        camera = subprocess.Popen(['adb', 'shell', f'screenrecord --time-limit {seconds} --bit-rate 8000000 {movie}'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1.2)
+        act()
+        camera.wait(timeout=seconds + 30)
+        adb('pull', movie, str(self.out / 'film.mp4'))
+        frames = self.out / 'film'
+        frames.mkdir(exist_ok=True)
+        for old in frames.glob('*.png'):
+            old.unlink()
+        subprocess.run(
+            [imageio_ffmpeg.get_ffmpeg_exe(), '-loglevel', 'error', '-y', '-i', str(self.out / 'film.mp4'), '-vf', 'fps=15,scale=270:-2', str(frames / '%03d.png')],
+            check=True,
+            timeout=120,
+        )
+        return [Image.open(f).convert('RGB') for f in sorted(frames.glob('*.png'))]
+
+    def sheet(self, name: str, pictures: list[Image.Image], across: int = 8) -> None:
+        """Pictures side by side as one, kept like a screenshot."""
+        small = [x.resize((150, round(150 * x.height / x.width))) for x in pictures]
+        w, h = small[0].width + 4, small[0].height + 4
+        page = Image.new('RGB', (w * across, h * math.ceil(len(small) / across)), 'white')
+        for i, x in enumerate(small):
+            page.paste(x, (w * (i % across), h * (i // across)))
+        name = f'{len(self.shots) + 1:03d}-{name}'
+        page.save(self.out / f'{name}.jpg', quality=78)
+        data = io.BytesIO()
+        page.save(data, 'JPEG', quality=50)
+        self.shots.append((name, base64.b64encode(data.getvalue()).decode()))
+
     def brightness(self, top: float, bottom: float) -> int:
         """How bright a band of the last picture is, from 0 (black) to 255. 0.97 to 1 is its lower edge."""
         if self.picture is None:
@@ -533,14 +569,26 @@ class Phone:
 
     def saved(self, name: str):
         """A file the app keeps for the time without internet: state, outbox."""
-        text = sh(f'su 0 cat /data/data/{APP}/files/{name}.json')
-        return json.loads(text) if text[:1] in ('[', '{') else None
+        for _ in range(8):
+            text = sh(f'su 0 cat /data/data/{APP}/files/{name}.json')
+            try:
+                return json.loads(text) if text[:1] in ('[', '{') else None
+            except ValueError:
+                time.sleep(0.3)  # it is being written right now
+        raise Failed(f'{name}.json cannot be read: {text[:120]}')
 
     def memory(self, key: str):
         """What the ringing engine has saved: plan, extras, armed, fired, log, queue, settings."""
-        xml = sh(f'su 0 cat /data/data/{APP}/shared_prefs/deepwork.phone.xml')
-        if '<map' not in xml:
-            raise Failed(f'the ringing engine has saved nothing yet ({xml.strip()[:120]})')
+        file = f'/data/data/{APP}/shared_prefs/deepwork.phone.xml'
+
+        def read() -> str | None:
+            # while Android rewrites it, the file is missing, empty or cut off for a moment
+            xml = sh(f'su 0 cat {file}')
+            return xml if re.search(r'</map>\s*$|<map />', xml) else None
+
+        xml = until(read, 8, 0.3)
+        if not xml:
+            raise Failed(f"the ringing engine has saved nothing ({sh(f'su 0 ls -l {file} 2>&1').strip()[:200]})")
         for e in ET.fromstring(xml[xml.index('<map') :]):
             if e.get('name') == key:
                 return json.loads(e.text or 'null')

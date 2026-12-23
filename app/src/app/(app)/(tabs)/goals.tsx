@@ -6,7 +6,7 @@ import { ScrollView, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { clockAt } from '@/lib/clock';
-import { cadenceLetters, daysLeft, goalNextSession, goalProgress, milestonesDone, startsLater } from '@/lib/model';
+import { cadenceLetters, deadlineIn, goalNextSession, goalProgress, milestonesDone, startsLater } from '@/lib/model';
 import { useRise } from '@/lib/motion';
 import { useLoadedState, useNow } from '@/lib/queries';
 import { fonts, screenPadding, useTheme } from '@/lib/theme';
@@ -17,9 +17,9 @@ import { Card, Chip, IconButton, ProgressRing, Segmented, T, TAB_BAR_SPACE, TopS
 function GoalCard({ state, goal, index, now }: { state: AppState; goal: Goal; index: number; now: Date }) {
   const rise = useRise(index);
   const tz = state.profile.timezone;
-  const pct = goalProgress(goal);
+  const pct = goalProgress(goal, tz);
   const next = goalNextSession(state, goal, now);
-  const days = daysLeft(goal, now, tz);
+  const due = deadlineIn(goal, now, tz);
   const nextDay = next ? localDate(next.starts_at, tz) : null;
   const isToday = nextDay === localDate(now, tz);
   const startDay = startsLater(goal, localDate(now, tz));
@@ -32,8 +32,14 @@ function GoalCard({ state, goal, index, now }: { state: AppState; goal: Goal; in
           </ProgressRing>
           <View style={{ flex: 1, gap: 4 }}>
             <T variant="cardTitle">{goal.title}</T>
-            <T variant="caption" tone="secondary">
-              {`${startDay ? `Starts ${shortDate(startDay)} · ` : ''}Due ${shortDate(goal.deadline)} · ${days} day${days === 1 ? '' : 's'} · ${milestonesDone(goal)} of ${goal.milestones.length} milestones`}
+            <T variant="caption" tone={due.late && goal.status === 'active' ? 'danger' : 'secondary'}>
+              {[
+                startDay && `Starts ${shortDate(startDay)}`,
+                goal.status === 'active' ? due.short : `Due ${shortDate(goal.deadline)}`,
+                goal.milestones.length ? `${milestonesDone(goal)} of ${goal.milestones.length} milestones` : `${goal.sessions_done} session${goal.sessions_done === 1 ? '' : 's'} done`,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
             </T>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 6 }}>
               {next ? (

@@ -55,7 +55,7 @@ function UpNext({ state, block, now }: { state: AppState; block: Block; now: Dat
       (b) => showBanner(`Now at ${clockAt((b ?? block).starts_at, tz)}. I remind you again.`),
       (e) => showBanner(whyNot(e, state.profile), 'danger', 5000),
     );
-  const progress = goal ? goalProgress(goal) : 0;
+  const progress = goal ? goalProgress(goal, tz) : 0;
   const size = 190;
   const r = 70;
   const circ = 2 * Math.PI * r;

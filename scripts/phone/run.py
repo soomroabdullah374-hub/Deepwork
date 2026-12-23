@@ -33,6 +33,7 @@ p: Phone
 RESULTS: list[dict] = []
 CALL_SCREEN = 'CallActivity'
 KARACHI = 5 * 3600  # the time zone of the virtual phone
+KILN = (184, 83, 47)  # the colour behind the logo
 BOTH = (30, 34)  # Android 11, what a Vivo Y51 runs, and Android 14
 EVERY = ()
 
@@ -830,6 +831,33 @@ SCREENS = {
     'privacy': r'Privacy policy',
     'assistant': r'.',
 }
+
+
+@part('The starting animation, filmed', 'life')
+def film() -> None:
+    p.close_app()
+    # opened by hand from the list of all apps: only then Android shows its own picture of the logo first
+    sh(f'input swipe {p.width // 2} {int(p.height * 0.85)} {p.width // 2} {int(p.height * 0.25)} 250')
+    icon = until(lambda: p.find('DeepWork'), 8, 0.5)
+    if not icon:
+        say(f'the icon is not in the list of apps, so it is opened without it. On screen: {p.words()}')
+    pictures = p.film(9, lambda: p.tap_at(*icon.middle) if icon else p.launch())
+
+    def corner(x) -> tuple[int, int, int]:
+        return x.getpixel((round(x.width * 0.06), round(x.height * 0.5)))
+
+    def near(a: tuple[int, int, int], b: tuple[int, int, int]) -> bool:
+        return max(abs(i - j) for i, j in zip(a, b)) < 24
+
+    first = next((i for i, x in enumerate(pictures) if near(corner(x), KILN)), None)
+    if not check(first is not None, 'it starts in the colour of the logo'):
+        p.sheet('start-film', pictures[::3])
+        return
+    page = corner(pictures[-1])
+    there = next(i for i, x in enumerate(pictures) if i > first and near(corner(x), page))
+    p.sheet('start-film', pictures[max(0, first - 2) : there + 8])
+    check((there - first) / 15 < 6, f'the app is open {(there - first) / 15:.1f} s after the logo came up')
+    check(p.sees(re.compile('^Good (morning|afternoon|evening)')), 'and it is the page of today')
 
 
 @part('Every screen by its link', 'life')

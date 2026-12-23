@@ -85,9 +85,10 @@ export function goalById(state: AppState, id: string | null | undefined): Goal |
 }
 
 /** Share of the plan done (milestones), 0–1. */
-export function goalProgress(goal: Goal): number {
-  if (goal.milestones.length === 0) return 0;
-  return goal.milestones.filter((m) => m.done_at).length / goal.milestones.length;
+/** The milestones done; without any, the sessions done of all there will be. */
+export function goalProgress(goal: Goal, tz: string): number {
+  if (goal.milestones.length) return milestonesDone(goal) / goal.milestones.length;
+  return goal.status === 'done' ? 1 : Math.min(1, goal.sessions_done / sessionNumber(goal, tz).of);
 }
 
 export function currentMilestone(goal: Goal) {
@@ -98,17 +99,20 @@ export function milestonesDone(goal: Goal): number {
   return goal.milestones.filter((m) => m.done_at).length;
 }
 
-export function goalNextSession(state: AppState, goal: Goal, now: Date): Block | null {
-  return (
-    state.blocks
-      .filter((b) => b.goal_id === goal.id && isOpenSession(b) && new Date(b.ends_at) > now)
-      .sort((a, b) => a.starts_at.localeCompare(b.starts_at))[0] ?? null
-  );
+/** The goal's sessions from now on, the running one included, in the order they come. */
+export function goalSessions(state: Pick<AppState, 'blocks'>, goal: Goal, now: Date): Block[] {
+  return state.blocks
+    .filter((b) => b.goal_id === goal.id && isOpenSession(b) && new Date(b.ends_at) > now)
+    .sort((a, b) => a.starts_at.localeCompare(b.starts_at));
 }
 
-/** "M · W · S" in Monday-first order. */
+export function goalNextSession(state: Pick<AppState, 'blocks'>, goal: Goal, now: Date): Block | null {
+  return goalSessions(state, goal, now)[0] ?? null;
+}
+
+/** "M·W·S" in Monday-first order. */
 export function cadenceLetters(weekdays: number[]): string {
-  return MONDAY_FIRST.filter((d) => weekdays.includes(d)).map((d) => WEEKDAY_LETTERS[d]).join(' · ');
+  return MONDAY_FIRST.filter((d) => weekdays.includes(d)).map((d) => WEEKDAY_LETTERS[d]).join('·');
 }
 
 /** "Mon · Wed · Sat" */
@@ -124,8 +128,12 @@ export function daysPhrase(weekdays: number[]): string {
   return days.map((d) => WEEKDAYS_SHORT[d]).join(', ');
 }
 
-export function daysLeft(goal: Goal, now: Date, tz: string): number {
-  return Math.max(0, daysBetween(localDate(now, tz), goal.deadline));
+/** The deadline in two short lines ("12 days", "until the deadline") and in one ("12 days left"). */
+export function deadlineIn(goal: Pick<Goal, 'deadline'>, now: Date, tz: string): { big: string; small: string; short: string; late: boolean } {
+  const days = daysBetween(localDate(now, tz), goal.deadline);
+  if (days === 0) return { big: 'Today', small: 'is the deadline', short: 'Due today', late: false };
+  const big = `${Math.abs(days)} day${Math.abs(days) === 1 ? '' : 's'}`;
+  return days > 0 ? { big, small: 'until the deadline', short: `${big} left`, late: false } : { big, small: 'past the deadline', short: `${big} late`, late: true };
 }
 
 /** Sessions a rhythm gives from `from` (exclusive) to `to` (inclusive), both local dates. */
