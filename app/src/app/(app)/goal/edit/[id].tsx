@@ -3,7 +3,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { KeyboardAvoidingView, Platform, View } from 'react-native';
+import { KeyboardAvoidingView, View } from 'react-native';
 import {
   DEFAULT_RHYTHM,
   DeadlineSummary,
@@ -18,6 +18,7 @@ import {
 import { api } from '@/lib/api';
 import { showBanner } from '@/lib/banner';
 import { errorMessage } from '@/lib/http';
+import { goBack } from '@/lib/nav';
 import { STATE_KEY, useLoadedState } from '@/lib/queries';
 import { addDays, hhmm, localDate } from '@/lib/time';
 import { Button, Card, Field, Screen, SectionTitle, Sheet, T, TopBar } from '@/ui';
@@ -79,7 +80,7 @@ export default function EditGoal() {
       await fn();
       await qc.invalidateQueries({ queryKey: STATE_KEY });
       showBanner(done);
-      if (leave) router.back();
+      if (leave) goBack();
     } catch (err) {
       showBanner(errorMessage(err), 'danger');
     } finally {
@@ -112,7 +113,7 @@ export default function EditGoal() {
     run(status, () => api.updateGoal(goal.id, { status }), message, true);
 
   return (
-    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
       <Screen
         footer={
           <Button

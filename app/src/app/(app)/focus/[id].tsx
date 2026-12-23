@@ -242,13 +242,15 @@ export default function Focus() {
   const block = state.blocks.find((b) => b.id === id);
   // what was running stays on screen while it closes
   const [leaving, setLeaving] = useState<Block | null>(null);
-  const starting = start === '1' && block?.kind === 'session' && STARTABLE.has(block.status) && !leaving;
+  const wanted = start === '1';
+  const starting = wanted && block?.kind === 'session' && STARTABLE.has(block.status) && !leaving;
 
+  // once: left in place, "Start again in 10 min" would start it again right away
   useEffect(() => {
-    if (!starting) return;
-    act(id, 'start').catch((err) => showBanner(errorMessage(err), 'danger'));
+    if (!wanted) return;
+    if (starting) act(id, 'start').catch((err) => showBanner(errorMessage(err), 'danger'));
     navigation.setParams({ start: undefined });
-  }, [id, navigation, starting]);
+  }, [id, navigation, starting, wanted]);
 
   const shown = leaving ?? (block && (block.status === 'in_progress' || starting) ? block : null);
   if (!shown) return <Redirect href={{ pathname: '/item/[id]', params: { id } }} />;

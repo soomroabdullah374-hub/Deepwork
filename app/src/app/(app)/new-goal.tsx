@@ -2,7 +2,7 @@
 
 import { router } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, KeyboardAvoidingView, Platform, View } from 'react-native';
+import { ActivityIndicator, BackHandler, KeyboardAvoidingView, View } from 'react-native';
 import Animated, { FadeIn, useAnimatedStyle, withTiming } from 'react-native-reanimated';
 import {
   DeadlineSummary,
@@ -17,6 +17,7 @@ import {
 import { api } from '@/lib/api';
 import { showBanner } from '@/lib/banner';
 import { errorMessage } from '@/lib/http';
+import { goBack } from '@/lib/nav';
 import { useChange, useLoadedState } from '@/lib/queries';
 import { fonts, useTheme } from '@/lib/theme';
 import { localDate } from '@/lib/time';
@@ -98,6 +99,16 @@ export default function NewGoal() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step]);
 
+  // the phone's own back goes one step back too, instead of losing what was filled in
+  useEffect(() => {
+    if (step === 0) return;
+    const back = BackHandler.addEventListener('hardwareBackPress', () => {
+      setStep(step - 1);
+      return true;
+    });
+    return () => back.remove();
+  }, [step]);
+
   const speakTitle = async () => {
     try {
       if (voice.phase === 'recording') {
@@ -146,7 +157,7 @@ export default function NewGoal() {
   const questions = ['What do you want to finish?', 'When do you start, and when is it due?', 'Break it into milestones', 'Set your rhythm'];
 
   return (
-    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
       <Screen
         footer={
           step < 3 ? (
@@ -156,7 +167,7 @@ export default function NewGoal() {
           )
         }
       >
-        <TopBar title="New goal" close={step === 0} onBack={step === 0 ? () => router.back() : () => setStep(step - 1)} />
+        <TopBar title="New goal" close={step === 0} onBack={step === 0 ? goBack : () => setStep(step - 1)} />
         <Progress step={step} />
         <T variant="h1">{questions[step]}</T>
 

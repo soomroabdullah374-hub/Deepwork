@@ -8,7 +8,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, TextInput, View } from 'react-native';
+import { ActivityIndicator, KeyboardAvoidingView, Pressable, ScrollView, TextInput, View } from 'react-native';
 import Animated, { FadeIn, useAnimatedProps, useAnimatedStyle } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Path } from 'react-native-svg';
@@ -17,6 +17,7 @@ import { showBanner } from '@/lib/banner';
 import { joinLines, type Line, line, type Listen, nextTurn, type ReplyLanguage, shortAnswer } from '@/lib/conversation';
 import { ApiError, errorMessage } from '@/lib/http';
 import { useDraw, usePulse, useRise } from '@/lib/motion';
+import { goBack } from '@/lib/nav';
 import { STATE_KEY, useLoadedState } from '@/lib/queries';
 import { DarkTheme, fonts, palette, radius, screenPadding, useTheme } from '@/lib/theme';
 import type { AssistantAction, AssistantPlan, Transcript } from '@/lib/types';
@@ -90,10 +91,10 @@ function Listening({
   };
 
   return (
-    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: dk.bg }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: dk.bg }} behavior="padding">
       <View style={{ flex: 1, paddingTop: insets.top + 12, paddingBottom: insets.bottom + 16, paddingHorizontal: screenPadding }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-          <IconButton icon="x" label="Close" tone="dark" onPress={() => router.back()} />
+          <IconButton icon="x" label="Close" tone="dark" onPress={goBack} />
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#1F1E1D', borderRadius: 999, paddingHorizontal: 14, minHeight: 34 }}>
             {recording ? <Blink /> : null}
             <T variant="label" color={dk.text}>
@@ -371,7 +372,7 @@ function Review({
         <View style={{ flexDirection: 'row', gap: 10, alignItems: 'center' }}>
           {turn === 'idle' ? <IconButton icon="mic" label="Answer by voice" tone="kiln" size={52} onPress={onTalk} /> : null}
           {onlyInfo ? (
-            <Button label="Done" onPress={() => router.back()} style={{ flex: 1 }} />
+            <Button label="Done" onPress={goBack} style={{ flex: 1 }} />
           ) : (
             <Button
               label={busy === 'answer' ? 'Checking…' : ok === 0 ? 'Nothing to apply yet' : all && ok > 1 ? `Apply all ${ok} changes` : `Apply ${ok} change${ok === 1 ? '' : 's'}`}
@@ -441,9 +442,9 @@ function Saved({
   const applied = plan.actions.filter((a) => appliedIndexes.includes(a.index));
   const left = Math.max(1000, undoUntil - Date.now() - 2000);
   return (
-    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: c.bg }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: c.bg }} behavior="padding">
       <ScrollView contentContainerStyle={{ paddingTop: insets.top + 12, paddingHorizontal: screenPadding, gap: 18, paddingBottom: 24 }} keyboardShouldPersistTaps="handled">
-        <TopBar title="Assistant" onBack={() => router.back()} />
+        <TopBar title="Assistant" />
         <Animated.View entering={FadeIn.duration(250)} style={{ gap: 16 }}>
           <DoneMark />
           <T variant="h1">Done. Your week still has no overlaps.</T>

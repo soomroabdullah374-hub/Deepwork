@@ -66,7 +66,7 @@ function Note({ block, onSave }: { block: Block; onSave: (note: string | null) =
   );
 }
 
-function Details({ block, now }: { block: Block; now: Date }) {
+function Details({ block, now, week }: { block: Block; now: Date; week?: string }) {
   const { c } = useTheme();
   const state = useLoadedState();
   const { profile } = state;
@@ -107,7 +107,7 @@ function Details({ block, now }: { block: Block; now: Date }) {
     // the note of a skipped one was the reason
     if (block.status === 'skipped' && block.note) await act(block.id, 'note', { note: null }).catch(() => undefined);
   };
-  const move = () => router.push({ pathname: '/move/[id]', params: { id: block.id } });
+  const move = () => router.push({ pathname: '/move/[id]', params: { id: block.id, week } });
   const timer = (start: boolean) => router.push({ pathname: '/focus/[id]', params: start ? { id: block.id, start: '1' } : { id: block.id } });
 
   return (
@@ -307,7 +307,7 @@ export default function Item() {
   // opened from a week on the schedule that is not saved on the phone
   const other = useWeek(week ?? '', state.profile.timezone, !saved && Boolean(week));
   const block = saved ?? other.data?.find((b) => b.id === id);
-  if (block) return <Details block={block} now={now} />;
+  if (block) return <Details block={block} now={now} week={week} />;
   if (other.isLoading) return <Loading />;
   return (
     <Screen>

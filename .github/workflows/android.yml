@@ -15,6 +15,8 @@ concurrency:
 
 jobs:
   build:
+    # a push that only starts the phone test needs no build here
+    if: github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[phone')
     runs-on: ubuntu-latest
     timeout-minutes: 75
     defaults:
@@ -45,11 +47,18 @@ jobs:
       - name: Type-check
         run: npx tsc --noEmit
 
+      - name: Lint
+        run: npx eslint src modules index.js
+
       - name: Unit tests
         run: npx jest --ci
 
       - name: Generate the native Android project
         run: npx expo prebuild --platform android --no-install
+
+      - name: Tests of the ringing engine
+        working-directory: app/android
+        run: ./gradlew :deepwork-call:testReleaseUnitTest --no-daemon --stacktrace
 
       - name: Use a release keystore (only when the repository has one)
         env:
@@ -124,4 +133,4 @@ jobs:
             Android APK for DeepWork, built from ${{ github.sha }}.
 
             Install: download the APK on your phone, open it, and allow installs from this source when Android asks.
-            The backend (Supabase Edge Functions + Neon) is already live; the voice assistant needs its API keys in the Supabase Edge Function secrets.
+            Then follow Settings › Phone setup once, so that reminders and calls come on time.

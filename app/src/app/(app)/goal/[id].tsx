@@ -11,9 +11,9 @@ import { cadenceShort, daysLeft, goalNextSession, goalProgress, milestonesDone, 
 import { goBack } from '@/lib/nav';
 import { useChange, useLoadedState, useNow } from '@/lib/queries';
 import { fonts, useTheme } from '@/lib/theme';
-import { dayLabel, localDate, MONTHS_SHORT, shortDate, WEEKDAYS_SHORT, weekdayOf } from '@/lib/time';
+import { dayLabel, localDate, mondayOf, MONTHS_SHORT, shortDate, WEEKDAYS_SHORT, weekdayOf } from '@/lib/time';
 import type { Block, Milestone } from '@/lib/types';
-import { Button, Card, Icon, IconButton, onInk, ProgressRing, Screen, SectionTitle, T } from '@/ui';
+import { Button, Card, Icon, IconButton, onInk, ProgressRing, Screen, SectionTitle, T, TopBar } from '@/ui';
 
 function Step({ m, state, last, onToggle }: { m: Milestone; state: 'done' | 'current' | 'next'; last: boolean; onToggle: () => void }) {
   const { c } = useTheme();
@@ -87,8 +87,9 @@ export default function GoalDetail() {
   if (!goal) {
     return (
       <Screen>
+        <TopBar />
         <T variant="h2">This goal is gone.</T>
-        <Button label="Back to goals" variant="secondary" onPress={() => router.navigate('/goals')} />
+        <Button label="Open my goals" variant="secondary" onPress={() => router.replace('/goals')} />
       </Screen>
     );
   }
@@ -192,9 +193,12 @@ export default function GoalDetail() {
             const day = localDate(b.starts_at, tz);
             const planned = Math.round((new Date(b.ends_at).getTime() - new Date(b.starts_at).getTime()) / 60000);
             return (
-              <View
+              <Pressable
                 key={b.id}
-                style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, minHeight: 52, borderTopWidth: i ? 1 : 0, borderColor: c.line, gap: 12 }}
+                onPress={() => router.push({ pathname: '/item/[id]', params: { id: b.id, week: mondayOf(day) } })}
+                accessibilityRole="button"
+                accessibilityLabel={`${dayLabel(day)}, ${b.status === 'done' ? `${b.minutes_done ?? planned} of ${planned} minutes` : b.status}`}
+                style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, minHeight: 52, borderTopWidth: i ? 1 : 0, borderColor: c.line, gap: 12, opacity: pressed ? 0.7 : 1 })}
               >
                 <T variant="caption" tone="secondary" style={{ fontFamily: fonts.mono, width: 52 }}>
                   {`${WEEKDAYS_SHORT[weekdayOf(day)]} ${Number(day.slice(8))}`}
@@ -203,7 +207,7 @@ export default function GoalDetail() {
                   {b.status === 'done' ? `${b.minutes_done ?? planned} of ${planned} min` : b.status === 'missed' ? 'Not started' : b.note ?? b.status}
                 </T>
                 <StatusPill b={b} />
-              </View>
+              </Pressable>
             );
           })
         )}

@@ -13,7 +13,7 @@ import { showBanner } from '@/lib/banner';
 import { clock, clockAt } from '@/lib/clock';
 import { errorMessage } from '@/lib/http';
 import { goBack } from '@/lib/nav';
-import { useLoadedState } from '@/lib/queries';
+import { useLoadedState, useWeek } from '@/lib/queries';
 import { whyNot } from '@/lib/session';
 import { act } from '@/lib/sync';
 import { fonts, radius, useTheme } from '@/lib/theme';
@@ -22,13 +22,19 @@ import type { Block } from '@/lib/types';
 import { Button, Icon, Segmented, Sheet, T } from '@/ui';
 
 export default function Move() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { c } = useTheme();
+  const { id, week } = useLocalSearchParams<{ id: string; week?: string }>();
   const state = useLoadedState();
-  const block = state.blocks.find((b) => b.id === id);
+  const saved = state.blocks.find((b) => b.id === id);
+  // opened from a week that is not saved on the phone
+  const other = useWeek(week ?? '', state.profile.timezone, !saved && Boolean(week));
+  const block = saved ?? other.data?.find((b) => b.id === id);
   return (
     <Sheet visible onClose={goBack}>
       {block ? (
         <MoveForm block={block} />
+      ) : other.isLoading ? (
+        <ActivityIndicator color={c.mark} style={{ marginVertical: 24 }} />
       ) : (
         <>
           <T variant="h2">This is not on your schedule any more.</T>

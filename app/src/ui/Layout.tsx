@@ -1,9 +1,9 @@
 // Screen scaffolding: safe-area screens, top bars, avatar, loading and error states.
 
-import { router } from 'expo-router';
 import type { ReactNode } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, type StyleProp, View, type ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { goBack } from '@/lib/nav';
 import { fonts, screenPadding, useTheme } from '@/lib/theme';
 import { Button, IconButton } from './Button';
 import { Icon } from './Icon';
@@ -73,7 +73,7 @@ export function TopBar({
       <IconButton
         icon={close ? 'x' : 'chevronLeft'}
         label={close ? 'Close' : 'Back'}
-        onPress={onBack ?? (() => (router.canGoBack() ? router.back() : router.replace('/today')))}
+        onPress={onBack ?? goBack}
       />
       <View style={{ flex: 1 }}>
         {title ? (

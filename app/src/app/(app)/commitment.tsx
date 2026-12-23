@@ -3,7 +3,7 @@
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
-import { KeyboardAvoidingView, Platform, View } from 'react-native';
+import { KeyboardAvoidingView, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { AlertTiles, DateTile, DurationTile, TimeTile } from '@/features/pickers';
 import { api } from '@/lib/api';
@@ -135,7 +135,7 @@ export default function CommitmentScreen() {
   const rings = profile.call_for === 'all' || (profile.call_for === 'focus' && focus);
 
   return (
-    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
       <Screen
         footer={
             <Button
