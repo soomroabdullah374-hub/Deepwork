@@ -11,9 +11,8 @@ import type {
   ApplyResult,
   AssistantPlan,
   Block,
-  CallLine,
-  CallPending,
   CallTurn,
+  CallTurnInput,
   CommitmentCheck,
   DraftPlan,
   FreeSlot,
@@ -174,9 +173,8 @@ export const api = {
 
   deleteAccount: () => authed('DELETE', '/account'),
 
-  /** One turn of a reminder call: what they said (a clip, or text) → reply and change. */
-  callTurn: (input: { block_id: string; history: CallLine[]; audio?: string; mime?: string; said?: string; pending?: CallPending | null }) =>
-    authed<CallTurn>('POST', '/call/turn', { body: input, timeoutMs: 60_000 }),
+  /** One turn of a call: what they said (a clip, or text) → the answer and what it changed. */
+  callTurn: (input: CallTurnInput) => authed<CallTurn>('POST', '/call/turn', { body: input, timeoutMs: 25_000 }),
 
   /** Sends the recording itself as the body (the server also takes multipart). */
   transcribe: async (fileUri: string, mime = 'audio/mp4') => {

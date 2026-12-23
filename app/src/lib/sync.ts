@@ -26,6 +26,7 @@ interface Saved {
 let server: AppState | null = null;
 let savedAt = 0;
 let latest = 0;
+let settling: Promise<unknown> = Promise.resolve();
 
 const save = () => server && writeSaved('state', { shape: SHAPE, at: savedAt, state: server } satisfies Saved);
 
@@ -34,8 +35,13 @@ const now = (): AppState | null => (server ? settle(applyAll(server, pending()).
 
 function show(state: AppState, updatedAt?: number) {
   queryClient.setQueryData(STATE_KEY, state, updatedAt ? { updatedAt } : undefined);
-  void setPhone(state);
+  settling = setPhone(state);
 }
+
+/** The phone has its alarms and the server knows about them (as far as it could be told). */
+export const phoneSettled = async (): Promise<void> => {
+  await settling;
+};
 
 /** What was saved last, at once. Called when the app starts, on screen or not. */
 export function openSaved(): boolean {
@@ -76,7 +82,7 @@ export async function fetchState(): Promise<AppState> {
   savedAt = Date.now();
   save();
   const state = now()!;
-  void setPhone(state).then(() => reportPhone());
+  settling = setPhone(state).then(() => reportPhone());
   return state;
 }
 
@@ -136,7 +142,7 @@ export function takePressed(): boolean {
 /** Sets the alarms again from what is known (a setting of this phone changed). */
 export function replan(): void {
   const state = now();
-  if (state) void setPhone(state);
+  if (state) settling = setPhone(state);
 }
 
 // The account is gone: nothing of it stays, and nothing may ring any more.

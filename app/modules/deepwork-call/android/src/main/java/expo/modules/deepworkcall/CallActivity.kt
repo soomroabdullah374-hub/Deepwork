@@ -4,7 +4,9 @@ import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
@@ -32,6 +34,7 @@ class CallActivity : ReactActivity() {
   private var cover: RingingView? = null
   private var quietVolume = -1
   private var raisedVolume = -1
+  private var sound: AudioFocusRequest? = null
 
   override fun onCreate(savedInstanceState: Bundle?) {
     overLockScreen()
@@ -95,6 +98,8 @@ class CallActivity : ReactActivity() {
     val call = alarm ?: return
     if (phase != Phase.RINGING) return
     phase = Phase.ANSWERED
+    // before the ringing gives the sound back
+    holdSound()
     RingService.answered(this, call)
     makeAudible()
     cover?.connecting()
@@ -162,6 +167,7 @@ class CallActivity : ReactActivity() {
     if (phase != Phase.RINGING) alarm?.let { Store.log(this, it, "ended") }
     phase = Phase.RINGING
     restoreVolume()
+    giveSoundBack()
     super.finish()
     Bridge.tell("call")
   }
@@ -216,6 +222,25 @@ class CallActivity : ReactActivity() {
     } catch (e: SecurityException) {
       Log.w(TAG, "the volume could not be changed", e)
     }
+  }
+
+  /** Music and videos stay paused for the whole call. */
+  private fun holdSound() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+      .setAudioAttributes(
+        AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build(),
+      )
+      .setOnAudioFocusChangeListener { }
+      .build()
+    getSystemService(AudioManager::class.java)?.requestAudioFocus(request)
+    sound = request
+  }
+
+  private fun giveSoundBack() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    sound?.let { getSystemService(AudioManager::class.java)?.abandonAudioFocusRequest(it) }
+    sound = null
   }
 
   private fun restoreVolume() {

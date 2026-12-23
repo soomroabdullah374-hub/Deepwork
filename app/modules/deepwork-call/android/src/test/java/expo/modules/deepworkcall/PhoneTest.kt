@@ -204,6 +204,20 @@ class PhoneTest {
   }
 
   @Test
+  fun `the countdown of a running session leaves when its time is up`() {
+    val ends = evening + 20 * MINUTE
+    val session = JSONObject().put("block_id", "b1").put("title", "Exam prep").put("body", "Until 9 PM").put("ends_at", ends)
+    Notes.focus(app, session)
+    val note = notes.allNotifications.single { it.channelId == Notes.FOCUS }
+    assertTrue(note.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER))
+    // by itself, also if nothing else happens
+    assertTrue(note.timeoutAfter in 20 * MINUTE..21 * MINUTE)
+    plan(alarm("end:b1", 20) { put("kind", "end").put("group", "b1@run").put("until", ends + 60 * MINUTE).put("title", "Time's up") }, groups = setOf("b1@run"))
+    pass(20)
+    assertEquals(listOf("Time's up"), notes.allNotifications.map { it.extras.getString(Notification.EXTRA_TITLE) })
+  }
+
+  @Test
   fun `the app's words are used`() {
     val urdu = JSONObject().put("words", JSONObject().put("min", "منٹ"))
     plan(alarm("a", 10) { put("body", "{in} میں شروع") }, settings = urdu)

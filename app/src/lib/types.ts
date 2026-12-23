@@ -260,9 +260,9 @@ export interface CallLine {
   text: string;
 }
 
-/** A change planned on the call, waiting for their yes. */
 /** Kept by the app between turns and sent back as it came; the server reads it. */
 export interface CallPending {
+  /** A change planned on the call, waiting for their yes. */
   run_id: string;
   summary: string;
   /** Free times just offered ("YYYY-MM-DDTHH:MM"), so "aath baje" means one of them. */
@@ -271,13 +271,29 @@ export interface CallPending {
   done?: string[];
 }
 
+/** One thing said on a call. */
+export interface CallTurnInput {
+  /** What the call is about: something on the calendar, the day, a reminder of your own, or just a test. */
+  about: 'block' | 'day' | 'note' | 'test';
+  block_id?: string;
+  reminder_id?: string;
+  /** A reminder in its own words. */
+  title?: string;
+  history: CallLine[];
+  pending?: CallPending | null;
+  /** A recording in base64, or the words themselves. */
+  audio?: string;
+  mime?: string;
+  said?: string;
+}
+
 export interface CallTurn {
   /** What they said, in Roman Urdu or English. */
   heard: string;
   /** Nothing that sounded like words. */
   silent?: boolean;
   reply?: { text: string; voice: string; language: 'en' | 'ur-Latn' };
-  action?: { type: string; ok: boolean; minutes?: number | null; date?: string | null; time?: string | null };
+  action?: { type: string; ok: boolean; block_id?: string | null };
   changed?: boolean;
   pending: CallPending | null;
   end_call?: boolean;

@@ -1,0 +1,95 @@
+import { describe, expect, it } from '@jest/globals';
+import type { PhoneChecks, RingEntry } from '../../../modules/deepwork-call';
+import { phoneHints, ringStories, ringTrouble, setupSteps } from '../setup';
+
+const GOOD: PhoneChecks = {
+  notifications: true, reminders_channel: 'ok', calls_channel: 'ok', exact_alarms: true, battery: true, restricted: false,
+  full_screen: true, microphone: true, maker: 'other', ringer: 'normal', ring_volume: 0.6, media_volume: 0.5, do_not_disturb: false,
+  started_at: 0, armed: 40,
+};
+const states = (c: Partial<PhoneChecks>, ticked: string[] = []) =>
+  Object.fromEntries(setupSteps({ ...GOOD, ...c }, ticked, { urduVoice: null }).map((s) => [s.id, s.state]));
+
+describe('what this phone needs so it can ring', () => {
+  it('asks only for what is there to ask on an ordinary phone', () => {
+    expect(states({})).toEqual({ notifications: 'ok', microphone: 'ok', battery: 'ok' });
+    expect(states({ notifications: false, battery: false })).toEqual({ notifications: 'todo', microphone: 'ok', battery: 'todo' });
+  });
+
+  it('adds the switches that were turned off by hand, and only then', () => {
+    expect(states({ calls_channel: 'silent', exact_alarms: false, full_screen: false, restricted: true })).toMatchObject({
+      calls_channel: 'todo', exact_alarms: 'todo', full_screen: 'todo', app: 'todo',
+    });
+  });
+
+  it('on a Vivo reads two switches and asks about the two it cannot read', () => {
+    expect(states({ maker: 'vivo', popups: false, lock_screen: true })).toEqual({
+      notifications: 'ok', microphone: 'ok', battery: 'ok', lock_screen: 'ok', popups: 'todo', autostart: 'ask', background_power: 'ask',
+    });
+    // a phone that does not tell: all four are up to the person
+    expect(states({ maker: 'vivo' })).toMatchObject({ lock_screen: 'ask', popups: 'ask' });
+    // ticked off by the person
+    expect(states({ maker: 'vivo', popups: true, lock_screen: true }, ['autostart', 'background_power'])).toMatchObject({ autostart: 'ok', background_power: 'ok' });
+    // a tick does not hide a switch that is known to be off
+    expect(states({ maker: 'vivo', popups: false, lock_screen: true }, ['popups'])).toMatchObject({ popups: 'todo' });
+  });
+
+  it('asks for an Urdu voice only when calls are in Urdu and the phone has none', () => {
+    const ids = (urduVoice: boolean | null) => setupSteps(GOOD, [], { urduVoice }).map((s) => `${s.id}:${s.state}`);
+    expect(ids(null)).not.toContain('voice:todo');
+    expect(ids(true)).toContain('voice:ok');
+    expect(ids(false)).toContain('voice:todo');
+  });
+
+  it('says when the phone would ring without a sound right now', () => {
+    expect(phoneHints(GOOD, false)).toEqual([]);
+    expect(phoneHints({ ...GOOD, ringer: 'silent' }, false)[0]).toMatchObject({ id: 'silent' });
+    expect(phoneHints({ ...GOOD, ringer: 'vibrate' }, false)[0].text).toContain('vibrate');
+    expect(phoneHints({ ...GOOD, ringer: 'silent' }, true)).toEqual([]);
+    expect(phoneHints({ ...GOOD, ring_volume: 0 }, false)[0]).toMatchObject({ id: 'volume' });
+    expect(phoneHints({ ...GOOD, do_not_disturb: true }, false)[0]).toMatchObject({ id: 'do_not_disturb' });
+  });
+});
+
+const MIN = 60_000;
+const T0 = 1_800_000_000_000;
+const entry = (id: string, what: RingEntry['what'], min: number, over: Partial<RingEntry> = {}): RingEntry => ({
+  id, kind: 'call', mode: 'call', title: 'Cloud labs', due: T0, when: T0 + min * MIN, what, ...over,
+});
+
+describe('what happened to your reminders and calls', () => {
+  it('tells one story per call, newest first, without the silent syncs', () => {
+    const stories = ringStories([
+      entry('call:1', 'rang', 0, { note: 'alarm, phone on vibrate, screen off' }),
+      entry('call:1', 'answered', 0.2),
+      entry('call:1', 'ended', 2),
+      entry('sync:1', 'synced', 3, { kind: 'sync', mode: 'silent' }),
+      entry('lead:2', 'shown', 30, { due: T0 + 30 * MIN, kind: 'lead', mode: 'notify', title: 'Gym in 30 min', note: 'alarm' }),
+    ]);
+    expect(stories.map((s) => s.id)).toEqual(['lead:2', 'call:1']);
+    expect(stories[1]).toMatchObject({ title: 'Cloud labs', mode: 'call', tone: 'ok', due: T0, events: ['Rang, vibrating only (phone on vibrate)', 'You answered'] });
+    expect(stories[0].events).toEqual(['Shown']);
+  });
+
+  it('says plainly when the phone was the problem', () => {
+    const [late] = ringStories([entry('a', 'shown', 12, { mode: 'notify', note: 'found late, 12 min late' })]);
+    expect(late).toMatchObject({ tone: 'warn', events: ['Shown 12 min late'] });
+    const [blocked] = ringStories([entry('b', 'blocked', 60)]);
+    expect(blocked).toMatchObject({ tone: 'warn', events: ['Your phone had stopped DeepWork'] });
+    const [hidden] = ringStories([entry('c', 'hidden', 0, { mode: 'notify', note: 'notifications are off' })]);
+    expect(hidden.events).toEqual(['Not shown: notifications are off']);
+    const [off] = ringStories([entry('d', 'phone_off', 60)]);
+    expect(off).toMatchObject({ tone: 'muted', events: ['The phone was switched off'] });
+    const [second] = ringStories([entry('e', 'rang', 0, { note: 'alarm' }), entry('e', 'missed', 1), entry('e#2-6', 'rang', 6, { note: 'alarm' }), entry('e#2-6', 'answered', 6)]);
+    expect(second).toMatchObject({ id: 'e', events: ['Rang', 'Not answered', 'Rang again', 'You answered'] });
+  });
+
+  it('counts recent trouble with this phone, for the card on Today', () => {
+    const now = T0 + 24 * 60 * MIN;
+    expect(ringTrouble([entry('a', 'rang', 0)], now)).toBeNull();
+    expect(ringTrouble([entry('a', 'blocked', 5), entry('b', 'blocked', 6), entry('b', 'late', 6)], now)).toEqual({ kind: 'stopped', times: 2 });
+    expect(ringTrouble([entry('a', 'hidden', 5)], now)).toEqual({ kind: 'hidden', times: 1 });
+    // old news
+    expect(ringTrouble([entry('a', 'blocked', 5)], now + 5 * 24 * 60 * MIN)).toBeNull();
+  });
+});

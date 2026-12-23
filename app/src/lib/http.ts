@@ -50,14 +50,16 @@ export async function call<T>(method: string, path: string, opts: CallOptions = 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 30_000);
   let res: Response;
+  let text: string;
   try {
     res = await fetch(buildUrl(path, opts.query), { method, headers, body, signal: controller.signal });
+    // the time limit counts until the last byte: a weak line can stall half way
+    text = await res.text();
   } catch {
     throw new ApiError(0, 'offline', "Can't reach DeepWork. Check your connection and try again.");
   } finally {
     clearTimeout(timer);
   }
-  const text = await res.text();
   let data: unknown = null;
   if (text) {
     try {

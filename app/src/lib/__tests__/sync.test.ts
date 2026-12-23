@@ -6,6 +6,7 @@ import { makeState } from './fixtures';
 // what the phone's files and the native side hold; survives a "restart" of the app
 const mockFiles = new Map<string, string>();
 let mockPressed: PressedButton[] = [];
+let mockStatus = 'signed_in';
 
 jest.mock('../saved', () => ({
   readSaved: (name: string) => (mockFiles.has(name) ? JSON.parse(mockFiles.get(name)!) : null),
@@ -17,7 +18,8 @@ jest.mock('../saved', () => ({
 jest.mock('../api', () => ({
   api: { state: jest.fn(), blockAction: jest.fn(), putAlarms: jest.fn(), putPhone: jest.fn(), registerDevice: jest.fn() },
 }));
-jest.mock('../auth', () => ({ onAccountReset: jest.fn() }));
+jest.mock('../auth', () => ({ onAccountReset: jest.fn(), bootstrap: jest.fn(async () => undefined), getAuth: () => ({ status: mockStatus, user: null }) }));
+jest.mock('../prefs', () => ({ loadPrefs: jest.fn(async () => undefined) }));
 jest.mock('../phone', () => ({ setPhone: jest.fn(async () => undefined), reportPhone: jest.fn(async () => undefined), forgetPhone: jest.fn() }));
 jest.mock('../../../modules/deepwork-call', () => ({
   pressedButtons: () => [...mockPressed],
@@ -193,5 +195,53 @@ describe('keeping server, phone and screens in step', () => {
     expect(mockFiles.size).toBe(0);
     expect(cache.queryClient.getQueryData(cache.STATE_KEY)).toBeUndefined();
     expect(phone.forgetPhone).toHaveBeenCalledTimes(1);
+  });
+
+  describe('without a screen', () => {
+    const background = () => (require('../background') as typeof import('../background')).syncInBackground;
+    beforeEach(() => {
+      mockStatus = 'signed_in';
+    });
+
+    it('sends what was pressed and waits until the phone is set', async () => {
+      const first = load();
+      first.api.state.mockResolvedValue(state());
+      await first.sync.refresh();
+
+      mockPressed = [{ id: 'p1', type: 'skip', block_id: 's1', at: Date.now() }];
+      const { api, phone, status } = load();
+      api.blockAction.mockImplementation(async () => after(state().blocks[0], { status: 'skipped' }));
+      api.state.mockResolvedValue({ ...state(), blocks: state().blocks.map((b) => (b.id === 's1' ? { ...b, status: 'skipped' as const } : b)) });
+      let told = false;
+      phone.reportPhone.mockImplementation(async () => {
+        await settled();
+        told = true;
+      });
+      await background()();
+      expect(api.blockAction).toHaveBeenCalledWith('s1', 'skip', expect.objectContaining({ key: 'p1' }));
+      expect(status('s1')).toBe('skipped');
+      expect(told).toBe(true);
+      expect(mockPressed).toEqual([]);
+    });
+
+    it('still sets the phone from the saved plan without internet, once for two starts', async () => {
+      const first = load();
+      first.api.state.mockResolvedValue(state());
+      await first.sync.refresh();
+
+      const { api, phone, offline } = load();
+      api.state.mockRejectedValue(offline());
+      const run = background();
+      await Promise.all([run(), run()]);
+      expect(phone.setPhone).toHaveBeenCalled();
+      expect(api.state).toHaveBeenCalledTimes(1);
+    });
+
+    it('asks the server nothing before there is an account', async () => {
+      mockStatus = 'signed_out';
+      const { api } = load();
+      await background()();
+      expect(api.state).not.toHaveBeenCalled();
+    });
   });
 });

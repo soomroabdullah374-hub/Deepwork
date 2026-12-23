@@ -93,8 +93,21 @@ function speakOnPhone(text: string, options: Speech.SpeechOptions): Promise<void
   return untilDone(maxMs(text), (done) => Speech.speak(text, { ...options, onDone: done, onStopped: done, onError: done }));
 }
 
-export async function speakReply(reply: Reply): Promise<void> {
-  if (await playFromServer(reply)) return;
+/** The phone's voices are looked up once; done early, the first words come without a wait. */
+export const warmUpVoice = (): void => void findUrduVoice();
+
+/** The phone can speak Urdu itself; null while that is not known. */
+export async function hasUrduVoice(): Promise<boolean | null> {
+  try {
+    return (await Speech.getAvailableVoicesAsync()).some((v) => v.language.toLowerCase().startsWith('ur'));
+  } catch {
+    return null;
+  }
+}
+
+/** `onPhone`: with the phone's own voice, at once and also without internet (calls). */
+export async function speakReply(reply: Reply, { onPhone = false } = {}): Promise<void> {
+  if (!onPhone && (await playFromServer(reply))) return;
   stopReply();
   if (reply.language === 'en') return speakOnPhone(reply.tts || reply.text, { language: 'en-US' });
   const voice = await findUrduVoice();

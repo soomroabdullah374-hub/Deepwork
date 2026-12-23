@@ -1,0 +1,149 @@
+import { describe, expect, it } from '@jest/globals';
+import { closing, opening, sayAt, sayDay, sayIn, sayLength, sayTime } from '../say';
+import type { PhoneAlarm } from '../plan';
+import type { AppState } from '../types';
+import { block, commitment, makeState, TZ } from './fixtures';
+import { localToUtc } from '../time';
+
+const both = (l: { text: string; tts: string }) => [l.text, l.tts];
+const at = (local: string) => localToUtc(local, TZ);
+
+describe('saying times the way people say them', () => {
+  it('in Urdu, with the part of the day and the half hours by name', () => {
+    expect(both(sayTime('20:00', 'ur-Latn'))).toEqual(['raat 8 baje', 'رات آٹھ بجے']);
+    expect(both(sayTime('09:15', 'ur-Latn'))).toEqual(['subah sawa 9 baje', 'صبح سوا نو بجے']);
+    expect(both(sayTime('17:30', 'ur-Latn'))).toEqual(['shaam saade 5 baje', 'شام ساڑھے پانچ بجے']);
+    expect(both(sayTime('13:30', 'ur-Latn'))).toEqual(['dopahar dedh baje', 'دوپہر ڈیڑھ بجے']);
+    expect(both(sayTime('14:30', 'ur-Latn'))).toEqual(['dopahar dhai baje', 'دوپہر ڈھائی بجے']);
+    expect(both(sayTime('18:45', 'ur-Latn'))).toEqual(['shaam paune 7 baje', 'شام پونے سات بجے']);
+    expect(both(sayTime('00:00', 'ur-Latn'))).toEqual(['raat 12 baje', 'رات بارہ بجے']);
+    expect(both(sayTime('20:10', 'ur-Latn'))).toEqual(['raat 8 baj kar 10 minute', 'رات آٹھ بج کر دس منٹ']);
+    expect(both(sayAt('20:10', 'ur-Latn'))).toEqual(['raat 8 baj kar 10 minute par', 'رات آٹھ بج کر دس منٹ پر']);
+    expect(sayAt('20:00', 'ur-Latn').text).toBe('raat 8 baje');
+  });
+
+  it('in English', () => {
+    expect(sayTime('20:00', 'en').tts).toBe('8 PM');
+    expect(sayTime('00:05', 'en').text).toBe('12:05 AM');
+    expect(sayAt('09:30', 'en').text).toBe('at 9:30 AM');
+  });
+
+  it('says how long and how soon', () => {
+    expect(both(sayLength(90, 'ur-Latn'))).toEqual(['dedh ghanta', 'ڈیڑھ گھنٹہ']);
+    expect(both(sayLength(120, 'ur-Latn'))).toEqual(['2 ghante', 'دو گھنٹے']);
+    expect(both(sayLength(150, 'ur-Latn'))).toEqual(['dhai ghante', 'ڈھائی گھنٹے']);
+    expect(both(sayLength(80, 'ur-Latn'))).toEqual(['1 ghanta 20 minute', 'ایک گھنٹہ بیس منٹ']);
+    expect(both(sayLength(45, 'ur-Latn'))).toEqual(['45 minute', 'پینتالیس منٹ']);
+    expect(both(sayIn(10, 'ur-Latn'))).toEqual(['10 minute mein', 'دس منٹ میں']);
+    expect(both(sayIn(60, 'ur-Latn'))).toEqual(['1 ghante mein', 'ایک گھنٹے میں']);
+    expect(both(sayIn(30, 'ur-Latn'))).toEqual(['aadhe ghante mein', 'آدھے گھنٹے میں']);
+    expect(sayLength(90, 'en').text).toBe('an hour and a half');
+    expect(sayLength(80, 'en').text).toBe('1 hour 20 minutes');
+    expect(sayIn(1, 'en').text).toBe('in 1 minute');
+  });
+
+  it('names the day', () => {
+    expect(both(sayDay('2026-10-26', '2026-10-25', 'ur-Latn'))).toEqual(['kal', 'کل']);
+    expect(both(sayDay('2026-10-30', '2026-10-25', 'ur-Latn'))).toEqual(['Jumma ko', 'جمعہ کو']);
+    expect(sayDay('2026-10-30', '2026-10-25', 'en').text).toBe('on Friday');
+    expect(sayDay('2026-11-05', '2026-10-25', 'en').text).toBe('on 5 November');
+  });
+});
+
+const call = (over: Partial<PhoneAlarm>): PhoneAlarm => ({
+  id: 'x', kind: 'call', mode: 'call', at: 0, until: 0, title: 'Something', body: '', url: '', group: '', buttons: [], ...over,
+});
+const urdu = (over: Partial<AppState> = {}): AppState => {
+  const s = makeState(over);
+  return { ...s, profile: { ...s.profile, language: 'ur-Latn' } };
+};
+
+describe('what DeepWork says when you pick up', () => {
+  it('tells the session, when it is, how long, and what comes after', () => {
+    const state = makeState();
+    state.blocks.push(block('c_eve', 'commitment', 'Dinner with family', '2026-10-25T21:00', '2026-10-25T22:00'));
+    const line = opening(call({ about: 'block', block_id: 's_sun25' }), state, at('2026-10-25T17:50'));
+    expect(line.text).toBe(
+      'Hello Abdullah, this is DeepWork. Your session Cloud Data Engineering labs starts in 10 minutes, at 6 PM, for 1 hour. After that you have Dinner with family at 9 PM. Are you ready?',
+    );
+    const ur = opening(call({ about: 'block', block_id: 's_sun25' }), { ...urdu(), blocks: state.blocks }, at('2026-10-25T17:50'));
+    expect(ur.text).toBe(
+      'Assalam-o-alaikum Abdullah, yeh DeepWork ki call hai. Aap ka session Cloud Data Engineering labs 10 minute mein hai, shaam 6 baje, 1 ghante ke liye. Us ke baad raat 9 baje Dinner with family hai. Aap tayyar hain?',
+    );
+    expect(ur.tts).toContain('دس منٹ میں ہے، شام چھ بجے، ایک گھنٹے کے لیے۔');
+    // no half-translated leftovers
+    expect(ur.text).not.toMatch(/[{}]|undefined/);
+    expect(ur.tts).not.toMatch(/[{}]|undefined/);
+  });
+
+  it('says so when its time has already come, and when nothing comes after', () => {
+    const line = opening(call({ about: 'block', block_id: 's_sun25' }), makeState(), at('2026-10-25T18:03'));
+    expect(line.text).toBe('Hello Abdullah, this is DeepWork. It is time for your session Cloud Data Engineering labs, for 1 hour. After that there is nothing else today. Shall we start?');
+  });
+
+  it('tells a class or meeting until when it goes, with its note', () => {
+    const state = makeState({ commitments: [commitment('c1', 'Training class', [1], '14:00', 180, { note: 'Bring the laptop' })] });
+    const line = opening(call({ about: 'block', block_id: 'c_mon26' }), state, at('2026-10-26T13:50'));
+    expect(line.text).toBe(
+      'Hello Abdullah, this is DeepWork. Training class is in 10 minutes, at 2 PM, until 5 PM. Your note says: Bring the laptop. After that you have Finish AI Agent portfolio project at 8 PM. Anything to change?',
+    );
+  });
+
+  it('reads out the day, in order, with times', () => {
+    const line = opening(call({ kind: 'daily_call', about: 'day' }), makeState(), at('2026-10-26T08:00'));
+    expect(line.text).toBe(
+      'Hello Abdullah, this is DeepWork. You have 2 things today. At 2 PM, Training class, until 5 PM. At 8 PM, Finish AI Agent portfolio project, for an hour and a half. Would you like to change anything?',
+    );
+    const ur = opening(call({ kind: 'daily_call', about: 'day' }), urdu(), at('2026-10-26T08:00'));
+    expect(ur.text).toBe(
+      'Assalam-o-alaikum Abdullah, yeh DeepWork ki call hai. Aaj aap ke 2 kaam hain. Dopahar 2 baje Training class, shaam 5 baje tak. Raat 8 baje Finish AI Agent portfolio project, dedh ghanta. Is mein kuch badalna hai?',
+    );
+    expect(ur.tts).toContain('آج آپ کے دو کام ہیں۔');
+  });
+
+  it('reads tomorrow once today is over, and at most six things', () => {
+    const state = makeState();
+    const night = opening(call({ about: 'day' }), state, at('2026-10-25T22:00'));
+    expect(night.text).toContain('You have 2 things tomorrow. At 2 PM');
+    state.blocks = Array.from({ length: 8 }, (_, i) => block(`b${i}`, 'commitment', `Thing ${i + 1}`, `2026-10-26T${String(9 + i).padStart(2, '0')}:00`, `2026-10-26T${String(9 + i).padStart(2, '0')}:30`));
+    const full = opening(call({ about: 'day' }), state, at('2026-10-26T08:00'));
+    expect(full.text).toContain('Thing 6');
+    expect(full.text).not.toContain('Thing 7');
+    expect(full.text).toContain('And 2 more.');
+  });
+
+  it('says when a day is free', () => {
+    const line = opening(call({ about: 'day' }), makeState({ blocks: [] }), at('2026-10-26T08:00'));
+    expect(line.text).toBe('Hello Abdullah, this is DeepWork. There is nothing on your plan for the rest of today. Shall we add something?');
+  });
+
+  it('gives your own reminder in your words', () => {
+    const alarm = call({ kind: 'custom_call', about: 'note', title: 'Call Ammi', at: at('2026-10-25T18:45').getTime() });
+    expect(opening(alarm, makeState(), at('2026-10-25T18:45')).text).toBe(
+      'Hello Abdullah, this is DeepWork. You asked me to remind you at 6:45 PM: Call Ammi. Shall I remind you again later?',
+    );
+    expect(opening(alarm, urdu(), at('2026-10-25T18:45')).text).toBe(
+      'Assalam-o-alaikum Abdullah, yeh DeepWork ki call hai. Aap ne shaam paune 7 baje yaad dilane ko kaha tha: Call Ammi. Baad mein dobara yaad dilana hai?',
+    );
+  });
+
+  it('keeps titles to itself when you asked for that', () => {
+    const state = makeState();
+    state.profile.hide_titles = true;
+    const line = opening(call({ about: 'block', block_id: 's_sun25' }), state, at('2026-10-25T17:50'));
+    expect(line.text).toContain('Your focus session starts in 10 minutes');
+    expect(line.text).not.toContain('Cloud');
+  });
+
+  it('still says something useful when the plan is not there', () => {
+    const line = opening(call({ about: 'block', block_id: 'gone', title: 'Gym' }), makeState(), at('2026-10-25T17:50'));
+    expect(line.text).toBe('Hello Abdullah, this is DeepWork. Gym. Anything to change?');
+    expect(opening(call({ about: 'block', block_id: 'gone', title: 'Gym' }), null, new Date()).text).toBe('Hello, this is DeepWork. Gym. Anything to change?');
+  });
+
+  it('confirms a button with the new time', () => {
+    expect(closing('snooze', 'ur-Latn', '20:10').text).toBe('Theek hai, ab yeh raat 8 baj kar 10 minute par hai.');
+    expect(closing('snooze', 'en', '20:10').text).toBe('Okay, it is now at 8:10 PM.');
+    expect(closing('start', 'en').text).toBe("Great, let's start.");
+  });
+});

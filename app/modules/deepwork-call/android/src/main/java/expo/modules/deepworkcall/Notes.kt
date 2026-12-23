@@ -17,6 +17,7 @@ import android.text.format.DateFormat
 import android.util.Log
 import org.json.JSONObject
 import java.util.Date
+import kotlin.math.max
 
 /** Everything DeepWork puts in the notification shade. */
 internal object Notes {
@@ -115,6 +116,7 @@ internal object Notes {
   private fun tag(alarm: Alarm) = alarm.group.ifEmpty { alarm.id }
 
   fun show(context: Context, alarm: Alarm): Boolean {
+    if (alarm.kind == "end") hideFocus(context)
     val now = Clock.now()
     val words = Store.words(context)
     val body = alarm.body(now, words)
@@ -241,6 +243,8 @@ internal object Notes {
       .setChronometerCountDown(true)
       .addAction(button(context, words["finish"], openApp(context, alarm, "finish", "deepwork://focus/$block?finish=1")))
       .addAction(button(context, words["extend"], press(context, alarm, "extend")))
+    // gone when its time is up, also when the app is closed by then
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) builder.setTimeoutAfter(max(1000, ends - Clock.now() + 1000))
     post(context, null, FOCUS_ID, builder.build())
   }
 
