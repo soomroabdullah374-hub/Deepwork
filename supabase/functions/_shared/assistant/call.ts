@@ -25,7 +25,7 @@ import {
   WEEKDAYS_LONG,
   WEEKDAYS_SHORT,
 } from '../time.ts';
-import { calendarLine, otherDay } from './days.ts';
+import { calendarLine, comingYear, otherDay } from './days.ts';
 import { type ChatMessage, chatJson, type ChatOptions } from './llm.ts';
 import { fromFallback, planWithLlm, promptContext } from './planner.ts';
 import { plain } from './quick.ts';
@@ -466,7 +466,12 @@ export async function callReply(c: CallContext, history: CallLine[], said: strin
     );
     const parsed = CallReplySchema.safeParse(out.data);
     if (!parsed.success || !parsed.data.reply) throw new HttpError(502, 'ai_failed', 'The call agent could not answer.');
-    return parsed.data;
+    const { action, asked_date, ...rest } = parsed.data;
+    return {
+      ...rest,
+      asked_date: asked_date && comingYear(asked_date, c.today),
+      action: { ...action, date: action.date && comingYear(action.date, c.today) },
+    };
   };
   const first = await answer(15_000);
   const off = note ? null : wrongDate(first, said, c.today) ?? (c.about === 'note' ? null : forNothing(first, said));

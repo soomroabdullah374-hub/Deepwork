@@ -1,5 +1,5 @@
 import { assert, assertEquals, assertStringIncludes } from 'jsr:@std/assert@1';
-import { calendarLine, daysSaid, otherDay, planOnOtherDay, weekFromToday } from '../_shared/assistant/days.ts';
+import { calendarLine, comingYear, daysSaid, inComingYear, otherDay, planOnOtherDay, weekFromToday } from '../_shared/assistant/days.ts';
 import type { Plan, PlanAction } from '../_shared/assistant/schema.ts';
 
 const SUNDAY = '2026-10-25'; // the day all of this is said on
@@ -93,4 +93,27 @@ Deno.test('a week to look at begins today', () => {
   for (const said of ['Show me last week', 'pichla hafta dikhao', 'what was on my plan this week', 'پچھلا ہفتہ دکھاؤ']) {
     assertEquals(shown(said, '2026-10-19', '2026-10-25'), ['2026-10-19', '2026-10-25'], said);
   }
+});
+
+Deno.test('a date said near the end of the year is the coming one, not the one long gone', () => {
+  const EVE = '2026-12-24';
+  assertEquals(comingYear('2026-01-15', EVE), '2027-01-15');
+  assertEquals(comingYear('2025-12-28', EVE), '2026-12-28');
+  assertEquals(comingYear('2025-12-24', EVE), EVE);
+  assertEquals(comingYear('2024-02-29', EVE), '2027-03-01');
+  // the days around now, and a year they really mean, stay
+  for (const date of ['2026-12-23', '2026-11-30', '2026-07-01', EVE, '2027-01-15', '2028-01-15']) assertEquals(comingYear(date, EVE), date);
+
+  const dates = (said: string, action: Partial<PlanAction>) => {
+    const a = inComingYear(plan(action), said, EVE).actions[0];
+    return [a.start_local, a.from_date, a.until_date];
+  };
+  assertEquals(dates('Python seekhna hai 15 January tak', { type: 'add_goal', until_date: '2026-01-15' }), [undefined, undefined, '2027-01-15']);
+  assertEquals(dates('Exam on 5 January at 9', { type: 'add_commitment', start_local: '2026-01-05T09:00' }), ['2027-01-05T09:00', undefined, undefined]);
+  assertEquals(
+    dates('gym from 1 January to 31 March', { type: 'add_commitment', from_date: '2026-01-01', until_date: '2026-03-31' }),
+    [undefined, '2027-01-01', '2027-03-31'],
+  );
+  // looking back is looking back
+  assertEquals(dates('What did I do in January?', { type: 'show_schedule', start_local: '2026-01-01T00:00', until_date: '2026-01-31' }), ['2026-01-01T00:00', undefined, '2026-01-31']);
 });

@@ -117,6 +117,30 @@ export function planOnOtherDay(plan: Plan, said: string, today: string): string 
 
 const PAST = / (?:last|past|previous|yesterday|earlier|ago|did|was|were|had|missed|pichl[a-z]+|pechl[a-z]+|guz[a-z]*r[a-z]*|tha|thi|پچھل[اےی]|گزشتہ|گزر[اےی]|تھا|تھی|تھے) /;
 
+/** "15 January", said in December, is the coming one: the models now and then write the year that is ending. */
+export function comingYear(date: string, today: string): string {
+  // less than half a year back it may be meant: "last week", "the session I missed"
+  if (daysBetween(date, today) <= 183) return date;
+  const year = Number(today.slice(0, 4)) + (date.slice(5) < today.slice(5) ? 1 : 0);
+  return addDays(`${year}${date.slice(4)}`, 0); // 29 February only where there is one
+}
+
+/** The same for a whole plan, unless they are looking back. */
+export function inComingYear(plan: Plan, said: string, today: string): Plan {
+  const back = PAST.test(` ${plain(said)} `);
+  return {
+    ...plan,
+    actions: plan.actions.map((a) => {
+      if (back && a.type === 'show_schedule') return a;
+      const out = { ...a };
+      if (a.start_local) out.start_local = `${comingYear(a.start_local.slice(0, 10), today)}${a.start_local.slice(10)}`;
+      if (a.from_date) out.from_date = comingYear(a.from_date, today);
+      if (a.until_date) out.until_date = comingYear(a.until_date, today);
+      return out;
+    }),
+  };
+}
+
 /** "Show me my week" begins today, not on some day behind us, and is as long as it was meant to be. */
 export function weekFromToday(plan: Plan, said: string, today: string): Plan {
   if (PAST.test(` ${plain(said)} `)) return plan;

@@ -4,7 +4,7 @@
 
 import { config } from '../env.ts';
 import { callAboutDay, callInTwo, withCalls } from './calls.ts';
-import { calendarLine, planOnOtherDay, weekFromToday } from './days.ts';
+import { calendarLine, inComingYear, planOnOtherDay, weekFromToday } from './days.ts';
 import { type ChatMessage, chatJson, type ChatOptions } from './llm.ts';
 import { buildSystemPrompt, type PromptContext } from './prompt.ts';
 import { describeIssues, type Plan, PLAN_JSON_SCHEMA, type PlanAction, PlanSchema } from './schema.ts';
@@ -261,10 +261,11 @@ export async function planWithLlm(
     model = out.model;
     tokens = out.tokens;
     const parsed = PlanSchema.safeParse(out.data);
-    if (parsed.success) plan = parsed.data;
-    const complaint = parsed.success
-      ? wrongDay(parsed.data) ?? planOnOtherDay(parsed.data, said, ctx.today) ?? callInTwo(parsed.data, said)
-      : `That JSON does not match the schema (${describeIssues(parsed.error)}).`;
+    let complaint: string | null;
+    if (parsed.success) {
+      plan = inComingYear(parsed.data, said, ctx.today);
+      complaint = wrongDay(plan) ?? planOnOtherDay(plan, said, ctx.today) ?? callInTwo(plan, said);
+    } else complaint = `That JSON does not match the schema (${describeIssues(parsed.error)}).`;
     if (!complaint) break;
     messages = [
       ...messages,
