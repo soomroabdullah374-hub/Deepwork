@@ -71,7 +71,8 @@ begin
   b := pg_temp.j(r.content);
   step := 'state (first load)'; status := r.status;
   ok := r.status = 200 and b -> 'profile' ->> 'timezone' = 'Asia/Karachi' and b -> 'reminders' = '[]'::jsonb
-        and b -> 'profile' ->> 'default_lead_min' = '30' and b -> 'profile' ->> 'default_call_min' = '10';
+        and b -> 'profile' ->> 'default_lead_min' = '30' and b -> 'profile' ->> 'default_call_min' = '15'
+        and b -> 'profile' ->> 'call_mode' = 'always';
   info := case when r.status = 200
                then format('tz=%s name=%s goals=%s', b -> 'profile' ->> 'timezone', b -> 'profile' ->> 'display_name',
                            jsonb_array_length(b -> 'goals'))
@@ -167,6 +168,20 @@ begin
   step := 'rhythm back to evenings'; status := r.status;
   ok := r.status = 200 and jsonb_array_length(pg_temp.j(r.content) -> 'conflicts') = 0;
   info := left(r.content, 80); return next;
+
+  r := pg_temp.call('GET', v_api || '/goals/' || v_goal || '/free-slots?minutes=45', v_jwt);
+  b := pg_temp.j(r.content);
+  select s into v_slot from jsonb_array_elements(b -> 'slots') s where s -> 'taken' is null limit 1;
+  step := 'free times for one more session'; status := r.status; ok := r.status = 200 and v_slot is not null and (b ->> 'minutes')::int = 45;
+  info := (select string_agg(format('%s (%s)', to_char((s ->> 'starts_at')::timestamptz at time zone 'Asia/Karachi', 'Dy HH24:MI'), s ->> 'reason'), ', ')
+             from jsonb_array_elements(b -> 'slots') s); return next;
+
+  r := pg_temp.call('POST', v_api || '/goals/' || v_goal || '/sessions', v_jwt, jsonb_build_object('starts_at', v_slot ->> 'starts_at', 'minutes', 45));
+  b := pg_temp.j(r.content);
+  step := 'add that session'; status := r.status;
+  ok := r.status = 201 and (select count(*) from jsonb_array_elements(pg_temp.j((pg_temp.call('GET', v_api || '/state', v_jwt)).content) -> 'blocks') x
+    where x ->> 'goal_id' = v_goal and (x ->> 'starts_at')::timestamptz = (v_slot ->> 'starts_at')::timestamptz) = 1;
+  info := left(r.content, 120); return next;
 
   -- ── a goal that starts later, and freer lengths
   r := pg_temp.call('POST', v_api || '/goals/draft-plan', v_jwt, jsonb_build_object(
@@ -279,6 +294,19 @@ begin
   r := pg_temp.call('DELETE', v_api || '/reminders/' || v_item, v_jwt);
   step := 'delete the reminder'; status := r.status; ok := r.status = 200; info := left(r.content, 80); return next;
 
+  r := pg_temp.call('POST', v_api || '/reminders', v_jwt, jsonb_build_object('title', 'Take medicine', 'mode', 'call', 'at_time', '21:00', 'on_date', (v_today + 1)::text));
+  v_item := coalesce(pg_temp.j(r.content) ->> 'reminder_id', pg_temp.j(r.content) ->> 'id');
+  b := pg_temp.j((pg_temp.call('GET', v_api || '/state', v_jwt)).content) -> 'reminders' -> 0;
+  step := 'a reminder rings at the usual times'; status := r.status;
+  ok := r.status = 201 and b ->> 'mode' = 'call' and b -> 'lead_min' = 'null'::jsonb and b -> 'call_lead_min' = 'null'::jsonb;
+  info := left(b::text, 200); return next;
+
+  r := pg_temp.call('PATCH', v_api || '/reminders/' || v_item, v_jwt, jsonb_build_object('title', 'Take medicine', 'mode', 'call', 'at_time', '21:00',
+         'on_date', (v_today + 1)::text, 'lead_min', 60, 'call_lead_min', 0));
+  b := pg_temp.j((pg_temp.call('GET', v_api || '/state', v_jwt)).content) -> 'reminders' -> 0;
+  step := 'or at times of its own'; status := r.status;
+  ok := r.status = 200 and b ->> 'lead_min' = '60' and b ->> 'call_lead_min' = '0'; info := left(b::text, 200); return next;
+
   r := pg_temp.call('PUT', v_api || '/alarms', v_jwt, jsonb_build_object('alarms', jsonb_build_array(
          jsonb_build_object('id', 'call:e2e:1', 'kind', 'call', 'at', to_char(now() + interval '2 days', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')),
          jsonb_build_object('id', 'lead:e2e:1', 'kind', 'notify', 'at', to_char(now() + interval '3 days', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')))));
@@ -299,6 +327,12 @@ begin
   step := 'assistant plan'; status := r.status;
   ok := r.status = 200 or (r.status = 503 and b -> 'error' ->> 'code' = 'ai_not_configured');
   info := coalesce(b ->> 'reply_text', b -> 'error' ->> 'message'); return next;
+
+  r := pg_temp.call('POST', v_api || '/assistant/plan', v_jwt, '{"text":"Call me and tell me my schedule."}');
+  b := pg_temp.j(r.content);
+  step := '"call me and tell me my schedule" rings now'; status := r.status;
+  ok := r.status = 200 and b -> 'actions' -> 0 ->> 'type' = 'call_now' and b -> 'actions' -> 0 ->> 'status' = 'info';
+  info := coalesce(b ->> 'reply_text', left(r.content, 160)); return next;
 
   -- ── export, then delete everything
   r := pg_temp.call('GET', v_api || '/export', v_jwt);

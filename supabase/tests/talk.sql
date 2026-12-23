@@ -1,5 +1,5 @@
 -- What people say on a call, against the deployed API with the real AI: their plan read out,
--- an item moved, "call me at ten", a note, a whole goal. Typed here instead of spoken.
+-- an item moved, "call me at ten", a note, a whole goal, "I took it". Typed here instead of spoken.
 --
 -- Run one part at a time (each a call of its own, under a minute; the free AI plan allows
 -- about two turns a minute):   select * from pg_temp.talk(1);
@@ -26,6 +26,7 @@ declare
   v_jwt   text;
   v_state jsonb;
   v_day   text;  -- tomorrow's class
+  v_note  text;  -- a reminder of their own, in 15 minutes
   v_about jsonb;
   v_hist  jsonb := '[]'::jsonb;
   v_pend  jsonb;
@@ -51,10 +52,19 @@ begin
     select x ->> 'id' into v_day from jsonb_array_elements(v_state -> 'blocks') x
      where x ->> 'title' = 'Training class' and ((x ->> 'starts_at')::timestamptz at time zone 'Asia/Karachi')::date = v_today + 1;
 
+    if p_part >= 5 then
+      r := pg_temp.call('POST', '/reminders', v_jwt, jsonb_build_object('title', 'Dawa khana', 'mode', 'call',
+             'at_time', to_char((now() + interval '15 minutes') at time zone 'Asia/Karachi', 'HH24:MI'),
+             'on_date', to_char((now() + interval '15 minutes') at time zone 'Asia/Karachi', 'YYYY-MM-DD')));
+      v_note := coalesce(pg_temp.j(r.content) ->> 'reminder_id', pg_temp.j(r.content) ->> 'id');
+    end if;
+
     v_about := case p_part
       when 1 then '{"about":"day"}'::jsonb
       when 2 then '{"about":"note","title":"Take the medicine"}'::jsonb
       when 3 then jsonb_build_object('about', 'block', 'block_id', v_day)
+      when 5 then jsonb_build_object('about', 'note', 'title', 'Dawa khana', 'reminder_id', v_note)
+      when 6 then jsonb_build_object('about', 'note', 'title', 'Dawa khana', 'reminder_id', v_note)
       else '{"about":"test"}'::jsonb end;
     v_turns := case p_part
       when 1 then jsonb_build_array(
@@ -68,6 +78,11 @@ begin
       when 3 then jsonb_build_array(
         jsonb_build_object('say', 'Kal class nahi hai, is ko cancel kar do', 'type', 'skip,change', 'has', 'no class'),
         jsonb_build_object('say', 'Har Monday aur Thursday raat 9 baje Python seekhna hai, ek mahine tak, goal bana do', 'type', 'change', 'has', 'goal Python'))
+      when 5 then jsonb_build_array(
+        jsonb_build_object('say', 'Haan, main ne dawa kha li hai', 'type', 'done', 'finished', true, 'ends', true))
+      when 6 then jsonb_build_array(
+        jsonb_build_object('say', 'Abhi nahi, das minute baad dobara call karna', 'type', 'remind', 'has', '" 0'),
+        jsonb_build_object('say', 'Nahi, bas yehi, shukriya', 'type', 'none,done', 'ends', true))
       else jsonb_build_array(
         jsonb_build_object('say', 'What is on my plan today?', 'type', 'plan', 'date', v_today::text)) end;
 
@@ -86,12 +101,13 @@ begin
       plan := (select string_agg(p, '; ') from (
         select 'class ' || to_char((x ->> 'starts_at')::timestamptz at time zone 'Asia/Karachi', 'HH24:MI') as p from jsonb_array_elements(v_state -> 'blocks') x
          where x ->> 'title' = 'Training class' and x ->> 'status' not in ('cancelled', 'skipped') and ((x ->> 'starts_at')::timestamptz at time zone 'Asia/Karachi')::date = v_today + 1
-        union all select 'reminder ' || left(x ->> 'at_time', 5) || ' ' || (x ->> 'mode') || ' "' || (x ->> 'title') || '"' from jsonb_array_elements(v_state -> 'reminders') x
+        union all select 'reminder ' || left(x ->> 'at_time', 5) || ' ' || (x ->> 'mode') || ' "' || (x ->> 'title') || '"' || coalesce(' ' || (x ->> 'call_lead_min'), '') from jsonb_array_elements(v_state -> 'reminders') x
         union all select 'goal ' || (x ->> 'title') || ' ' || (x -> 'rule' ->> 'start_time') || ' ' || (x -> 'rule' ->> 'weekdays') || ' until ' || (x ->> 'deadline') from jsonb_array_elements(v_state -> 'goals') x
          where x ->> 'title' <> 'Cloud Data Engineering labs') q);
       ok := r.status = 200 and (action ->> 'type') = any (string_to_array(t ->> 'type', ','))
             and (t ->> 'date' is null or action ->> 'date' is not distinct from t ->> 'date')
             and (t ->> 'has' is null or case when t ->> 'has' = 'no class' then coalesce(plan, '') not like '%class%' else coalesce(plan, '') ilike '%' || (t ->> 'has') || '%' end)
+            and (t ->> 'finished' is null or (b -> 'action' ->> 'finished')::boolean)
             and (t ->> 'ends' is null or (b ->> 'end_call')::boolean);
       return next;
     end loop;
