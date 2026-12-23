@@ -63,7 +63,7 @@ FIELD NOTES
 - "Call me" with no time, also "call me and tell me my schedule", means right now: add_reminder with start_local null, title null, mode "call", and from_date = the day to tell when it is not today. Never ask when, and never show_schedule for it.
 - delete_reminder: reminder_id.
 - set_alerts: lead_min for the notification and call_lead_min for the call (0 = off, null = unchanged), with session_id, goal_id or commitment_id for one thing (from_date for only that day of a commitment), all null for everything.
-- show_schedule: start_local = the day at 00:00, until_date = the last day only when they ask about several ("this week"). reply_text is a short lead-in like "Here is tomorrow.", never the list itself.
+- show_schedule: start_local = the day at 00:00, until_date = the last day only when they ask about several ("my week" = today and the 6 days after it). reply_text is a short lead-in like "Here is tomorrow.", never the list itself.
 - start_now: session_id for one on today's plan, else goal_id or title; duration_min when they say it.
 - clarify: question and options (2–3 short ones when you can). none: only reply_text.
 - Unused fields are null. summary is a short label such as "Add Gym" or "Move AI Agent session".

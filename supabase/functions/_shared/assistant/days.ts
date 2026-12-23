@@ -2,7 +2,7 @@
 // now and then a day off with the date ("deep work tomorrow" on the day after), and then the phone
 // calls on the wrong day. So the date is held against the words, and the model looks again.
 
-import { addDays, WEEKDAYS_SHORT, weekdayOf } from '../time.ts';
+import { addDays, daysBetween, WEEKDAYS_SHORT, weekdayOf } from '../time.ts';
 import { plain } from './quick.ts';
 import type { Plan, PlanAction } from './schema.ts';
 
@@ -113,4 +113,19 @@ export function planOnOtherDay(plan: Plan, said: string, today: string): string 
     dates: plan.actions.flatMap((a) => [a.from_date, a.until_date].filter((d): d is string => !!d)),
     weekdays: plan.actions.flatMap((a) => [...(a.repeat_weekdays ?? []), ...(a.rule?.weekdays ?? [])]),
   });
+}
+
+const PAST = / (?:last|past|previous|yesterday|earlier|ago|did|was|were|had|missed|pichl[a-z]+|pechl[a-z]+|guz[a-z]*r[a-z]*|tha|thi|پچھل[اےی]|گزشتہ|گزر[اےی]|تھا|تھی|تھے) /;
+
+/** "Show me my week" begins today, not on some day behind us, and is as long as it was meant to be. */
+export function weekFromToday(plan: Plan, said: string, today: string): Plan {
+  if (PAST.test(` ${plain(said)} `)) return plan;
+  return {
+    ...plan,
+    actions: plan.actions.map((a) => {
+      const from = a.start_local?.slice(0, 10);
+      if (a.type !== 'show_schedule' || !from || !a.until_date || from >= today || a.until_date <= from) return a;
+      return { ...a, start_local: `${today}T00:00`, until_date: addDays(a.until_date, daysBetween(from, today)) };
+    }),
+  };
 }

@@ -4,7 +4,7 @@
 
 import { config } from '../env.ts';
 import { callAboutDay, callInTwo, withCalls } from './calls.ts';
-import { calendarLine, planOnOtherDay } from './days.ts';
+import { calendarLine, planOnOtherDay, weekFromToday } from './days.ts';
 import { type ChatMessage, chatJson, type ChatOptions } from './llm.ts';
 import { buildSystemPrompt, type PromptContext } from './prompt.ts';
 import { describeIssues, type Plan, PLAN_JSON_SCHEMA, type PlanAction, PlanSchema } from './schema.ts';
@@ -273,7 +273,7 @@ export async function planWithLlm(
     ];
   }
   if (!plan) return { plan: sayAgainPlan(guessReplyLanguage(text)), model, attempts, raw, tokens };
-  plan = callAboutDay(withCalls(withRealIds(plan, ctx.ids), said), ctx.today);
+  plan = weekFromToday(callAboutDay(withCalls(withRealIds(plan, ctx.ids), said), ctx.today), said, ctx.today);
   if (ctx.romanUrdu) plan = await inRomanLetters(plan);
   if (plan.reply_language !== 'en') plan.reply_tts = await forVoice(plan.reply_tts, plan.reply_text);
   return { plan, model, attempts, raw, tokens };

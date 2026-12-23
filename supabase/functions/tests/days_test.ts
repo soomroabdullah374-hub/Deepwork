@@ -1,5 +1,5 @@
 import { assert, assertEquals, assertStringIncludes } from 'jsr:@std/assert@1';
-import { calendarLine, daysSaid, otherDay, planOnOtherDay } from '../_shared/assistant/days.ts';
+import { calendarLine, daysSaid, otherDay, planOnOtherDay, weekFromToday } from '../_shared/assistant/days.ts';
 import type { Plan, PlanAction } from '../_shared/assistant/schema.ts';
 
 const SUNDAY = '2026-10-25'; // the day all of this is said on
@@ -75,4 +75,22 @@ Deno.test('what is right, or can be, is left alone', () => {
   ];
   for (const [said, ...actions] of fine) assertEquals(planOnOtherDay(plan(...actions), said, SUNDAY), null, said);
   assertEquals(otherDay('kal 8 baje', [], SUNDAY), null);
+});
+
+Deno.test('a week to look at begins today', () => {
+  const show = (from: string, until?: string): Partial<PlanAction> => ({ type: 'show_schedule', start_local: `${from}T00:00`, until_date: until });
+  const shown = (said: string, from: string, until?: string) => {
+    const a = weekFromToday(plan(show(from, until)), said, SUNDAY).actions[0];
+    return [a.start_local!.slice(0, 10), a.until_date];
+  };
+  assertEquals(shown('Show me my week', '2026-10-23', '2026-10-29'), ['2026-10-25', '2026-10-31']);
+  assertEquals(shown('mera hafta dikhao', '2026-10-19', '2026-10-25'), ['2026-10-25', '2026-10-31']);
+  assertEquals(shown('What does the week look like?', '2026-10-19', '2026-10-25'), ['2026-10-25', '2026-10-31']);
+  // right already, one day only, or behind them on purpose
+  assertEquals(shown('Show me my week', '2026-10-25', '2026-10-31'), ['2026-10-25', '2026-10-31']);
+  assertEquals(shown('next week', '2026-10-26', '2026-11-01'), ['2026-10-26', '2026-11-01']);
+  assertEquals(shown('What did I do on Friday?', '2026-10-23'), ['2026-10-23', undefined]);
+  for (const said of ['Show me last week', 'pichla hafta dikhao', 'what was on my plan this week', 'پچھلا ہفتہ دکھاؤ']) {
+    assertEquals(shown(said, '2026-10-19', '2026-10-25'), ['2026-10-19', '2026-10-25'], said);
+  }
 });
