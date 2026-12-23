@@ -1,10 +1,10 @@
 import { afterEach, beforeAll, describe, expect, it, jest } from '@jest/globals';
 import { ExpoRoot, router, Stack, useLocalSearchParams, usePathname } from 'expo-router';
-import { act, useEffect } from 'react';
+import { act, useEffect, useState } from 'react';
 import { Text } from 'react-native';
 import { createRoot, type Root } from 'test-renderer';
 import * as nativeIntent from '../../app/+native-intent';
-import { useGoBack, useWindow } from '../nav';
+import { anewForLink, useGoBack, useWindow } from '../nav';
 
 // the router lets go in the same phase as on a phone
 jest.mock('expo-router/build/react-navigation/core/useClientLayoutEffect', () => ({ useClientLayoutEffect: jest.requireActual<typeof import('react')>('react').useLayoutEffect }));
@@ -12,6 +12,16 @@ jest.mock('expo-router/build/react-navigation/core/useClientLayoutEffect', () =>
 // which page the phone was asked for last (Opening in DeepworkPackage.kt)
 const mockOpenedAt = jest.fn(async (): Promise<string | null> => null);
 jest.mock('../../../modules/deepwork-call', () => ({ phoneAvailable: true, openedAt: () => mockOpenedAt() }));
+
+// links that arrive while the app is open
+const mockLinks = new Set<(event: { url: string }) => void>();
+jest.mock('expo-linking', () => ({
+  ...jest.requireActual<typeof import('expo-linking')>('expo-linking'),
+  addEventListener: (_type: 'url', listener: (event: { url: string }) => void) => {
+    mockLinks.add(listener);
+    return { remove: () => mockLinks.delete(listener) };
+  },
+}));
 
 // Android can open a new window of the app before the old one is all gone: leaving with "back" and
 // coming straight back, or another text size chosen in the phone's settings.
@@ -28,6 +38,19 @@ function Page() {
   return <Text>{usePathname()}</Text>;
 }
 
+/** Like the forms: what the link says is where it begins. */
+const Form = anewForLink(function Form() {
+  const { date = '' } = useLocalSearchParams<{ date?: string }>();
+  const [day, setDay] = useState(date);
+  const goBack = useGoBack();
+  useEffect(() => {
+    back.form = goBack;
+    pick = setDay;
+  }, [goBack]);
+  return <Text>{`/form ${day}`}</Text>;
+});
+let pick = (_day: string): void => undefined;
+
 function Layout() {
   useWindow();
   return <Stack />;
@@ -38,6 +61,7 @@ const pages: Record<string, unknown> = {
   './index.tsx': { default: Page },
   './today.tsx': { default: Page },
   './item/[id].tsx': { default: Page },
+  './form.tsx': { default: Form },
   './+native-intent.tsx': nativeIntent,
 };
 const context = Object.assign((id: string) => pages[id], { keys: () => Object.keys(pages), resolve: (id: string) => id, id: '0' });
@@ -118,6 +142,29 @@ describe('opening pages', () => {
     const now = await openWindow();
     await act(async () => router.push('/item/3'));
     expect(page(now)).toBe('/item/3');
+  });
+});
+
+describe('a link to a form that is open already', () => {
+  const link = async (url: string) => await act(async () => mockLinks.forEach((arrived) => arrived({ url })));
+
+  it('starts it anew, and does not put a second one over it', async () => {
+    const window = await openWindow();
+    await link('deepwork://form?date=2026-12-24');
+    expect(page(window)).toBe('/form 2026-12-24');
+    await act(async () => pick('2026-12-31'));
+    await link('deepwork://form?date=2026-12-25');
+    expect(page(window)).toBe('/form 2026-12-25');
+    await act(async () => back.form());
+    expect(page(window)).toBe('/today');
+  });
+
+  it('keeps what they have chosen when it is the same link', async () => {
+    const window = await openWindow();
+    await link('deepwork://form?date=2026-12-24');
+    await act(async () => pick('2026-12-31'));
+    await link('deepwork://form?date=2026-12-24');
+    expect(page(window)).toBe('/form 2026-12-31');
   });
 });
 

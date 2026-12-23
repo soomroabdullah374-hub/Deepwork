@@ -680,7 +680,7 @@ interface RunRow {
 }
 const RUN = 'select=id,transcript,language,plan,checks,applied_at,undone_at';
 
-/** The request before this one, while its plan is still on the screen: `run_id`, and what was taken out of it by hand. */
+/** The request before this one, in the same conversation: `run_id`, and what they took out of its plan. */
 async function runBefore(db: Db, body: { run_id?: unknown; left?: unknown }): Promise<Earlier | null> {
   if (typeof body.run_id !== 'string' || !UUID.test(body.run_id)) return null;
   const [run] = await db.select<RunRow>('assistant_runs', `id=eq.${body.run_id}&${RUN}`);
@@ -730,7 +730,7 @@ route('POST', '/assistant/plan', async (ctx) => {
   const spoken = typeof body.language === 'string' ? body.language : null;
 
   const [state, before] = await Promise.all([loadState(ctx, db, me), runBefore(db, body)]);
-  const open = before && !before.done ? before : null;
+  const open = before?.now === 'waiting' ? before : null;
   const now = new Date();
 
   let plan: Plan;

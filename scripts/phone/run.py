@@ -1423,7 +1423,8 @@ def focus() -> None:
     check(typed.lower() == 'two chapters', f'typed on the keyboard, letter by letter: "{typed}"')
     p.shot('finish')
     p.tap(re.compile('^Save'))
-    check(shows('^Saved'), 'it is saved')
+    done = until(lambda: next((b for b in p.saved('state')['state']['blocks'] if b['status'] == 'done' and b['note'] == 'Two chapters'), None), 20)
+    check(done, f"it is saved: {done and {k: done[k] for k in ('status', 'minutes_done', 'rating', 'note')}}")
     check(until(lambda: not [a for a in p.plan() if a['kind'] == 'end'], 10), 'nothing more rings for it')
     p.open('deepwork://insights')
     time.sleep(2)
@@ -1470,28 +1471,46 @@ def assistant() -> None:
     time.sleep(1)
     p.shot('assistant-review')
     say(p.words(500))
-    push('Apply 1 change')
+
+    # the conversation goes on while that still waits for a yes
+    more = 'Change it, or add something'
+    p.fill(more, 'Call me')
+    push('Send')
+    check(until(lambda: CALL_SCREEN in p.front(), 30), '"Call me" in between: the phone rings')
+    p.tap('Decline', timeout=12)
+    call_over()
+    check(shows('^I found 1 change$'), f'and what waited is still there after the call: {p.words(300)}')
+    p.fill(more, 'Make it 10, and remind me to buy milk tomorrow at 5 pm')
+    push('Send')
+    check(shows('^I found 2 changes$', 60), f'a correction and one more thing go on from it: {p.words(500)}')
+    time.sleep(1)
+    p.shot('assistant-more')
+    p.back()
+    check(shows('^Save them before you go\\?$'), f'going back asks first: {p.words(300)}')
+    p.shot('assistant-save-first')
+    push('Save')
     p.wait('Undo', timeout=30)
+
+    def planned(plan: list[dict]) -> tuple[int | None, dict]:
+        dentist = next((local(a['starts_at'] / 1000).tm_hour for a in plan if a['kind'] == 'start' and 'Dentist' in a['title']), None)
+        own = [a for a in plan if 'custom:' in a['id'] and not a.get('unless_called')]
+        return dentist, {a['id'].split(':')[0]: (a['starts_at'] - a['at']) // 1000 for a in own}
+
+    want = (10, {'lead': 1800, 'call': 900, 'start': 0})
+    until(lambda: planned(p.plan()) == want, 5)
+    set_for = planned(p.plan())
     p.shot('assistant-saved')
-    check(shows('^Your phone rings$'), f'it says when the phone rings: {p.words(400)}')
-    check(first_planned('Dentist'), 'the phone is set for it')
+    rings = p.sees(words('^Your phone rings$'))
     p.tap('Undo')
+    check(set_for == want, f'the phone is set for the dentist at 10, and for the milk 30 and 15 minutes before and at 5: {set_for}')
+    check(rings, 'it said when the phone rings')
     check(shows('^Undone'), 'undo')
-    check(until(lambda: not any('Dentist' in a['title'] for a in p.plan()), 15), 'takes it off the phone')
+    check(until(lambda: planned(p.plan()) == (None, {}), 15), 'takes both off the phone')
     ask('What is on my plan tomorrow?')
     p.wait('Open my week', timeout=60)
     time.sleep(1)
     p.shot('assistant-day')
     check(finds('Dinner with friends', 5), f'it lists the day: {p.words(500)}')
-    ask('Remind me to call Ali at 6 pm tomorrow')
-    p.wait('Review changes', timeout=60)
-    push('Apply 1 change')
-    p.wait('Undo', timeout=30)
-    p.shot('assistant-reminder')
-    ali = until(lambda: {a['id'].split(':')[0]: a['starts_at'] / 1000 - a['at'] / 1000 for a in p.plan() if 'custom:' in a['id'] and not a.get('unless_called')}, 15) or {}
-    check(ali == {'lead': 1800, 'call': 900, 'start': 0}, f'a reminder by the assistant: notification 30 and call 15 minutes before ({ali})')
-    p.tap('Undo')
-    check(shows('^Undone'), 'undo')
 
 
 def speak(clip: str) -> None:

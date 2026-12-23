@@ -12,17 +12,20 @@ import type { Plan, PlanAction } from './schema.ts';
 export interface Earlier {
   transcript: string;
   plan: Plan;
-  /** Nothing of it waits any more: it was a question, or they confirmed it. */
-  done: boolean;
+  /**
+   * `waiting`: they have not said yes yet. `done`: they have, or it only was a question.
+   * `gone`: they said no, or took it back.
+   */
+  now: 'waiting' | 'done' | 'gone';
 }
 
-/** The earlier request that this one goes on from; null when nothing of it is wanted any more. */
-export function earlier(run: { transcript: string; plan: Plan; checks: ResolvedAction[]; applied_at: string | null; undone_at: string | null }, left: number[]): Earlier | null {
-  if (run.undone_at) return null;
-  const { transcript, plan } = run;
-  const open = stillOpen(plan, run.checks, left);
-  if (run.applied_at || !run.checks.some((c) => MUTATING_TYPES.includes(c.type) || c.type === 'clarify')) return { transcript, plan, done: true };
-  return open.actions.length ? { transcript, plan: open, done: false } : null;
+/** The request before this one. `left`: what they took out of its plan. */
+export function earlier(run: { transcript: string; plan: Plan; checks: ResolvedAction[]; applied_at: string | null; undone_at: string | null }, left: number[]): Earlier {
+  const { transcript, plan, checks } = run;
+  if (run.undone_at) return { transcript, plan, now: 'gone' };
+  if (run.applied_at || !checks.some((c) => MUTATING_TYPES.includes(c.type) || c.type === 'clarify')) return { transcript, plan, now: 'done' };
+  const open = stillOpen(plan, checks, left);
+  return open.actions.length ? { transcript, plan: open, now: 'waiting' } : { transcript, plan, now: 'gone' };
 }
 
 /** The earlier plan without what is done, impossible, or taken out by hand (`left`). */
@@ -39,15 +42,21 @@ export function followUp(earlier: Earlier, text: string, ids: Record<string, str
     { role: 'user', content: earlier.transcript },
     { role: 'assistant', content: JSON.stringify(withShortIds(earlier.plan, ids)) },
   ];
-  if (earlier.done) {
-    return { history, said: text, text: `(That is done; what they confirmed is saved, and in the calendar above.)\nNow they say: ${text}\nReturn only what is new now.` };
+  const now = `Now they say: ${text}\n`;
+  const said = `${earlier.transcript}\n${text}`;
+  switch (earlier.now) {
+    case 'done':
+      return { history, said: text, text: `(That is done; what they confirmed is saved, and in the calendar above.)\n${now}Return only what is new now.` };
+    case 'gone':
+      return { history, said, text: `(They did not want that: nothing of it is saved.)\n${now}Return only what they want now.` };
+    case 'waiting':
+      return {
+        history,
+        said,
+        text: `(They have not said yes yet: nothing of that is saved.)\n${now}` +
+          'Return the whole plan again: every change of it that still stands, corrected if they correct it, and what they add.',
+      };
   }
-  return {
-    history,
-    said: `${earlier.transcript}\n${text}`,
-    text: `(They have not said yes yet: nothing of that is saved.)\nNow they say: ${text}\n` +
-      'Return the whole plan again: every change of it that still stands, corrected if they correct it, and what they add.',
-  };
 }
 
 /** Then the model decides what stays. */
@@ -93,5 +102,5 @@ export async function planNext(before: Earlier | null, text: string, ctx: Prompt
   if (!before) return await planWithLlm(text, ctx, [], opts);
   const next = followUp(before, text, ctx.ids);
   const result = await planWithLlm(next.text, ctx, next.history, { ...opts, said: next.said });
-  return before.done ? result : { ...result, plan: keepOpen(before.plan, result.plan, text) };
+  return before.now === 'waiting' ? { ...result, plan: keepOpen(before.plan, result.plan, text) } : result;
 }

@@ -197,7 +197,8 @@ export const api = {
     return await authed<Transcript>('POST', '/assistant/transcribe', { raw: { bytes, type: mime }, timeoutMs: 90_000 });
   },
 
-  plan: (text: string, meta: { confidence?: number | null; language?: string | null } = {}) =>
+  /** `run_id`: the plan this goes on from, and what was taken out of it by hand (`left`). */
+  plan: (text: string, meta: { confidence?: number | null; language?: string | null; run_id?: string; left?: number[] } = {}) =>
     authed<AssistantPlan>('POST', '/assistant/plan', { body: { text, ...meta }, timeoutMs: 90_000 }),
 
   answer: (runId: string, index: number, answer: string) =>

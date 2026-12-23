@@ -15,14 +15,14 @@ import { dayLines } from '@/lib/agenda';
 import { clockRange, clockText } from '@/lib/clock';
 import { useDraw, usePulse, useRise } from '@/lib/motion';
 import { useGoBack } from '@/lib/nav';
-import { callsThen, cardsOf, changesOf, heading, ringsFor, savedLink, savedTitle } from '@/lib/outcome';
+import { callsThen, cardsOf, changesOf, heading, isOpen, ringsFor, savedLink, savedTitle } from '@/lib/outcome';
 import { useLoadedState, useNow } from '@/lib/queries';
 import { ringsAhead } from '@/lib/rings';
 import { fonts, palette, radius, screenPadding, useTheme } from '@/lib/theme';
 import { addDays, dayLabel, localDate } from '@/lib/time';
 import type { ActionType, ApplyResult, AssistantAction, AssistantPlan } from '@/lib/types';
 import type { useVoice } from '@/lib/voice';
-import { Button, Card, Chip, DeepWorkMark, Group, Icon, type IconName, IconButton, T, TopBar, TopShade, UndoToast, VoiceBars as Bars } from '@/ui';
+import { Button, Card, Chip, DeepWorkMark, Group, Icon, type IconName, IconButton, Sheet, T, TopBar, TopShade, UndoToast, VoiceBars as Bars } from '@/ui';
 
 /** What the voice is doing on the Review and Saved screens. */
 export type Turn = 'idle' | 'speaking' | 'listening' | 'thinking';
@@ -65,6 +65,7 @@ export function Listening({
   onStart,
   onStop,
   onText,
+  unsent,
   credit,
 }: {
   voice: Voice;
@@ -76,12 +77,14 @@ export function Listening({
   /** The stop button: send what was said now. */
   onStop: () => void;
   onText: (text: string) => void;
+  /** Said or written before, but there was no answer: it is still in the field. */
+  unsent: string;
   credit: string;
 }) {
   const goBack = useGoBack();
   const insets = useSafeAreaInsets();
   const examples = EXAMPLES[useLoadedState().profile.language] ?? EXAMPLES.en;
-  const [draft, setDraft] = useState('');
+  const [draft, setDraft] = useState(unsent);
 
   useEffect(() => {
     if (typing) return;
@@ -251,6 +254,26 @@ function VoiceBar({ turn, level, live, onSkip, onSendNow, onEnd }: { turn: Turn;
   );
 }
 
+/** Goes on from what is on the screen: "make it 8", "and remind me to buy milk". */
+function NextField({ placeholder, unsent, onSend, onTalk }: { placeholder: string; unsent: string; onSend: (text: string) => void; onTalk?: () => void }) {
+  const { c } = useTheme();
+  const [draft, setDraft] = useState(unsent);
+  const text = draft.trim();
+  return (
+    <View style={{ flexDirection: 'row', gap: 10, alignItems: 'center' }}>
+      <TextInput
+        value={draft}
+        onChangeText={setDraft}
+        placeholder={placeholder}
+        placeholderTextColor={c.textMuted}
+        onSubmitEditing={() => text && onSend(text)}
+        style={{ flex: 1, minWidth: 0, minHeight: 52, borderRadius: radius.input, borderWidth: 1, borderColor: c.line, backgroundColor: c.surface, paddingHorizontal: 16, color: c.text, fontFamily: fonts.ui, fontSize: 15 }}
+      />
+      {text || onTalk ? <IconButton icon={text ? 'arrowRight' : 'mic'} label={text ? 'Send' : 'Talk'} tone="kiln" size={52} onPress={() => (text ? onSend(text) : onTalk?.())} /> : null}
+    </View>
+  );
+}
+
 // ───────────────────────── review
 const ICONS: Record<ActionType, IconName> = {
   add_commitment: 'plus',
@@ -301,7 +324,8 @@ function ActionCard({
   const clash = a.status === 'clash';
   const tile = question ? c.button : c.sand;
   const when = a.when && !question ? clockText(a.when) : null;
-  const beside = when !== null && when.length <= 20 && a.type !== 'move_session';
+  // on a small phone the time stands beside a short title only
+  const beside = when !== null && a.type !== 'move_session' && a.summary.length + when.length <= (onLeave ? 23 : 28);
   const note = a.note && !question ? clockText(a.note) : null;
   const send = () => text.trim() && onAnswer(a.index, text.trim());
   return (
@@ -439,6 +463,8 @@ export function Review({
   onApply,
   onDo,
   onBack,
+  unsent,
+  onNext,
   onTalk,
   voiceBar,
 }: {
@@ -453,6 +479,8 @@ export function Review({
   onApply: () => void;
   onDo: (a: AssistantAction) => void;
   onBack: () => void;
+  unsent: string;
+  onNext: (text: string) => void;
   onTalk: () => void;
   voiceBar: VoiceControls;
 }) {
@@ -461,7 +489,7 @@ export function Review({
   const insets = useSafeAreaInsets();
   const changes = changesOf(plan);
   const ready = changes.filter((a) => a.status === 'ok' && !left.has(cardKey(a))).length;
-  const nothingToSave = changes.length === 0 && !plan.actions.some((a) => a.status === 'needs_answer');
+  const nothingToSave = !isOpen(plan);
   const label = busy === 'answer' ? 'Checking…'
     : ready === 0 ? (changes.some((a) => a.status !== 'ok') || !changes.length ? 'Nothing to apply yet' : 'Nothing to apply')
     : ready === changes.length && ready > 1 ? `Apply all ${ready} changes` : `Apply ${ready} change${ready === 1 ? '' : 's'}`;
@@ -493,11 +521,12 @@ export function Review({
               busy={busy !== null}
               left={left.has(cardKey(a))}
               onAnswer={onAnswer}
-              onLeave={a.status === 'ok' && changes.length > 1 ? () => onLeave(a) : undefined}
+              onLeave={a.status === 'ok' && (changes.length > 1 || left.has(cardKey(a))) ? () => onLeave(a) : undefined}
               onDo={onDo}
             />
           ),
         )}
+        {turn === 'idle' && busy === null ? <NextField placeholder={nothingToSave ? 'Ask or change something else' : 'Change it, or add something'} unsent={unsent} onSend={onNext} /> : null}
       </ScrollView>
       <TopShade />
       <View style={{ paddingHorizontal: screenPadding, paddingTop: 8, paddingBottom: insets.bottom + 12, gap: 8 }}>
@@ -519,6 +548,34 @@ export function Review({
         )}
       </View>
     </KeyboardAvoidingView>
+  );
+}
+
+/** Going back while something is not on their plan yet: without it, the phone would stay quiet. */
+export function SaveFirst({ changes, onSave, onDrop, onClose }: { changes: AssistantAction[] | null; onSave: () => void; onDrop: () => void; onClose: () => void }) {
+  const { c } = useTheme();
+  const one = changes?.length === 1;
+  return (
+    <Sheet visible={changes !== null} onClose={onClose}>
+      {changes ? (
+        <>
+          <T variant="h2">{one ? 'Save it before you go?' : 'Save them before you go?'}</T>
+          <T tone="secondary">{one ? 'This is not on your plan yet.' : `These ${changes.length} are not on your plan yet.`}</T>
+          <View style={{ gap: 8 }}>
+            {changes.map((a) => (
+              <View key={a.index} style={{ flexDirection: 'row', gap: 10, alignItems: 'center' }}>
+                <Icon name={iconOf(a)} size={18} color={c.text} />
+                <T variant="label" style={{ flex: 1 }}>
+                  {a.when ? `${a.summary} · ${clockText(a.when)}` : a.summary}
+                </T>
+              </View>
+            ))}
+          </View>
+          <Button label="Save" onPress={onSave} />
+          <Button label="Don’t save" variant="secondary" onPress={onDrop} />
+        </>
+      ) : null}
+    </Sheet>
   );
 }
 
@@ -591,6 +648,7 @@ export function Saved({
   turn,
   level,
   onUndo,
+  unsent,
   onNext,
   onTalk,
   voiceBar,
@@ -602,6 +660,7 @@ export function Saved({
   turn: Turn;
   level: number;
   onUndo: () => void;
+  unsent: string;
   onNext: (text: string) => void;
   onTalk: () => void;
   voiceBar: VoiceControls;
@@ -610,7 +669,6 @@ export function Saved({
   const insets = useSafeAreaInsets();
   const tz = useLoadedState().profile.timezone;
   const [showUndo, setShowUndo] = useState(undoUntil > Date.now());
-  const [text, setText] = useState('');
   const applied = useMemo(() => plan.actions.filter((a) => saved.some((x) => x.index === a.index)), [plan, saved]);
   const link = savedLink(applied, saved, (at) => localDate(at, tz));
   const left = Math.max(1000, undoUntil - Date.now() - 2000);
@@ -659,23 +717,7 @@ export function Saved({
         {turn !== 'idle' ? (
           <VoiceBar turn={turn} level={level} {...voiceBar} />
         ) : (
-          <View style={{ flexDirection: 'row', gap: 10, alignItems: 'center' }}>
-            <TextInput
-              value={text}
-              onChangeText={setText}
-              placeholder="Type a change, or tap the mic"
-              placeholderTextColor={c.textMuted}
-              onSubmitEditing={() => text.trim() && onNext(text.trim())}
-              style={{ flex: 1, minHeight: 52, borderRadius: radius.input, borderWidth: 1, borderColor: c.line, backgroundColor: c.surface, paddingHorizontal: 16, color: c.text, fontFamily: fonts.ui, fontSize: 15 }}
-            />
-            <IconButton
-              icon={text.trim() ? 'arrowRight' : 'mic'}
-              label={text.trim() ? 'Send' : 'Talk'}
-              tone="kiln"
-              size={52}
-              onPress={() => (text.trim() ? onNext(text.trim()) : onTalk())}
-            />
-          </View>
+          <NextField placeholder="Type a change, or tap the mic" unsent={unsent} onSend={onNext} onTalk={onTalk} />
         )}
       </View>
     </KeyboardAvoidingView>

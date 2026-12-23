@@ -1,7 +1,7 @@
 // Ways around the app, for everything that is not a page itself.
 
-import { router, useNavigation, useRouter } from 'expo-router';
-import { useCallback, useEffect } from 'react';
+import { router, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
+import { type ComponentType, createElement, useCallback, useEffect } from 'react';
 
 /**
  * Closes the page this is used on, back to where it was opened from; what a reminder opened goes
@@ -15,6 +15,17 @@ export function useGoBack(): () => void {
     if (pages?.index) navigation.dispatch({ type: 'GO_BACK', target: pages.key });
     else router.replace('/today');
   }, [navigation]);
+}
+
+/**
+ * For a page that takes what its link says as the start of its own state: another link starts it
+ * anew. When the page is open already, the router goes back to it and only swaps the link, so a
+ * new class for Friday would open with the day and title of the one before.
+ */
+export function anewForLink(Page: ComponentType): ComponentType {
+  return function AnewForLink() {
+    return createElement(Page, { key: JSON.stringify(useLocalSearchParams()) });
+  };
 }
 
 /** The routers of the app's open windows, the newest last. */

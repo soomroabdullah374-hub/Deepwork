@@ -94,8 +94,8 @@ export interface EvalCase {
   expect: Expect[];
   /** Another good answer. */
   or?: Expect[];
-  /** What they said right before it, with the plan that came of it: still waiting for a yes, or done. */
-  after?: { text: string; actions: Partial<PlanAction>[]; done?: true };
+  /** What they said right before it, with the plan that came of it: still waiting for a yes unless it says more. */
+  after?: { text: string; actions: Partial<PlanAction>[]; now?: Earlier['now'] };
 }
 
 const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6];
@@ -110,7 +110,7 @@ const milk = { type: 'add_reminder' as const, summary: 'Milk', title: 'Doodh lan
 const newClass = {
   text: 'I have a training class from Monday to Thursday, 2 to 5 pm',
   actions: [{ type: 'add_commitment' as const, summary: 'Class', title: 'Training class', start_local: '2026-10-26T14:00', duration_min: 180, repeat_weekdays: [1, 2, 3, 4] }],
-  done: true as const,
+  now: 'done' as const,
 };
 
 export const EVAL_CASES: EvalCase[] = [
@@ -185,8 +185,9 @@ export const EVAL_CASES: EvalCase[] = [
   { n: 67, after: { text: 'Mangal ko shaam 7 baje gym, aur kal 5 baje doodh lana yaad dilana', actions: [...gymOnTuesday.actions, milk] }, text: 'gym rehne do', expect: [{ type: 'add_reminder', mode: 'usual', about: 'note', start: '2026-10-26T17:00' }] },
   { n: 68, after: gymOnTuesday, text: 'do ghante ka kar do', expect: [{ type: 'add_commitment', start: '2026-10-27T19:00', min: 120 }] },
   { n: 69, after: gymOnTuesday, text: 'Never mind', expect: [none] },
-  { n: 70, after: newClass, text: 'Make it 3 instead', expect: [{ type: 'update_rule', commitment: 'c_class', rule: { start_time: '15:00' } }] },
-  { n: 71, after: newClass, text: 'jumeraat ko class nahi hoti, baqi din theek hain', expect: [{ type: 'update_rule', commitment: 'c_class', rule: { weekdays: [1, 2, 3] } }] },
+  { n: 70, after: { ...gymOnTuesday, now: 'gone' }, text: 'Then make it Wednesday', expect: [{ type: 'add_commitment', start: '2026-10-28T19:00', min: 60 }] },
+  { n: 71, after: newClass, text: 'It starts an hour later, same length', expect: [{ type: 'update_rule', commitment: 'c_class', rule: { start_time: '15:00' } }] },
+  { n: 72, after: newClass, text: 'jumeraat ko class nahi hoti, baqi din theek hain', expect: [{ type: 'update_rule', commitment: 'c_class', rule: { weekdays: [1, 2, 3] } }] },
 ];
 
 /** Everything that does something (a plan that only talks has none of these). */
@@ -292,7 +293,7 @@ export interface EvalResult {
 const compact = ({ summary: _summary, expect_free: _free, ...a }: PlanAction): Partial<PlanAction> => stripUndefined(a) as Partial<PlanAction>;
 
 const before = ({ after }: EvalCase): Earlier | null => after
-  ? { transcript: after.text, plan: PlanSchema.parse({ reply_language: 'en', reply_text: '', reply_tts: '', actions: after.actions }), done: !!after.done }
+  ? { transcript: after.text, plan: PlanSchema.parse({ reply_language: 'en', reply_text: '', reply_tts: '', actions: after.actions }), now: after.now ?? 'waiting' }
   : null;
 
 export async function runEval(numbers?: number[], smaller = false): Promise<{ results: EvalResult[]; passed: number; total: number }> {

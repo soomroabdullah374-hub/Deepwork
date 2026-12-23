@@ -11,6 +11,7 @@ update and what stands on the release page, so they are written for the people w
 - Miss a call and DeepWork calls once more after five minutes.
 - Say “call me and tell me my schedule” and your phone rings at once. Say “call me at 5” and it rings at 5.
 - On a call it tells you what is planned. Answer by voice, in Roman Urdu or English, or with the buttons, and your schedule changes with it.
+- The assistant follows a conversation: “gym tomorrow at 7”, “no, make it 8”, “and remind me to buy milk”. It asks before anything unsaved is lost.
 - Phone setup shows what your phone still blocks and opens the right page of its settings. You can try a reminder and a call there.
 - Start, finish, move and skip sessions without internet. DeepWork sends it on later.
 - Add a goal, a class or a single session for any day, time and length, and see the free times to choose from.

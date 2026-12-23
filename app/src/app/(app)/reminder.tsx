@@ -11,7 +11,7 @@ import { showBanner } from '@/lib/banner';
 import { clock } from '@/lib/clock';
 import { errorMessage } from '@/lib/http';
 import { daysPhrase } from '@/lib/model';
-import { useGoBack } from '@/lib/nav';
+import { anewForLink, useGoBack } from '@/lib/nav';
 import { useChange, useLoadedState, useNow } from '@/lib/queries';
 import { reminderLine } from '@/lib/rings';
 import { addDays, dayLabel, hhmm, localDate, localMinutes, localToUtc, minutesToTime, timeToMinutes } from '@/lib/time';
@@ -19,7 +19,9 @@ import { Button, Card, DayPills, Field, Icon, Screen, Segmented, T, TopBar } fro
 
 const MIN = 60_000;
 
-export default function ReminderForm() {
+export default anewForLink(ReminderForm);
+
+function ReminderForm() {
   const goBack = useGoBack();
   const { id } = useLocalSearchParams<{ id?: string }>();
   const state = useLoadedState();

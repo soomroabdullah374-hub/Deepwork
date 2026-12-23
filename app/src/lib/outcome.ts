@@ -13,6 +13,9 @@ export const cardsOf = (plan: AssistantPlan): AssistantAction[] => plan.actions.
 /** Changes that are or may still be saved. */
 export const changesOf = (plan: AssistantPlan): AssistantAction[] => plan.actions.filter((a) => saves(a) && a.status !== 'invalid');
 
+/** Something on it still waits for a yes or an answer. */
+export const isOpen = (plan: AssistantPlan): boolean => changesOf(plan).length > 0 || plan.actions.some((a) => a.status === 'needs_answer');
+
 export function heading(plan: AssistantPlan): string {
   const cards = cardsOf(plan);
   const changes = changesOf(plan).length;

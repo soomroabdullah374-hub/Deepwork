@@ -12,7 +12,7 @@ import { clock, hourTick } from '@/lib/clock';
 import { errorMessage } from '@/lib/http';
 import { daysPhrase, holdsTime, usualTimes } from '@/lib/model';
 import { useShake } from '@/lib/motion';
-import { useGoBack } from '@/lib/nav';
+import { anewForLink, useGoBack } from '@/lib/nav';
 import { useChange, useLoadedState, useNow } from '@/lib/queries';
 import { alertLine } from '@/lib/rings';
 import { fonts, radius, useTheme } from '@/lib/theme';
@@ -35,7 +35,9 @@ import { Button, Card, Chip, DayPills, Field, Icon, Screen, Segmented, Switch, T
 
 const LENGTHS = [15, 30, 45, 60, 90, 120, 180, 240, 480];
 
-export default function CommitmentScreen() {
+export default anewForLink(CommitmentForm);
+
+function CommitmentForm() {
   const goBack = useGoBack();
   const { c } = useTheme();
   const { id, date } = useLocalSearchParams<{ id?: string; date?: string }>();

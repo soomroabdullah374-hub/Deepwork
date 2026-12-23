@@ -75,23 +75,31 @@ Deno.test('only what they still want of the earlier plan goes on', () => {
   assertEquals(titles(stillOpen(three, checks, [1])), ['Gym', 'clarify']);
 
   const run = { transcript: 'x', plan: three, checks, applied_at: null, undone_at: null };
-  assertEquals([earlier(run, [1])?.done, titles(earlier(run, [1])?.plan)], [false, ['Gym', 'clarify']]);
-  assertEquals(earlier({ ...run, applied_at: '2026-10-25T12:00:00Z' }, [])?.done, true);
-  // taken back after it was saved, or all of it taken out by hand: "it" is nothing any more
-  assertEquals(earlier({ ...run, applied_at: '2026-10-25T12:00:00Z', undone_at: '2026-10-25T12:00:05Z' }, []), null);
-  assertEquals(earlier(run, [0, 1, 3]), null);
+  assertEquals([earlier(run, [1]).now, titles(earlier(run, [1]).plan)], ['waiting', ['Gym', 'clarify']]);
+  assertEquals(earlier({ ...run, applied_at: '2026-10-25T12:00:00Z' }, []).now, 'done');
   // "What do I have tomorrow?" "Cancel the second one."
-  assertEquals(earlier({ ...run, plan: plan('Tomorrow.', three.actions[2]), checks: [checks[2]] }, [])?.done, true);
+  assertEquals(earlier({ ...run, plan: plan('Tomorrow.', three.actions[2]), checks: [checks[2]] }, []).now, 'done');
+  // they said no, or took it back after it was saved; "then make it 8" still means that gym
+  const gone = [
+    earlier(run, [0, 1, 3]),
+    earlier({ ...run, applied_at: '2026-10-25T12:00:00Z', undone_at: '2026-10-25T12:00:05Z' }, []),
+    earlier({ ...run, plan: plan('Past.', three.actions[4]), checks: [checks[4]] }, []), // or it could not be done
+  ];
+  assertEquals(gone.map((e) => [e.now, e.plan.actions.length]), [['gone', 5], ['gone', 5], ['gone', 1]]);
 });
 
 Deno.test('the model reads the earlier request with its plan, and whether it is saved', () => {
-  const open = followUp({ transcript: 'Gym tomorrow at 7', plan: waiting, done: false }, 'no, make it 8', {});
+  const open = followUp({ transcript: 'Gym tomorrow at 7', plan: waiting, now: 'waiting' }, 'no, make it 8', {});
   assertEquals(open.history.map((m) => m.role), ['user', 'assistant']);
   assertEquals(open.history[0].content, 'Gym tomorrow at 7');
   assertEquals(JSON.parse(String(open.history[1].content)).actions[0].start_local, '2026-10-26T19:00');
   assert(open.text.includes('no, make it 8') && open.text.includes('whole plan'), open.text);
   assertEquals(open.said, 'Gym tomorrow at 7\nno, make it 8'); // the days and times they named count for both
-  const saved = followUp({ transcript: 'Gym tomorrow at 7', plan: waiting, done: true }, 'make it 8', {});
+  const saved = followUp({ transcript: 'Gym tomorrow at 7', plan: waiting, now: 'done' }, 'make it 8', {});
   assert(saved.text.includes('saved') && saved.text.includes('only'), saved.text);
   assertEquals(saved.said, 'make it 8');
+  // the day they named first still counts when they name only a new time
+  const gone = followUp({ transcript: 'Gym tomorrow at 7', plan: waiting, now: 'gone' }, 'then at 8', {});
+  assert(gone.text.includes('nothing of it is saved') && !gone.text.includes('still stands'), gone.text);
+  assertEquals(gone.said, 'Gym tomorrow at 7\nthen at 8');
 });

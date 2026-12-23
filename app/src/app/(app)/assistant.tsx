@@ -2,16 +2,17 @@
 // Speech → text (Whisper, AssemblyAI) → plan (LLM) → every action checked → you apply → 10 s undo.
 // In voice mode the assistant speaks its reply and listens again on its own: you answer
 // its questions, give another time for a clash, and say "yes" to save or "no" to leave
-// it. Ask for your day and it tells it; "start now" and "call me now" happen at once.
+// it. What you say or type next goes on from the plan on the screen ("make it 8", "and also…").
+// Ask for your day and it tells it; "start now" and "call me now" happen at once.
 // Recording ends when you pause. Any tap takes over from the voice.
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { router, useIsFocused } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
-import { AppState as AppStatus } from 'react-native';
+import { AppState as AppStatus, BackHandler } from 'react-native';
 import { phoneAvailable } from '../../../modules/deepwork-call';
-import { cardKey, Listening, Review, Saved, Thinking, type Turn, type VoiceControls } from '@/features/assistant';
+import { cardKey, Listening, Review, Saved, SaveFirst, Thinking, type Turn, type VoiceControls } from '@/features/assistant';
 import { FocusNowSheet, type FocusPreset } from '@/features/day';
 import { callMeNow } from '@/features/phone';
 import { api } from '@/lib/api';
@@ -19,7 +20,7 @@ import { showBanner } from '@/lib/banner';
 import { doNow, joinLines, type Line, line, type Listen, nextTurn, type ReplyLanguage, saves, shortAnswer } from '@/lib/conversation';
 import { ApiError, errorMessage } from '@/lib/http';
 import { useGoBack } from '@/lib/nav';
-import { startNow } from '@/lib/outcome';
+import { isOpen, startNow } from '@/lib/outcome';
 import { STATE_KEY, useLoadedState } from '@/lib/queries';
 import { tellAsked } from '@/lib/say';
 import { whyNot } from '@/lib/session';
@@ -29,7 +30,7 @@ import { type AutoStop, useVoice } from '@/lib/voice';
 import { speakReply, stopReply } from '@/lib/voiceReply';
 import { DarkBars } from '@/ui';
 
-type Phase = 'listening' | 'thinking' | 'review' | 'saved';
+type Phase = 'listening' | 'review' | 'saved';
 
 const replyLine = (p: AssistantPlan): Line => ({ text: p.reply_text, tts: p.reply_tts || p.reply_text });
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -41,11 +42,17 @@ export default function Assistant() {
   const focused = useIsFocused();
   const health = useQuery({ queryKey: ['health'], queryFn: api.health, staleTime: 10 * 60_000 });
   const [phase, setPhase] = useState<Phase>('listening');
+  // A request is on its way, over what is on the screen.
+  const [thinking, setThinking] = useState(false);
+  // What they said last, until there is a plan for it.
+  const [unsent, setUnsent] = useState('');
   const [plan, setPlan] = useState<AssistantPlan | null>(null);
   const [busy, setBusy] = useState<'answer' | 'apply' | 'start' | null>(null);
   const [saved, setSaved] = useState<{ list: ApplyResult['applied']; until: number; undone: boolean } | null>(null);
   const [left, setLeft] = useState<ReadonlySet<string>>(new Set());
-  const [choosing, setChoosing] = useState<FocusPreset | null>(null);
+  // Going back with something that is not saved: from the plan, or from this page.
+  const [leaving, setLeaving] = useState<'plan' | 'page' | null>(null);
+  const [choosing, setChoosing] = useState<(FocusPreset & { over: boolean }) | null>(null);
   const [listenKey, setListenKey] = useState(0);
   const [typing, setTyping] = useState(false);
   const [listenError, setListenError] = useState<string | null>(null);
@@ -84,6 +91,9 @@ export default function Assistant() {
   // while the clip uploads, the bar says so
   const shownTurn: Turn = turn === 'listening' && voice.phase === 'transcribing' ? 'thinking' : turn;
   const lang: ReplyLanguage = plan?.reply_language ?? (state.profile.language === 'ur-Latn' ? 'ur-Latn' : 'en');
+  /** Ready to be saved, and not taken out by hand. */
+  const ready = plan?.actions.filter((a) => a.status === 'ok' && saves(a) && !left.has(cardKey(a))) ?? [];
+  const unsaved = phase === 'review' && !thinking && ready.length > 0;
   /** The state as it is now, also in a step that began before the last change. */
   const latest = (): AppState => qc.getQueryData<AppState>(STATE_KEY) ?? state;
 
@@ -206,7 +216,10 @@ export default function Assistant() {
     const short = shortAnswer(text);
     if (target.kind === 'confirm') {
       if (short === 'yes') return void apply();
-      if (short === 'no') return void converse(joinLines(line('notSaved', language), line('more', language)), language, { kind: 'more' });
+      if (short === 'no') {
+        setLeft(new Set(plan?.actions.filter(saves).map(cardKey)));
+        return void converse(joinLines(line('notSaved', language), line('more', language)), language, { kind: 'more' });
+      }
       return void ask(text, meta);
     }
     if (short === 'no' || short === 'enough') {
@@ -217,23 +230,24 @@ export default function Assistant() {
     void ask(text, meta);
   };
 
-  /** "Call me now", "start now". */
-  const happen = async (a: AssistantAction) => {
+  /** "Call me now", "start now". `over`: this page is still needed after it. */
+  const happen = async (a: AssistantAction, over: boolean) => {
     interrupt();
     setLive(false);
     if (a.type === 'call_now') {
       if (!phoneAvailable) return showBanner('Calls need the installed app.', 'danger');
-      called.current = true;
+      called.current = !over;
       return callMeNow(a.local_date ?? undefined);
     }
+    const go = over ? router.push : router.replace;
     const start = startNow(latest(), a, new Date());
-    if ('open' in start) return router.replace({ pathname: '/focus/[id]', params: { id: start.open, start: '1' } });
-    if ('ask' in start) return setChoosing({ goal_id: a.goal_id, title: a.title, minutes: a.duration_min });
+    if ('open' in start) return go({ pathname: '/focus/[id]', params: { id: start.open, start: '1' } });
+    if ('ask' in start) return setChoosing({ goal_id: a.goal_id, title: a.title, minutes: a.duration_min, over });
     setBusy('start');
     try {
       const block = await api.startFocus(start);
       await qc.invalidateQueries({ queryKey: STATE_KEY });
-      router.replace({ pathname: '/focus/[id]', params: { id: block.id } });
+      go({ pathname: '/focus/[id]', params: { id: block.id } });
     } catch (err) {
       showBanner(whyNot(err, latest().profile), 'danger', 5000);
     } finally {
@@ -261,7 +275,7 @@ export default function Assistant() {
     const now = doNow(p, applied !== null);
     if (now) {
       // a call answers for itself: at once, and also when the app was left meanwhile
-      if (now.type === 'call_now' || (await say(replyLine(p), p.reply_language))) await happen(now);
+      if (now.type === 'call_now' || (await say(replyLine(p), p.reply_language))) await happen(now, false);
       return;
     }
     const next = nextTurn(p, live.current ? tellAsked(p, latest(), new Date()) : null);
@@ -271,19 +285,30 @@ export default function Assistant() {
   const ask = async (text: string, meta: { confidence?: number | null; language?: string | null }) => {
     interrupt();
     const id = turnId.current;
-    setPhase('thinking');
+    setThinking(true);
+    setUnsent(text);
+    const on = phaseRef.current;
+    const before = on === 'listening' ? null : planRef.current;
+    const from = before ? { run_id: before.run_id, left: before.actions.filter((a) => left.has(cardKey(a))).map((a) => a.index) } : {};
     try {
-      const p = await api.plan(text, meta);
+      const p = await api.plan(text, { ...meta, ...from });
       if (id !== turnId.current) return dropped(p); // stopped meanwhile
+      setThinking(false);
+      setUnsent('');
+      const now = p.auto_applied ? null : doNow(p);
+      // a call or the timer in between: the plan that still waits stays
+      if (now && on === 'review' && before && isOpen(before)) return await happen(now, true);
       setLeft(new Set());
       await arrived(p);
     } catch (err) {
       if (id !== turnId.current) return;
-      setListenError(err instanceof ApiError && err.code === 'ai_not_configured' ? 'The assistant isn’t set up on the server yet (its AI key is missing).' : errorMessage(err));
+      const why = err instanceof ApiError && err.code === 'ai_not_configured' ? 'The assistant isn’t set up on the server yet (its AI key is missing).' : errorMessage(err);
+      setThinking(false);
       setLive(false);
+      if (before) return showBanner(why, 'danger');
+      setListenError(why);
       setTyping(true);
       setListenKey((k) => k + 1);
-      setPhase('listening');
     }
   };
 
@@ -311,14 +336,12 @@ export default function Assistant() {
 
   const apply = async () => {
     const current = planRef.current;
-    if (!current) return;
-    const indexes = current.actions.filter((a) => a.status === 'ok' && saves(a) && !left.has(cardKey(a))).map((a) => a.index);
-    if (!indexes.length) return;
+    if (!current || !ready.length) return;
     interrupt();
     setBusy('apply');
     if (live.current) setTurn('thinking');
     try {
-      const r = await api.apply(current.run_id, indexes);
+      const r = await api.apply(current.run_id, ready.map((a) => a.index));
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
       const until = new Date(r.undo_until).getTime();
       await qc.invalidateQueries({ queryKey: STATE_KEY });
@@ -327,7 +350,7 @@ export default function Assistant() {
       const language = current.reply_language;
       const now = doNow(current, true);
       if (now) {
-        if (now.type === 'call_now' || (await say(line('done', language), language))) await happen(now);
+        if (now.type === 'call_now' || (await say(line('done', language), language))) await happen(now, false);
       } else if (live.current) void converse(joinLines(line('done', language), line('more', language)), language, { kind: 'more' });
       else setTurn('idle');
     } catch (err) {
@@ -387,6 +410,36 @@ export default function Assistant() {
     setPhase('listening');
   };
 
+  /** Stop waiting for an answer: what was on the screen is still there. */
+  const stopThinking = () => {
+    interrupt();
+    setThinking(false);
+    if (phase === 'listening') startOver();
+  };
+
+  /** Going back from the plan, or from this page; first ask about what is not saved. */
+  const leave = (from: 'plan' | 'page') => {
+    setLeaving(null);
+    if (from === 'page') goBack();
+    else startOver();
+  };
+  const askFirst = (from: 'plan' | 'page') => {
+    interrupt();
+    setLive(false);
+    setLeaving(from);
+  };
+  const onBackKey = useRef(() => undefined as void);
+  onBackKey.current = () => (thinking ? stopThinking() : askFirst('page'));
+  const catchesBack = focused && (thinking || unsaved);
+  useEffect(() => {
+    if (!catchesBack) return;
+    const back = BackHandler.addEventListener('hardwareBackPress', () => {
+      onBackKey.current();
+      return true;
+    });
+    return () => back.remove();
+  }, [catchesBack]);
+
   const typed = (text: string) => {
     setLive(false);
     void ask(text, {});
@@ -396,12 +449,12 @@ export default function Assistant() {
     ? `Speech to text by ${health.data.speech_to_text.provider} · Planning by ${health.data.llm.provider}`
     : 'Speech to text by Whisper and AssemblyAI · Planning by Groq';
 
-  if (phase === 'listening' || phase === 'thinking') {
+  if (phase === 'listening' || thinking) {
     return (
       <DarkTheme>
         <DarkBars />
-        {phase === 'thinking' ? (
-          <Thinking onCancel={startOver} />
+        {thinking ? (
+          <Thinking onCancel={stopThinking} />
         ) : (
           <Listening
             key={listenKey}
@@ -421,6 +474,7 @@ export default function Assistant() {
             }}
             onStop={voiceBar.onSendNow}
             onText={typed}
+            unsent={unsent}
             credit={credit}
           />
         )}
@@ -445,8 +499,10 @@ export default function Assistant() {
           }
           onAnswer={answer}
           onApply={apply}
-          onDo={happen}
-          onBack={startOver}
+          onDo={(a) => happen(a, isOpen(plan))}
+          onBack={() => (unsaved ? askFirst('plan') : startOver())}
+          unsent={unsent}
+          onNext={typed}
           onTalk={talk}
           voiceBar={voiceBar}
         />
@@ -459,12 +515,22 @@ export default function Assistant() {
           turn={shownTurn}
           level={voice.level}
           onUndo={undo}
+          unsent={unsent}
           onNext={typed}
           onTalk={talk}
           voiceBar={voiceBar}
         />
       ) : null}
-      <FocusNowSheet visible={choosing !== null} preset={choosing ?? undefined} replace onClose={() => setChoosing(null)} />
+      <FocusNowSheet visible={choosing !== null} preset={choosing ?? undefined} replace={!choosing?.over} onClose={() => setChoosing(null)} />
+      <SaveFirst
+        changes={leaving && unsaved ? ready : null}
+        onSave={() => {
+          setLeaving(null);
+          void apply();
+        }}
+        onDrop={() => leaving && leave(leaving)}
+        onClose={() => setLeaving(null)}
+      />
     </>
   );
 }
