@@ -608,7 +608,11 @@ def over_the_old() -> None:
     p.tap('Next', timeout=120, settle=1.5)
     p.tap('Next', settle=1.5)
     p.tap('Get started')
-    p.wait(re.compile('^Your first goal starts here' if known else "^Can't reach DeepWork"), timeout=60)
+    if known:
+        p.wait(re.compile('^Your first goal starts here'), timeout=60)
+    else:
+        time.sleep(5)
+        p.wait('Get started')  # without internet it gets no account and stays here
     p.shot('old-first')
     if known:
         p.open('deepwork://commitment')
