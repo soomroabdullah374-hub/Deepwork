@@ -1120,7 +1120,10 @@ def session() -> None:
     p.press('Move to another time', down=False)
     take_the_latest()
     p.shot('item-move')
-    p.tap(re.compile(r'^Move to \w{3} \d'))
+    p.tap(re.compile(r'^Move to \w{3} \d'), settle=0)
+    for _ in range(8):  # TEMPORARY: which page is it, and who closes it?
+        say(f"{time.strftime('%H:%M:%S')} {'keyboard ' if p.keyboard() else ''}{p.words()[:150]}")
+        time.sleep(0.2)
     check(shows(r'^Moved to \w{3} \d'), 'moved to a free time')
     p.press('Skip it')
     p.wait('Skip this session?')

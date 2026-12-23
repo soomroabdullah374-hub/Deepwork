@@ -379,6 +379,7 @@ class Phone:
         for _ in range(3):
             if not self.keyboard():
                 return
+            print('    (Back, to put the keyboard away)', flush=True)
             self.back()
             until(lambda: not self.keyboard(), 4, 0.3)
 

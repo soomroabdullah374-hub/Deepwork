@@ -13,15 +13,17 @@ permissions:
 
 jobs:
   try:
-    name: Try API ${{ matrix.api }}, ${{ matrix.group }}
+    name: Try API ${{ matrix.api }}, ${{ matrix.only }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { api: 30, group: 'asleep', only: 'backup,call_back' }
-          - { api: 34, group: 'asleep', only: 'backup,call_back' }
+          - { api: 30, group: 'life', only: 'session' }
+          - { api: 30, group: 'life', only: 'opened,session' }
+          - { api: 34, group: 'life', only: 'session' }
+          - { api: 34, group: 'life', only: 'opened,session' }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache/restore@v4
