@@ -109,6 +109,7 @@ Deno.test('"remind me in 20 minutes" rings in 20 minutes, not a quarter of an ho
       'مجھے ایک گھنٹے میں یاد دلا دیں',
     ]
   ) assertEquals(mode(said), 'call', said);
+  assertEquals(mode('Remind me in 20 minutes to drink water', { mode: 'notify' }), 'call'); // nobody asked for that
   for (
     const said of [
       'Remind me at 5:35 to drink water',

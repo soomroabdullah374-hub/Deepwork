@@ -47,7 +47,7 @@ export function withCalls(plan: Plan, said: string): Plan {
   const parts = said.replace(/((?:^|[.!?\n])\s*in [^,.!?\n]{1,24}(?:minute|min|hour|hr)s?),/gi, '$1').split(/[,.;:!?،۔؟\n]+/);
   const fromNow = only && parts.some((part) => FROM_NOW.some((form) => form.test(` ${plain(part)} `)));
   const withCall = (a: PlanAction): PlanAction => {
-    if (fromNow && a.type === 'add_reminder' && a.start_local && !a.mode && !a.repeat_weekdays?.length && !a.lead_min && !a.call_lead_min) {
+    if (fromNow && a.type === 'add_reminder' && a.start_local && !a.repeat_weekdays?.length && !a.lead_min && !a.call_lead_min) {
       return { ...a, mode: 'call' };
     }
     const off = a.call_lead_min === 0;
