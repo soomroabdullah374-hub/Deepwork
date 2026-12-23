@@ -17,7 +17,7 @@ exception when others then
   return null;
 end $$;
 
-create or replace function pg_temp.assistant_eval(p_first int default 1, p_last int default 58, p_batch int default 4)
+create or replace function pg_temp.assistant_eval(p_first int default 1, p_last int default 62, p_batch int default 4)
 returns table (n int, pass boolean, utterance text, expected jsonb, got jsonb, note text)
 language plpgsql as $$
 declare
@@ -65,4 +65,4 @@ select count(*) filter (where pass) as passed,
        count(*) as total,
        jsonb_agg(jsonb_build_object('n', n, 'said', utterance, 'expected', expected, 'got', got, 'note', note)
                  order by n) filter (where not pass) as failures
-  from pg_temp.assistant_eval(1, 58);
+  from pg_temp.assistant_eval(1, 62);

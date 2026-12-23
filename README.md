@@ -1,28 +1,38 @@
 # DeepWork
 
-Turn a goal with a deadline into a weekly rhythm of focus sessions that never overlap
-anything else in your week, with gentle reminders and a voice assistant that understands
-English, Urdu and Roman Urdu.
+Your phone reminds you 30 minutes before everything on your schedule and every reminder, and
+calls you 15 minutes before, with your schedule read out loud. Goals with a deadline become a
+weekly rhythm of focus sessions that never overlap anything else in your week, and a voice
+assistant understands English, Urdu and Roman Urdu.
 
 | Part | Where | What |
 | --- | --- | --- |
 | Mobile app | `app/` | Expo SDK 58 (React Native 0.88, Expo Router, Reanimated). Android APK built on GitHub Actions. |
-| API | `supabase/functions/api` | One Supabase Edge Function (Deno): sign-in relay, schedule API, voice assistant. |
-| Dispatcher | `supabase/functions/dispatcher` | Edge Function called every minute by `pg_cron` (missed sessions, horizon, optional FCM push). |
-| Database | `db/` | Neon Postgres: schema, row-level security, the no-overlap constraint, the session generator and RPCs. |
+| Ringing engine | `app/modules/deepwork-call` | Native Android module (Kotlin): alarms, notifications and calls that need neither internet nor the open app. |
+| API | `supabase/functions/api` | One Supabase Edge Function (Deno): accounts, schedule, voice assistant, what is said during a call. |
+| Dispatcher | `supabase/functions/dispatcher` | Edge Function that wakes a phone through Firebase when one of its alarms is due, as a backup. |
+| Database | `db/` | Supabase Postgres: schema, row-level security, the no-overlap constraint, the session generator, RPCs and the server's clock. |
 
 ## How it fits together
 
 ```
-phone ──HTTPS──▶ Supabase Edge Function `api` ──Neon Data API (user's JWT, RLS)──▶ Neon Postgres
-  │                    │  └─▶ Neon Auth (a private account per phone, no sign-in screen)
-  │                    ├─▶ AssemblyAI (speech → text, English + Urdu)
+phone ── alarms on its own clock ──▶ notification 30 min before, call 15 min before
+  │
+  ├──HTTPS──▶ Edge Function `api` ──PostgREST (the user's own token, RLS)──▶ Supabase Postgres
+  │                    ├─▶ Supabase Auth (a private account per phone, no sign-in screen)
+  │                    ├─▶ AssemblyAI, Groq Whisper (speech → text, English + Urdu)
   │                    ├─▶ Groq / xAI (plan the change, strict JSON schema)
-  │                    └─▶ ElevenLabs (spoken reply, Urdu script for Urdu)
-  └── local notifications scheduled on the phone from the synced schedule
-pg_cron (Supabase) ──every minute──▶ Edge Function `dispatcher`
+  │                    └─▶ ElevenLabs (spoken reply; without it the phone's own voice)
+  │
+  └◀─Firebase─ Edge Function `dispatcher` ◀─ pg_cron (only when an alarm of a phone is due)
 ```
 
+* **The phone rings by itself.** The app works out every notification and call for the next days
+  (`app/src/lib/plan.ts`) and hands them to the ringing engine, which sets them as Android alarm
+  clocks: they come on time with the app closed, the phone locked, asleep or restarted, and
+  without internet. The server's push is only a second chance.
+* **Works offline.** The plan is kept on the phone. Starting, finishing, skipping and moving
+  sessions works without internet; the changes are sent later with the time they really happened.
 * **No double-booking, ever.** `calendar_blocks` has an `EXCLUDE USING gist` constraint per
   user over the block's time range. The generator, the app and the assistant all go through
   it; clashes come back as friendly 409s naming what is already there.
@@ -30,8 +40,8 @@ pg_cron (Supabase) ──every minute──▶ Edge Function `dispatcher`
   `@deepwork.invalid` address and password, kept in the phone's secure storage) and signs back in
   with it whenever the session runs out. Your plan is tied to the app on that phone; Settings ›
   Export keeps a copy, and Settings › Delete all my data removes everything.
-* **Row-level security on every table.** The API never holds a database password for user
-  requests: it forwards the user's own Neon Auth JWT to the Neon Data API.
+* **Row-level security on every table.** The API uses no master key for user requests: it passes
+  the user's own Supabase Auth token on to PostgREST, so Postgres itself decides what is visible.
 * **The assistant never writes on its own.** It proposes a plan; the server resolves every
   action against your real data and checks every slot (also against the rest of the same
   request); you apply what you want in one transaction and can undo for 10 seconds.
@@ -56,7 +66,6 @@ Settings → Vault, under the name in brackets); an Edge Function secret wins.
 | `ASSEMBLYAI_API_KEY` (`assemblyai_api_key`) | speech to text (English and Urdu) |
 | `ELEVENLABS_API_KEY` (`elevenlabs_api_key`) | spoken replies |
 | `FCM_SERVICE_ACCOUNT_JSON` (`fcm_service_account`) | Firebase service account for push |
-| `NEON_DATABASE_URL_DISPATCHER` (`dispatcher_db_url`) | the dispatcher's database login (`deepwork_worker`, see `db/roles.sql.example`) |
 
 Optional: `LLM_MODEL` (default `openai/gpt-oss-120b` on Groq), `ELEVENLABS_VOICE_ID`,
 `ELEVENLABS_MODEL_ID`, `FCM_PROJECT_ID` (default: the service account's project).
@@ -77,29 +86,37 @@ question, another time for a clash, or "yes" / "no" to save ("haan", "theek hai 
 "nahi rehne do" and Urdu script work too), then "anything else?" until you say no or tap ✕.
 Any tap takes over from the voice, and nothing is saved without a yes or a tap on Apply.
 
-**Reminder calls.** Each goal's rhythm has a Nudge (a reminder, e.g. 30 minutes before) and a
-Call (e.g. 10 minutes before). If the reminder goes unanswered, the phone rings like an
-incoming call, with no phone number and over the lock screen (`app/modules/deepwork-call`,
-exact alarms and a full-screen call notification). Answering opens a live conversation in
-Roman Urdu or English (`POST /call/turn`: Groq Whisper for speech, the LLM for the reply).
-Whatever you agree is saved straight away: start now, a little later, another time, skip, or
-any other change, which the assistant plans and you confirm with a yes. Settings › Test call
-rings in 10 seconds.
+**Notifications and calls.** Everything on the schedule and every reminder gets a notification
+30 minutes before and a call 15 minutes before; no goal is needed. Settings changes the usual
+times, and each session, class or reminder can have its own. The phone rings like an incoming
+call, over the lock screen and without a phone number. An unanswered call leaves a "Missed call"
+note and rings once more after 5 minutes. Answering opens a live conversation in Roman Urdu or
+English (`POST /call/turn`): it says what is due and what else is on the schedule, and saves what
+you agree to: start now, later, another time, skip, or anything else. "Call me at 5" and "call me
+every morning and tell me my schedule" work too. The Phone setup page (Settings) checks every
+Android permission a call needs, opens the right settings page for the phone's maker, and has a
+test notification and a test call.
 
 **Typing.** Lengths and times can be typed as well as picked: "1h 40m", "dedh ghanta",
 "8:30 pm", "raat 8 baje", "saade 8". Sessions last 10 minutes to 8 hours and commitments 5
 minutes to 24 hours; an end time sets the length, and overnight ends say "next day". A
 goal can start on a later day: its sessions run from that day to the deadline.
 
-## Reminders and push
+## How a reminder reaches you
 
-The dispatcher (pg_cron, every minute) marks missed sessions, keeps the 14-day horizon
-filled and sends due reminders through Firebase Cloud Messaging. When a phone registers its
-push token and the server has Firebase set up, the server sends that phone's reminders as
-data messages that the app shows exactly like its own (Start / Snooze / Done buttons, the
-same links), and the phone schedules none itself. Without push (no Google Play services,
-notifications off, offline at startup) the phone schedules its reminders locally, 7 days
-ahead, as before. `app/google-services.json` holds the Firebase app's public identifiers.
+1. The app turns the plan into a list of alarms (up to 14 days) and gives it to the ringing engine.
+2. The engine arms the nearest 250 of them. Everything that must be on time is an Android alarm
+   clock, which also leaves deep sleep; after a restart or an update of the app it arms them again.
+3. At its time the engine shows the notification or rings. A call is a foreground service with a
+   full-screen page; without the permission for that it rings as a banner. It waits while you are
+   on another call, and never rings twice for the same thing.
+4. The app also tells the server the times (not the names). `pg_cron` looks every minute whether
+   one is due and lets the dispatcher wake that phone through Firebase, in case the phone's maker
+   stopped the alarm.
+5. The engine writes down what every alarm did ("rang", "answered", "missed", "blocked"). Settings
+   and Phone setup show it, so a call that did not come can be explained.
+
+`app/google-services.json` holds the Firebase app's public identifiers.
 
 ## Develop
 
@@ -112,12 +129,21 @@ cd supabase/functions && deno check api/index.ts dispatcher/index.ts && deno lin
 
 # app: type-check and unit tests
 cd app && npm ci && npx tsc --noEmit && npx jest
+
+# ringing engine: tests on a simulated Android (after npx expo prebuild)
+cd app/android && ./gradlew :deepwork-call:testReleaseUnitTest
 ```
 
+**Virtual phones.** A commit message with `[phone]` builds the app and tries it on emulators with
+Android 10 to 15 (`.github/workflows/phone-test.yml`, `scripts/phone`): it presses the real
+buttons, closes the app, locks the phone, puts it to sleep, cuts the internet, and waits for the
+real notifications and calls. `[phone: usual, restart]` runs only those parts.
+
 The end-to-end check of the deployed API is `supabase/tests/e2e.sql` (run it in the Supabase
-SQL editor). The 40-utterance assistant eval is `supabase/tests/assistant_eval.sql`, run the
-same way; it calls `POST /assistant/eval` with the project's cron secret from Vault and
-answers with the pass count and the failures (39 of 40 with Groq `openai/gpt-oss-120b`).
+SQL editor); `supabase/tests/talk.sql` holds whole conversations and calls. The assistant's exam
+(62 things people say) is `supabase/tests/assistant_eval.sql`, run the same way; it calls
+`POST /assistant/eval` with the project's cron secret from Vault and answers with the pass count
+and the failures. Name the cases: each one costs some of the model's free daily tokens.
 `POST /assistant/voice-check` (same secret) runs speech → text → plan → speech with the real
 providers, using the clips in `supabase/tests/audio` or ElevenLabs.
 
@@ -127,6 +153,9 @@ Deploy the functions from a checkout with the Supabase CLI:
 supabase functions deploy api --no-verify-jwt
 supabase functions deploy dispatcher --no-verify-jwt
 ```
+
+For a new project run `db/schema.sql`, `db/functions.sql`, `db/api.sql`, `db/grants.sql` and
+`db/cron.sql`, in this order (put your project's address into `cron.sql`).
 
 ## Build the APK
 
