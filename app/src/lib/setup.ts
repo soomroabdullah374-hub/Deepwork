@@ -178,6 +178,20 @@ export function ringStories(entries: RingEntry[]): RingStory[] {
   return [...stories.values()].filter((s) => s.events.length).sort((a, b) => b.due - a.due);
 }
 
+/** How many of the calls the phone remembers were answered, and since when it remembers. */
+export function callsAnswered(entries: RingEntry[]): { calls: number; answered: number; since: number } | null {
+  const calls = new Map<string, { answered: boolean; due: number }>();
+  for (const e of entries) {
+    if (e.mode !== 'call' || e.kind === 'test' || (e.what !== 'rang' && e.what !== 'answered')) continue;
+    const id = e.id.split('#')[0]; // the second ring is the same call
+    const call = calls.get(id) ?? { answered: false, due: e.due };
+    calls.set(id, { ...call, answered: call.answered || e.what === 'answered' });
+  }
+  const all = [...calls.values()];
+  if (!all.length) return null;
+  return { calls: all.length, answered: all.filter((c) => c.answered).length, since: Math.min(...all.map((c) => c.due)) };
+}
+
 export interface RingTrouble {
   /** The phone stopped DeepWork, notifications were off, or the call screen may not open by itself. */
   kind: 'stopped' | 'hidden' | 'no_screen';

@@ -8,6 +8,8 @@ import {
   daysBetween,
   localDate,
   localMinutes,
+  localTime,
+  localToUtc,
   MONDAY_FIRST,
   minutesBetween,
   minutesToTime,
@@ -26,6 +28,10 @@ const plural = (n: number, word: string) => `${word}${n === 1 ? '' : 's'}`;
 export const isOpenSession = (b: Block) =>
   b.kind === 'session' && (b.status === 'planned' || b.status === 'snoozed' || b.status === 'in_progress');
 export const holdsTime = (b: Block) => b.status !== 'cancelled' && b.status !== 'skipped';
+/** Its length as planned: finishing early gives the rest of the time back, "10 more minutes" adds some. */
+export const plannedMinutes = (b: Block): number => b.planned_min ?? minutesBetween(b.starts_at, b.ends_at);
+/** Minutes of deep work in it. */
+export const doneMinutes = (b: Block): number => (b.status === 'done' ? (b.minutes_done ?? plannedMinutes(b)) : 0);
 
 export function greeting(now: Date, tz: string, name: string): string {
   const first = name.trim().split(/\s+/)[0];
@@ -175,58 +181,80 @@ export interface WeekStats {
   shownUp: number;
   due: number;
   rate: number; // 0–1
-  doneHours: number;
-  plannedHours: number;
+  doneMin: number;
+  plannedMin: number;
   days: DayBar[];
-  byGoal: { goalId: string; title: string; doneHours: number; plannedHours: number; today: boolean }[];
+  /** In the order of the goals; deep work without a goal comes last. */
+  byGoal: { goalId: string | null; title: string; doneMin: number; plannedMin: number; today: boolean }[];
+  /** Missed and skipped, in order. */
+  lost: Block[];
 }
 
 export function weekStats(state: Pick<AppState, 'goals' | 'profile'>, blocks: Block[], monday: string, now: Date): WeekStats {
   const tz = state.profile.timezone;
   const today = localDate(now, tz);
   const end = addDays(monday, 6);
-  const sessions = blocks.filter((b) => {
-    const d = localDate(b.starts_at, tz);
-    return b.kind === 'session' && b.status !== 'cancelled' && d >= monday && d <= end;
-  });
-  const length = (b: Block) => minutesBetween(b.starts_at, b.ends_at);
+  const sessions = blocks
+    .filter((b) => {
+      const d = localDate(b.starts_at, tz);
+      return b.kind === 'session' && b.status !== 'cancelled' && d >= monday && d <= end;
+    })
+    .sort((a, b) => a.starts_at.localeCompare(b.starts_at));
+  const sum = (list: Block[], minutes: (b: Block) => number) => list.reduce((n, b) => n + minutes(b), 0);
   const days: DayBar[] = Array.from({ length: 7 }, (_, i) => {
     const date = addDays(monday, i);
     const on = sessions.filter((b) => localDate(b.starts_at, tz) === date);
     return {
       date,
       letter: WEEKDAY_LETTERS[weekdayOf(date)],
-      plannedMin: on.reduce((s, b) => s + length(b), 0),
-      doneMin: on.filter((b) => b.status === 'done').reduce((s, b) => s + (b.minutes_done ?? length(b)), 0),
-      missedMin: on.filter((b) => b.status === 'missed').reduce((s, b) => s + length(b), 0),
+      plannedMin: sum(on, plannedMinutes),
+      doneMin: sum(on, doneMinutes),
+      missedMin: sum(on.filter((b) => b.status === 'missed'), plannedMinutes),
       isToday: date === today,
     };
   });
-  const past = sessions.filter((b) => b.status === 'done' || b.status === 'missed' || b.status === 'skipped');
-  const shownUp = past.filter((b) => b.status === 'done').length;
-  const byGoal = state.goals
+  const lost = sessions.filter((b) => b.status === 'missed' || b.status === 'skipped');
+  const shownUp = sessions.filter((b) => b.status === 'done').length;
+  const due = shownUp + lost.length;
+  const byGoal = [...state.goals, null]
     .map((g) => {
-      const mine = sessions.filter((b) => b.goal_id === g.id);
+      const mine = sessions.filter((b) => b.goal_id === (g?.id ?? null));
       return {
-        goalId: g.id,
-        title: g.title,
-        doneHours: mine.filter((b) => b.status === 'done').reduce((s, b) => s + (b.minutes_done ?? length(b)), 0) / 60,
-        plannedHours: mine.reduce((s, b) => s + length(b), 0) / 60,
+        goalId: g?.id ?? null,
+        title: g?.title ?? 'Other deep work',
+        doneMin: sum(mine, doneMinutes),
+        plannedMin: sum(mine, plannedMinutes),
         today: mine.some((b) => localDate(b.starts_at, tz) === today && isOpenSession(b)),
       };
     })
-    .filter((g) => g.plannedHours > 0);
+    .filter((g) => g.plannedMin > 0);
   return {
     start: monday,
     end,
     shownUp,
-    due: past.length,
-    rate: past.length ? shownUp / past.length : 0,
-    doneHours: days.reduce((s, d) => s + d.doneMin, 0) / 60,
-    plannedHours: days.reduce((s, d) => s + d.plannedMin, 0) / 60,
+    due,
+    rate: due ? shownUp / due : 0,
+    doneMin: sum(sessions, doneMinutes),
+    plannedMin: sum(sessions, plannedMinutes),
     days,
     byGoal,
+    lost,
   };
+}
+
+/**
+ * Minutes of deep work this week (from `monday`) beyond what last week had by the same
+ * moment; null when last week had none, so there is nothing to compare with.
+ */
+export function aheadOfLastWeek(blocks: Block[], monday: string, now: Date, tz: string): number | null {
+  const done = (from: Date, to: Date) =>
+    blocks.reduce((n, b) => {
+      const at = new Date(b.starts_at);
+      return b.kind === 'session' && at >= from && at < to ? n + doneMinutes(b) : n;
+    }, 0);
+  const then = localToUtc(`${addDays(localDate(now, tz), -7)}T${localTime(now, tz)}`, tz);
+  const before = done(localToUtc(addDays(monday, -7), tz), then);
+  return before ? done(localToUtc(monday, tz), now) - before : null;
 }
 
 /** "3 in a row since Monday." */
@@ -236,10 +264,6 @@ export function streakLine(streak: { count: number; since: string | null }, tz: 
   const days = daysBetween(since, localDate(now, tz));
   const when = days === 0 ? 'today' : days === 1 ? 'yesterday' : days < 7 ? WEEKDAYS_LONG[weekdayOf(since)] : `${days} days ago`;
   return `${streak.count} in a row since ${when}.`;
-}
-
-export function hoursLabel(h: number): string {
-  return h.toFixed(1);
 }
 
 /** Where things sit on the Your day ribbon: 06–24, or the whole day when something is earlier. */

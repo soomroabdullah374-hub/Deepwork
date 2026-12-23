@@ -356,7 +356,7 @@ export interface RhythmDraft {
 }
 
 export const DEFAULT_RHYTHM: RhythmDraft = { weekdays: [1, 3, 5], start_time: '20:00', duration_min: 60, lead_min: null, call_lead_min: null };
-const DURATIONS = [15, 30, 45, 60, 90, 120, 180, 240];
+export const DURATIONS = [15, 30, 45, 60, 90, 120, 180, 240];
 
 /** Live clash check for a rhythm over the next 14 days, within the goal's dates (debounced). */
 export function useRhythmCheck(rhythm: RhythmDraft, ignoreGoal?: string, dates?: { start?: string | null; until?: string | null }) {

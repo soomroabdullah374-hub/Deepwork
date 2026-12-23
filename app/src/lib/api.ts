@@ -38,6 +38,9 @@ async function authed<T>(method: string, path: string, opts: Omit<CallOptions, '
 
 const DAY = 86_400_000;
 
+/** What the phone keeps, so last week, this week and the next one are complete also without internet. */
+export const savedDays = (now: Date) => ({ from: new Date(now.getTime() - 14 * DAY), to: new Date(now.getTime() + 15 * DAY) });
+
 /** Minutes before (0: none); null means the usual time from Settings, left out keeps it. */
 export interface AlertsInput {
   lead_min?: number | null;
@@ -88,7 +91,7 @@ export async function clipBase64(uri: string): Promise<string> {
 export const api = {
   health: () => call<Health>('GET', '/health'),
 
-  state: (from = new Date(Date.now() - 7 * DAY), to = new Date(Date.now() + 15 * DAY)) =>
+  state: ({ from, to } = savedDays(new Date())) =>
     authed<AppState>('GET', '/state', { query: { from: from.toISOString(), to: to.toISOString() } }),
 
   blocks: (from: Date, to: Date, goal?: string) =>
@@ -102,10 +105,16 @@ export const api = {
   startFocus: (input: { minutes: number; goal_id?: string; title?: string }) =>
     authed<Block>('POST', '/focus/start', { body: input }),
 
-  insights: (days = 84) => authed<Insights>('GET', '/insights', { query: { days } }),
+  insights: (days: number) => authed<Insights>('GET', '/insights', { query: { days } }),
 
   freeSlotsFor: (id: string, days = 7) =>
     authed<{ minutes: number; slots: FreeSlot[] }>('GET', `/blocks/${id}/free-slots`, { query: { days } }),
+
+  freeSlotsForGoal: (goalId: string, minutes: number) =>
+    authed<{ minutes: number; slots: FreeSlot[] }>('GET', `/goals/${goalId}/free-slots`, { query: { minutes } }),
+
+  addSession: (goalId: string, input: { starts_at: string; minutes: number }) =>
+    authed<Block>('POST', `/goals/${goalId}/sessions`, { body: input }),
 
   updateProfile: (patch: Partial<Profile> & { onboarded?: boolean }) =>
     authed<Profile>('PATCH', '/profile', { body: patch }),

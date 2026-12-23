@@ -23,6 +23,8 @@
 //   PUT    /goals/:id/rule              weekly rhythm, reminder and call times
 //   PUT    /goals/:id/milestones        replace the plan
 //   GET    /goals/:id/sessions          recent sessions
+//   GET    /goals/:id/free-slots        free times for one more session (with reasons)
+//   POST   /goals/:id/sessions          one more session, besides the rhythm
 //   PATCH  /milestones/:id              { done }
 //   POST   /commitments/check           clash check for a commitment before saving
 //   POST   /commitments                 create
@@ -53,6 +55,7 @@ import { Db } from '../_shared/db.ts';
 import * as accounts from '../_shared/accounts.ts';
 import type { AppState, Block } from '../_shared/state.ts';
 import { occupies, regenerable } from '../_shared/state.ts';
+import { suggestSlots } from '../_shared/slots.ts';
 import {
   addDays,
   addMinutes,
@@ -62,7 +65,6 @@ import {
   localDate,
   localTime,
   localToUtc,
-  partOfDay,
   weekdayOf,
   WEEKDAYS_LONG,
 } from '../_shared/time.ts';
@@ -303,74 +305,13 @@ route('GET', '/blocks/:id/free-slots', async (ctx) => {
   const { me, db } = await user(ctx);
   const id = uuid(ctx.params.id, 'session');
   const state = await loadState(ctx, db, me);
-  const tz = state.profile.timezone;
   const block = state.blocks.find((b) => b.id === id);
   if (!block) throw new HttpError(404, 'not_found', 'Session not found.');
   const minutes = Math.round((new Date(block.ends_at).getTime() - new Date(block.starts_at).getTime()) / 60_000);
-  const goal = state.goals.find((g) => g.id === block.goal_id);
-  const usual = goal?.rule ? hhmm(goal.rule.start_time) : localTime(block.starts_at, tz);
+  const rule = state.goals.find((g) => g.id === block.goal_id)?.rule;
+  const usual = rule ? hhmm(rule.start_time) : localTime(block.starts_at, state.profile.timezone);
   const days = intParam(ctx.url, 'days', 7, 1, 14);
-  const now = new Date();
-  const today = localDate(now, tz);
-
-  const free = await db.rpc<{ starts_at: string; ends_at: string }[]>('free_slots', {
-    p_duration_min: minutes,
-    p_from: now.toISOString(),
-    p_to: localToUtc(`${addDays(today, days)}T00:00`, tz).toISOString(),
-    p_limit: 50,
-    p_ignore: id,
-    p_step_min: 30,
-  });
-  const others = state.blocks.filter((b) => occupies(b) && b.id !== id);
-  const onDay = (date: string) => others.filter((b) => localDate(b.starts_at, tz) === date);
-
-  const reason = (start: Date, end: Date): string => {
-    const date = localDate(start, tz);
-    const items = onDay(date);
-    if (items.length === 0) return 'Whole day is free';
-    const before = items
-      .filter((b) => new Date(b.ends_at) <= start && start.getTime() - new Date(b.ends_at).getTime() <= 90 * 60_000)
-      .sort((a, b) => b.ends_at.localeCompare(a.ends_at))[0];
-    if (before) return `Free after ${before.kind === 'commitment' ? 'your ' : ''}${before.title}`;
-    const part = partOfDay(localTime(start, tz));
-    if (!items.some((b) => partOfDay(localTime(b.starts_at, tz)) === part)) {
-      return `${part[0].toUpperCase()}${part.slice(1)} is open`;
-    }
-    return end.getTime() - start.getTime() > 0 ? 'Free' : '';
-  };
-
-  const out: { starts_at: string; ends_at: string; reason: string; taken?: { title: string } }[] = [];
-  const seenDays = new Set<string>();
-  for (let i = 0; i < days && out.length < 5; i++) {
-    const date = addDays(today, i);
-    const usualStart = localToUtc(`${date}T${usual}`, tz);
-    const usualEnd = new Date(usualStart.getTime() + minutes * 60_000);
-    const dayFree = free.filter((f) => localDate(f.starts_at, tz) === date);
-    if (usualStart > now) {
-      const clash = others.find((b) => new Date(b.starts_at) < usualEnd && usualStart < new Date(b.ends_at));
-      if (clash && out.length === 0 && dayFree.length > 0) {
-        out.push({
-          starts_at: usualStart.toISOString(),
-          ends_at: usualEnd.toISOString(),
-          reason: `Already ${clash.title}`,
-          taken: { title: clash.title },
-        });
-      } else if (!clash && dayFree.some((f) => new Date(f.starts_at).getTime() === usualStart.getTime())) {
-        out.push({ starts_at: usualStart.toISOString(), ends_at: usualEnd.toISOString(), reason: reason(usualStart, usualEnd) });
-        seenDays.add(date);
-        continue;
-      }
-    }
-    if (seenDays.has(date) || dayFree.length === 0) continue;
-    // prefer an evening start, then the first free one
-    const pick = dayFree.find((f) => {
-      const t = localTime(f.starts_at, tz);
-      return t >= '17:00' && t <= '21:00';
-    }) ?? dayFree[0];
-    out.push({ starts_at: pick.starts_at, ends_at: pick.ends_at, reason: reason(new Date(pick.starts_at), new Date(pick.ends_at)) });
-    seenDays.add(date);
-  }
-  return json({ minutes, slots: out });
+  return json({ minutes, slots: suggestSlots(state, new Date(), { minutes, usual, days, ignore: id }) });
 });
 
 route('GET', '/free-slots', async (ctx) => {
@@ -536,6 +477,41 @@ route('PUT', '/goals/:id/milestones', async (ctx) => {
     .filter((m) => m.title)
     .slice(0, 20);
   return json(await db.rpc('replace_milestones', { p_goal: uuid(ctx.params.id, 'goal'), p_items: items }));
+});
+
+// One more session: free times on the days that have none of this goal yet, up to its deadline.
+route('GET', '/goals/:id/free-slots', async (ctx) => {
+  const { me, db } = await user(ctx);
+  const state = await loadState(ctx, db, me);
+  const goal = state.goals.find((g) => g.id === uuid(ctx.params.id, 'goal'));
+  if (!goal) throw new HttpError(404, 'not_found', 'Goal not found.');
+  const now = new Date();
+  const tz = state.profile.timezone;
+  const left = daysBetween(localDate(now, tz), goal.deadline) + 1;
+  const minutes = intParam(ctx.url, 'minutes', goal.rule?.duration_min ?? 60, 5, 480);
+  const mine = state.blocks.filter((b) => b.goal_id === goal.id && occupies(b) && b.status !== 'missed');
+  return json({
+    minutes,
+    slots: suggestSlots(state, now, {
+      minutes,
+      usual: hhmm(goal.rule?.start_time ?? '20:00'),
+      days: left > 0 ? Math.min(left, 14) : 14,
+      busy: new Set(mine.map((b) => localDate(b.starts_at, tz))),
+    }),
+  });
+});
+
+route('POST', '/goals/:id/sessions', async (ctx) => {
+  const { db } = await user(ctx);
+  const body = await readJson<Record<string, unknown>>(ctx.req);
+  const at = new Date(typeof body.starts_at === 'string' ? body.starts_at : '');
+  if (Number.isNaN(at.getTime())) throw new HttpError(400, 'invalid', 'Pick a time.');
+  const minutes = Number(body.minutes ?? 60);
+  if (!(Number.isInteger(minutes) && minutes >= 5 && minutes <= 480)) throw new HttpError(400, 'invalid', 'Sessions are 5 minutes to 8 hours.');
+  return json(
+    await db.rpc('add_session', { p: { goal_id: uuid(ctx.params.id, 'goal'), starts_at: at.toISOString(), minutes, ...validAlerts(body) } }),
+    201,
+  );
 });
 
 route('GET', '/goals/:id/sessions', async (ctx) => {

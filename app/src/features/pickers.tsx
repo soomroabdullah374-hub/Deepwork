@@ -3,7 +3,7 @@
 
 import DateTimePicker, { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
 import { useState } from 'react';
-import { Platform, Pressable, View } from 'react-native';
+import { Keyboard, Platform, Pressable, View } from 'react-native';
 import { clock, clock24 } from '@/lib/clock';
 import { parseClock } from '@/lib/clockTime';
 import { parseDuration } from '@/lib/duration';
@@ -399,6 +399,7 @@ export function DateTile({
   const limits = { minimumDate: minimum ? toDay(minimum) : undefined, maximumDate: maximum ? toDay(maximum) : undefined };
   const press = () => {
     if (Platform.OS === 'android') {
+      Keyboard.dismiss(); // like every sheet: or it is back when the dialog goes
       DateTimePickerAndroid.open({
         value: toDay(value),
         mode: 'date',

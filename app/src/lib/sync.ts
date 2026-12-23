@@ -187,7 +187,7 @@ onAccountReset(() => {
   latest++;
   server = null;
   clearOutbox();
-  forgetSaved('state', 'outbox', 'uploads');
+  forgetSaved('state', 'outbox', 'uploads', 'insights');
   forgetBreaks();
   queryClient.clear();
   forgetPhone();

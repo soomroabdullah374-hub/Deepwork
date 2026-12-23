@@ -77,23 +77,30 @@ function Step({ step, first, look }: { step: SetupStep; first: boolean; look: ()
 
 function Tests() {
   const urdu = useLoadedState().profile.language === 'ur-Latn';
-  const [test, setTest] = useState<{ mode: 'notify' | 'call'; left: number } | null>(null);
+  const [test, setTest] = useState<{ mode: 'notify' | 'call'; at: number } | null>(null);
+  const [left, setLeft] = useState(0);
   const running = test !== null;
+  // Counted on the clock: nothing ticks while the phone is locked, which is what this is for.
   useEffect(() => {
-    if (!running) return;
-    const t = setInterval(() => setTest((now) => (now && now.left > 1 ? { ...now, left: now.left - 1 } : null)), 1000);
+    if (!test) return;
+    const t = setInterval(() => {
+      const rest = Math.ceil((test.at - Date.now()) / 1000);
+      setLeft(rest);
+      if (rest <= 0) setTest(null);
+    }, 250);
     return () => clearInterval(t);
-  }, [running]);
+  }, [test]);
   const begin = (mode: 'notify' | 'call') => {
     testIn(10, mode, urdu);
-    setTest({ mode, left: 10 });
+    setLeft(10);
+    setTest({ mode, at: Date.now() + 10_000 });
   };
   return (
     <Card style={{ gap: 12 }}>
       <T variant="cardTitle">Try it</T>
       <T variant="bodySm" tone="secondary">
         {test
-          ? `Your phone ${test.mode === 'call' ? 'rings' : 'reminds you'} in ${test.left} s. Lock it now and wait.`
+          ? `Your phone ${test.mode === 'call' ? 'rings' : 'reminds you'} in ${left} s. Lock it now and wait.`
           : 'Comes 10 seconds later, the same way as a real one. Lock your phone to see it as you will at home.'}
       </T>
       <View style={{ flexDirection: 'row', gap: 10 }}>

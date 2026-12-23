@@ -1,6 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
 import type { PhoneChecks, RingEntry } from '../../../modules/deepwork-call';
-import { phoneHints, ringStories, ringTrouble, setupSteps, troubleText } from '../setup';
+import { callsAnswered, phoneHints, ringStories, ringTrouble, setupSteps, troubleText } from '../setup';
 
 const GOOD: PhoneChecks = {
   notifications: true, reminders_channel: 'ok', calls_channel: 'ok', exact_alarms: true, battery: true, restricted: false,
@@ -82,6 +82,15 @@ describe('what happened to your reminders and calls', () => {
     expect(off).toMatchObject({ tone: 'muted', events: ['The phone was switched off'] });
     const [second] = ringStories([entry('e', 'rang', 0, { note: 'alarm' }), entry('e', 'missed', 1), entry('e#2-6', 'rang', 6, { note: 'alarm' }), entry('e#2-6', 'answered', 6)]);
     expect(second).toMatchObject({ id: 'e', events: ['Rang', 'Not answered', 'Rang again', 'You answered'] });
+  });
+
+  it('counts the calls that were answered, a second ring being the same call', () => {
+    expect(callsAnswered([entry('lead:1', 'shown', 0, { mode: 'notify' })])).toBeNull();
+    expect(callsAnswered([
+      entry('a', 'rang', 0), entry('a', 'missed', 1), entry('a#2-6', 'rang', 6), entry('a#2-6', 'answered', 6),
+      entry('b', 'rang', 30, { due: T0 + 30 * MIN }), entry('b', 'declined', 30, { due: T0 + 30 * MIN }),
+      entry('test-1', 'rang', 40, { kind: 'test' }), entry('c', 'not_needed', 50),
+    ])).toEqual({ calls: 2, answered: 1, since: T0 });
   });
 
   it('counts recent trouble with this phone, for the card on Today', () => {

@@ -334,8 +334,9 @@ language sql stable security invoker set search_path = public, pg_temp as $$
   select count(*)::int, min(st) from w where breaks = 0
 $$;
 
--- What the last p_days looked like, in local time: per day, per start hour, per goal, the
--- reasons given for skipping, how late sessions start, how they felt, the longest streak.
+-- What the last p_days looked like (whole local days, today is the last one): per day, per
+-- start hour, per goal, the reasons given for skipping, how late sessions start, how they
+-- felt, the longest streak.
 create or replace function my_insights(p_days int default 84) returns jsonb
 language sql stable security invoker set search_path = public, pg_temp as $$
   with me as (
@@ -348,7 +349,8 @@ language sql stable security invoker set search_path = public, pg_temp as $$
       from calendar_blocks b, me
      where b.user_id = me.uid and b.kind = 'session' and lower(b.period) <= now()
        and b.status in ('done', 'missed', 'skipped')
-       and lower(b.period) > now() - make_interval(days => least(greatest(p_days, 7), 366))
+       and lower(b.period) >= (date_trunc('day', now() at time zone me.tz)
+                               - make_interval(days => least(greatest(p_days, 7), 366) - 1)) at time zone me.tz
   ), runs as (
     select status, local_start,
            row_number() over (order by lower(period)) - row_number() over (partition by status = 'done' order by lower(period)) as grp

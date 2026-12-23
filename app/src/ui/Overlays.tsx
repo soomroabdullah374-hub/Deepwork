@@ -1,7 +1,7 @@
 // Bottom sheet (scrim + slide up) and the undo toast with a draining bar.
 
 import { type ReactNode, useEffect } from 'react';
-import { KeyboardAvoidingView, Modal, Pressable, ScrollView, View } from 'react-native';
+import { Keyboard, KeyboardAvoidingView, Modal, Pressable, ScrollView, View } from 'react-native';
 import Animated, {
   Easing,
   runOnJS,
@@ -23,6 +23,10 @@ export function Sheet({ visible, onClose, children }: { visible: boolean; onClos
   useEffect(() => {
     y.value = withTiming(visible ? 0 : 1, { duration: reduced ? 0 : 320, easing: EASE });
   }, [reduced, visible, y]);
+  // Android gives a field below that kept the focus its keyboard back when the sheet goes.
+  useEffect(() => {
+    if (visible) Keyboard.dismiss();
+  }, [visible]);
   const sheet = useAnimatedStyle(() => ({ transform: [{ translateY: y.value * 600 }] }));
   const scrim = useAnimatedStyle(() => ({ opacity: 1 - y.value }));
   return (

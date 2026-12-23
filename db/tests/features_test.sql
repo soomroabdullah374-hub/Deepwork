@@ -256,6 +256,16 @@ begin
   assert (select sum((x ->> 'minutes')::int) from jsonb_array_elements(r -> 'by_day') x) = 135, 'FAIL F11: by day';
   raise notice 'PASS F11: insights by day, hour, goal and reason, with rating, lateness and longest streak';
 
+  -- F11b: the days are whole local days: today and the ones before it, not "so many hours ago"
+  r := my_insights(7);
+  insert into calendar_blocks (kind, goal_id, title, period, status, minutes_done, planned_min)
+  select 'session', g, 'Learn Kotlin', tstzrange(at, at + interval '30 minutes', '[)'), 'done', 30, 30
+    from (values ((date_trunc('day', now() at time zone my_tz()) - interval '6 days') at time zone my_tz()),            -- the first minute that counts
+                 ((date_trunc('day', now() at time zone my_tz()) - interval '6 days 30 minutes') at time zone my_tz())) t(at); -- the evening before
+  assert (my_insights(7) -> 'sessions' ->> 'done')::int = (r -> 'sessions' ->> 'done')::int + 1, format('FAIL F11b: %s, before %s', my_insights(7) -> 'sessions', r -> 'sessions');
+  delete from calendar_blocks where title = 'Learn Kotlin' and minutes_done = 30;
+  raise notice 'PASS F11b: insights count whole local days';
+
   -- F12: the phone's alarm list and its own report
   r := sync_alarms(jsonb_build_array(jsonb_build_object('id', 'a1', 'kind', 'call', 'at', now() + interval '1 hour'),
                                      jsonb_build_object('id', 'a2', 'kind', 'notify', 'at', now() + interval '2 hours'),

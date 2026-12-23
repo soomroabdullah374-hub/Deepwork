@@ -4,10 +4,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { api } from './api';
 import { STATE_KEY } from './cache';
+import { trendDays } from './insights';
 import { pending } from './outbox';
+import { readSaved, writeSaved } from './saved';
 import { fetchState } from './sync';
 import { addDays, localToUtc } from './time';
-import type { AppState } from './types';
+import type { AppState, Insights } from './types';
 
 export { queryClient, STATE_KEY } from './cache';
 
@@ -34,12 +36,33 @@ export function useLoadedState(): AppState {
   return lastState;
 }
 
-/** A week outside the two that are saved on the phone (its Monday); needs internet. */
+/** A week outside the three that are saved on the phone (its Monday); needs internet. */
 export function useWeek(monday: string, tz: string, enabled: boolean) {
   return useQuery({
     queryKey: ['blocks', monday],
     enabled,
     queryFn: () => api.blocks(localToUtc(monday, tz), localToUtc(addDays(monday, 7), tz)),
+  });
+}
+
+interface SavedTrend {
+  at: number;
+  data: Insights;
+}
+
+/** The last twelve weeks. The last answer stays on the phone for when there is no internet. */
+export function useTrend(today: string, enabled: boolean) {
+  const [saved] = useState(() => readSaved<SavedTrend>('insights'));
+  return useQuery({
+    queryKey: ['insights', today],
+    enabled,
+    queryFn: async () => {
+      const data = await api.insights(trendDays(today));
+      writeSaved('insights', { at: Date.now(), data } satisfies SavedTrend);
+      return data;
+    },
+    initialData: saved?.data,
+    initialDataUpdatedAt: saved?.at,
   });
 }
 

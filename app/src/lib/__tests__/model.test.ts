@@ -1,8 +1,10 @@
 import { describe, expect, it } from '@jest/globals';
+import { savedDays } from '../api';
 import {
-  cadenceLetters, dayRibbon, daySpan, goalProgress, greeting, hourSpan, missedSessions, nextSession,
+  aheadOfLastWeek, cadenceLetters, dayRibbon, daySpan, goalProgress, greeting, hourSpan, missedSessions, nextSession,
   overlapCount, sessionsBetween, shortLabel, timeBefore, todaySummary, usualTimes, weekStats,
 } from '../model';
+import { addDays, localToUtc } from '../time';
 import { block, makeState, NOW, TZ } from './fixtures';
 
 describe('Today', () => {
@@ -82,10 +84,46 @@ describe('Insights', () => {
     expect(w.shownUp).toBe(3);
     expect(w.due).toBe(4);
     expect(w.rate).toBeCloseTo(0.75);
-    expect(w.doneHours).toBeCloseTo((85 + 90 + 60) / 60);
+    expect(w.doneMin).toBe(85 + 90 + 60);
+    expect(w.plannedMin).toBe(4 * 90 - 90 + 2 * 60);
     expect(w.days.map((d) => d.letter).join('')).toBe('MTWTFSS');
     expect(w.days[6].isToday).toBe(true);
     expect(w.days[5].missedMin).toBe(90);
+  });
+
+  it('counts deep work without a goal, and what did not happen', () => {
+    const state = makeState();
+    const loose = block('loose', 'session', 'Reading', '2026-10-22T09:00', '2026-10-22T10:00', { commitment_id: 'c9', status: 'done', minutes_done: 50 });
+    const tired = block('tired', 'session', 'Finish AI Agent portfolio project', '2026-10-23T20:00', '2026-10-23T21:30', { goal_id: 'g_ai', status: 'skipped', note: 'Too tired' });
+    const w = weekStats(state, [...state.blocks, loose, tired], '2026-10-19', NOW);
+    expect(w.byGoal.map((g) => [g.title, g.doneMin, g.plannedMin])).toEqual([
+      ['Finish AI Agent portfolio project', 175, 360],
+      ['Cloud Data Engineering labs', 60, 120],
+      ['Other deep work', 50, 60],
+    ]);
+    expect(w.byGoal[1].today).toBe(true);
+    expect(w.lost.map((b) => b.id)).toEqual(['tired', 's_sat24']);
+  });
+
+  it('compares this week with last week at the same moment', () => {
+    const state = makeState();
+    const before = (id: string, start: string, end: string, minutes: number) => block(id, 'session', 'Finish AI Agent portfolio project', start, end, { goal_id: 'g_ai', status: 'done', minutes_done: minutes });
+    // now: Sunday 17:15. Last Sunday evening does not count yet.
+    const blocks = [...state.blocks, before('w1', '2026-10-14T20:00', '2026-10-14T21:30', 90), before('w2', '2026-10-18T20:00', '2026-10-18T21:30', 80)];
+    expect(aheadOfLastWeek(blocks, '2026-10-19', NOW, TZ)).toBe(85 + 90 + 60 - 90);
+    // nothing to compare with
+    expect(aheadOfLastWeek(state.blocks, '2026-10-19', NOW, TZ)).toBeNull();
+  });
+
+  it('has last week, this week and next week on the phone on every day of the week', () => {
+    for (let day = 0; day < 7; day++) {
+      for (const hour of ['00:05', '12:00', '23:55']) {
+        const now = localToUtc(`${addDays('2026-10-19', day)}T${hour}`, TZ);
+        const { from, to } = savedDays(now);
+        expect(from.getTime()).toBeLessThanOrEqual(localToUtc('2026-10-12', TZ).getTime());
+        expect(to.getTime()).toBeGreaterThanOrEqual(localToUtc('2026-11-02', TZ).getTime());
+      }
+    }
   });
 });
 

@@ -5,7 +5,7 @@
 import { File, Paths } from 'expo-file-system';
 import { Platform } from 'react-native';
 
-export type SavedName = 'state' | 'outbox' | 'phone' | 'uploads' | 'focus';
+export type SavedName = 'state' | 'outbox' | 'phone' | 'uploads' | 'focus' | 'insights';
 
 const web = Platform.OS === 'web';
 const key = (name: SavedName) => `deepwork.saved.${name}`;

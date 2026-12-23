@@ -171,6 +171,18 @@ class Phone:
         return self._u2
 
     def nodes(self) -> list[Node]:
+        found = self._look()
+        # the emulator's own programs hang now and then and put a dialog over everything; one about DeepWork stays
+        hung = next((n for n in found if re.search(r"(isn't responding|keeps stopping|has stopped)$", n.text) and 'DeepWork' not in n.text), None)
+        button = hung and next((n for n in found if n.text in ('Close app', 'Wait', 'OK')), None)
+        if button:
+            print(f'    (closed a dialog of the phone itself: {hung.text})', flush=True)
+            self.tap_at(*button.middle)
+            time.sleep(1)
+            found = self._look()
+        return found
+
+    def _look(self) -> list[Node]:
         for attempt in range(3):
             try:
                 xml = self.u2.dump_hierarchy(max_depth=150)

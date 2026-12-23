@@ -1,106 +1,354 @@
-// [14] Insights: the week's show-up rate, hours per day and progress by goal.
+// [14] Insights. One week: what was kept, the hours per day and per goal, and what did not
+// happen. Twelve weeks: how they compare, when deep work happens, what gets in the way, and
+// one thing to try.
 
-import { useQuery } from '@tanstack/react-query';
+import { router, useIsFocused } from 'expo-router';
 import { useState } from 'react';
-import { ScrollView, View } from 'react-native';
-import Animated, { useAnimatedStyle } from 'react-native-reanimated';
+import { ActivityIndicator, RefreshControl, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { api } from '@/lib/api';
-import { hoursLabel, streakLine, type WeekStats, weekStats } from '@/lib/model';
-import { useDraw } from '@/lib/motion';
-import { useLoadedState, useNow } from '@/lib/queries';
+import { ChartCard, Columns, Legend, NamedBar } from '@/features/charts';
+import { useRingLog } from '@/features/phone';
+import { RATINGS } from '@/features/session-sheets';
+import { shownTitle } from '@/lib/agenda';
+import { clock, clockAt, clockRange, hourTick } from '@/lib/clock';
+import { errorMessage } from '@/lib/http';
+import { type Advice, advice, averageSession, axisTop, bestDay, bestHours, byPart, byWeekday, hourBars, hourMark, inTheWay, lateLabel, TREND_WEEKS, weekBars } from '@/lib/insights';
+import { aheadOfLastWeek, type DayBar, streakLine, weekStats } from '@/lib/model';
+import { useAppState, useLoadedState, useNow, useTrend, useWeek } from '@/lib/queries';
+import { callsAnswered } from '@/lib/setup';
 import { fonts, screenPadding, useTheme } from '@/lib/theme';
-import { addDays, localDate, localToUtc, mondayOf, MONTHS_SHORT } from '@/lib/time';
-import { Card, IconButton, onInk, ProgressBar, ProgressRing, T, TAB_BAR_SPACE, TopShade } from '@/ui';
+import { addDays, dayLabel, lengthLabel, localDate, minutesToTime, mondayOf, MONTHS_SHORT, shortDate, WEEKDAY_LETTERS, WEEKDAYS_LONG } from '@/lib/time';
+import type { AppState, Block } from '@/lib/types';
+import { Button, Card, IconButton, onInk, ProgressRing, Row, Rows, Segmented, T, TAB_BAR_SPACE, TopShade } from '@/ui';
 
-function rangeLabel(start: string, end: string): string {
-  const [, sm, sd] = start.split('-').map(Number);
-  const [, em, ed] = end.split('-').map(Number);
-  return sm === em ? `${sd}–${ed} ${MONTHS_SHORT[em - 1]}` : `${sd} ${MONTHS_SHORT[sm - 1]} – ${ed} ${MONTHS_SHORT[em - 1]}`;
+/** "19–25 Oct" for the week of a Monday. */
+function weekLabel(monday: string): string {
+  const sunday = addDays(monday, 6);
+  return monday.slice(0, 7) === sunday.slice(0, 7) ? `${Number(monday.slice(8))}–${shortDate(sunday)}` : `${shortDate(monday)} – ${shortDate(sunday)}`;
 }
 
-function Bar({ planned, done, missed, max, today }: { planned: number; done: number; missed: number; max: number; today: boolean }) {
-  const { c } = useTheme();
-  const p = useDraw(500);
-  const H = 96;
-  const h = (m: number) => (max > 0 ? (m / max) * H : 0);
-  // Worklets run on the UI thread and can't call `h`: hand them the number instead.
-  const doneHeight = h(done);
-  const grow = useAnimatedStyle(() => ({ height: doneHeight * p.value }));
+function Hero({ eyebrow, figure, text, rate }: { eyebrow: string; figure: string; text: string; rate: number }) {
   return (
-    <View style={{ height: H, width: 22, justifyContent: 'flex-end' }}>
-      {planned > 0 ? <View style={{ position: 'absolute', bottom: 0, width: 22, height: h(planned), borderRadius: 4, backgroundColor: c.sand }} /> : null}
-      {missed > 0 ? (
-        <View
-          style={{
-            position: 'absolute',
-            bottom: h(done),
-            width: 22,
-            height: Math.max(h(missed), 4),
-            borderRadius: 4,
-            borderWidth: 1.5,
-            borderStyle: 'dashed',
-            borderColor: c.danger,
-          }}
+    <Card tone="ink" style={{ flexDirection: 'row', alignItems: 'center', gap: 12, padding: 20 }}>
+      <View style={{ flex: 1, gap: 6 }}>
+        <T variant="eyebrow" color={onInk.accent}>
+          {eyebrow}
+        </T>
+        <T variant="display" color={onInk.text}>
+          {figure}
+        </T>
+        <T variant="bodySm" color={onInk.secondary}>
+          {text}
+        </T>
+      </View>
+      <ProgressRing size={92} stroke={12} progress={rate} track="#30302E" color="#D97757" accessibilityLabel={`${Math.round(rate * 100)} percent kept`}>
+        <T variant="label" color={onInk.text} style={{ fontSize: 18 }}>{`${Math.round(rate * 100)}%`}</T>
+      </ProgressRing>
+    </Card>
+  );
+}
+
+/** Numbers that are not there yet: on their way, or out of reach. */
+function Waiting({ error, retry }: { error: unknown; retry: () => void }) {
+  const { c } = useTheme();
+  if (!error) return <ActivityIndicator color={c.mark} style={{ marginVertical: 48 }} />;
+  return (
+    <Card style={{ gap: 12, alignItems: 'flex-start' }}>
+      <T tone="secondary">{errorMessage(error)}</T>
+      <Button label="Try again" variant="secondary" compact onPress={retry} />
+    </Card>
+  );
+}
+
+// ───────────────────────── one week
+const DAY_AXIS = (top: number) => [hourMark(top), hourMark(top / 2), '0'];
+
+function sayDay(d: DayBar): string {
+  if (!d.plannedMin) return `${dayLabel(d.date)}: nothing planned`;
+  return `${dayLabel(d.date)}: ${lengthLabel(d.doneMin)} of ${lengthLabel(d.plannedMin)}${d.missedMin ? `, ${lengthLabel(d.missedMin)} missed` : ''}`;
+}
+
+function compared(minutes: number | null): string {
+  if (minutes === null) return '';
+  if (Math.abs(minutes) < 5) return ' About as much as last week by now.';
+  return ` ${lengthLabel(Math.abs(minutes))} ${minutes > 0 ? 'more' : 'less'} than last week by now.`;
+}
+
+function Week({ state, now }: { state: AppState; now: Date }) {
+  const { profile } = state;
+  const tz = profile.timezone;
+  const thisMonday = mondayOf(localDate(now, tz));
+  const [monday, setMonday] = useState(thisMonday);
+  const [day, setDay] = useState<string | null>(null);
+  const isThisWeek = monday === thisMonday;
+  // this week and last week are kept on the phone; older ones are fetched
+  const saved = monday >= addDays(thisMonday, -7);
+  const other = useWeek(monday, tz, !saved);
+  const blocks: Block[] | undefined = saved ? state.blocks : other.data;
+  const go = (days: number) => {
+    setMonday(addDays(monday, days));
+    setDay(null);
+  };
+
+  const switcher = (
+    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+      <IconButton icon="chevronLeft" label="Previous week" tone="clear" size={40} iconSize={18} onPress={() => go(-7)} />
+      <T variant="label">{weekLabel(monday)}</T>
+      <IconButton icon="chevronRight" label="Next week" tone="clear" size={40} iconSize={18} onPress={() => !isThisWeek && go(7)} style={{ opacity: isThisWeek ? 0.3 : 1 }} />
+    </View>
+  );
+  if (!blocks) {
+    return (
+      <>
+        {switcher}
+        <Waiting error={other.error} retry={() => void other.refetch()} />
+      </>
+    );
+  }
+
+  const w = weekStats(state, blocks, monday, now);
+  const streak = isThisWeek ? streakLine(state.streak, tz, now) : null;
+  const ahead = isThisWeek ? compared(aheadOfLastWeek(blocks, monday, now, tz)) : '';
+  const top = axisTop(Math.max(60, ...w.days.map((d) => Math.max(d.plannedMin, d.doneMin + d.missedMin))));
+  const picked = w.days.find((d) => d.date === day);
+  const target = profile.weekly_target_min;
+  return (
+    <>
+      {switcher}
+      <Hero
+        eyebrow={isThisWeek ? 'This week' : weekLabel(monday)}
+        figure={w.due ? `${w.shownUp} of ${w.due}` : '—'}
+        text={(w.due ? `sessions you showed up for.${streak ? ` ${streak}` : ''}` : isThisWeek ? 'No sessions were due yet this week.' : 'No sessions that week.') + ahead}
+        rate={w.rate}
+      />
+
+      <ChartCard title="Hours" line={picked ? sayDay(picked) : w.plannedMin ? `${lengthLabel(w.doneMin)} done of ${lengthLabel(w.plannedMin)} planned` : 'Nothing planned.'}>
+        <Columns
+          columns={w.days.map((d) => ({ key: d.date, label: d.letter, value: d.doneMin, planned: d.plannedMin, missed: d.missedMin, says: sayDay(d), now: d.isToday }))}
+          top={top}
+          ticks={DAY_AXIS(top)}
+          picked={day}
+          onPick={setDay}
         />
+        <Legend items={['done', 'planned', 'missed']} />
+        {target ? <NamedBar name="Weekly target" figure={`${lengthLabel(w.doneMin)} of ${lengthLabel(target)}`} share={w.doneMin / target} /> : null}
+      </ChartCard>
+
+      <ChartCard title="By goal" line={w.byGoal.length ? null : 'No sessions this week.'}>
+        {w.byGoal.map((g) => (
+          <NamedBar
+            key={g.goalId ?? 'other'}
+            name={profile.hide_titles && g.goalId ? 'Focus goal' : g.title}
+            figure={`${lengthLabel(g.doneMin)} of ${lengthLabel(g.plannedMin)}${g.today ? ' · today' : ''}`}
+            share={g.doneMin / g.plannedMin}
+            tall
+          />
+        ))}
+      </ChartCard>
+
+      {w.lost.length ? (
+        <View style={{ gap: 8 }}>
+          <T variant="h2">Did not happen</T>
+          <Rows>
+            {w.lost.map((b) => (
+              <Row
+                key={b.id}
+                label={shownTitle(b, profile)}
+                caption={`${dayLabel(localDate(b.starts_at, tz))}, ${clockRange(b.starts_at, b.ends_at, tz)}\n${b.status === 'missed' ? 'Not started' : `Skipped${b.note ? `: ${b.note}` : ''}`}`}
+                onPress={() => router.push({ pathname: '/item/[id]', params: saved ? { id: b.id } : { id: b.id, week: monday } })}
+              />
+            ))}
+          </Rows>
+        </View>
       ) : null}
-      <Animated.View style={[{ width: 22, borderRadius: 4, backgroundColor: c.mark }, grow]} />
-      {today ? <View style={{ position: 'absolute', bottom: -6, alignSelf: 'center', width: 4, height: 4, borderRadius: 2, backgroundColor: c.text }} /> : null}
+
+      <Button label="See this week in the schedule" variant="secondary" icon="calendar" onPress={() => router.push(isThisWeek ? '/schedule' : { pathname: '/schedule', params: { date: monday } })} />
+    </>
+  );
+}
+
+// ───────────────────────── twelve weeks
+function Tiles({ tiles }: { tiles: { value: string; label: string }[] }) {
+  const { c } = useTheme();
+  return (
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+      {tiles.map((t) => (
+        <Card key={t.label} style={{ flexGrow: 1, flexBasis: '46%', gap: 2 }}>
+          <T style={{ fontFamily: fonts.display, fontSize: 22, lineHeight: 28, color: c.text }}>{t.value}</T>
+          <T variant="caption" tone="secondary">
+            {t.label}
+          </T>
+        </Card>
+      ))}
     </View>
   );
 }
 
-function HoursChart({ w }: { w: WeekStats }) {
-  const { c } = useTheme();
-  const max = Math.max(60, ...w.days.map((d) => Math.max(d.plannedMin, d.doneMin + d.missedMin)));
-  const topHours = Math.max(1, Math.ceil(max / 60));
+const TRY: Record<Advice['go'], { label: string; to: '/goals' | '/settings' }> = {
+  goals: { label: 'Open my goals', to: '/goals' },
+  alerts: { label: 'Change when it calls', to: '/settings' },
+  target: { label: 'Change my target', to: '/settings' },
+};
+
+const keptOf = (k: { done: number; due: number }) => `${k.done} of ${k.due} kept`;
+
+function Trend({ state, now }: { state: AppState; now: Date }) {
+  const { profile } = state;
+  const tz = profile.timezone;
+  const today = localDate(now, tz);
+  const trend = useTrend(today, useIsFocused());
+  const calls = callsAnswered(useRingLog());
+  const [week, setWeek] = useState<string | null>(null);
+  const [hour, setHour] = useState<string | null>(null);
+  const [day, setDay] = useState<string | null>(null);
+  const i = trend.data;
+  if (!i) return <Waiting error={trend.error} retry={() => void trend.refetch()} />;
+
+  const { done, missed, skipped, minutes, avg_rating: rating, avg_late_min } = i.sessions;
+  const due = done + missed + skipped;
+  if (!due) {
+    return (
+      <Card style={{ gap: 6 }}>
+        <T variant="h2">Nothing to compare yet</T>
+        <T tone="secondary">After a few sessions you see here when you work best, what gets in the way, and how your weeks compare.</T>
+      </Card>
+    );
+  }
+
+  const target = profile.weekly_target_min;
+  const weeks = weekBars(i, today);
+  const since = i.by_day[0].day;
+  const topWeek = axisTop(Math.max(60, target ?? 0, ...weeks.map((w) => w.minutes)));
+  const over = weeks.slice(0, -1).filter((w) => addDays(w.monday, 6) >= since);
+  const usual = over.length ? Math.round(over.reduce((sum, w) => sum + w.minutes, 0) / over.length / 5) * 5 : null;
+  const sayWeek = (w: (typeof weeks)[number]) => `${weekLabel(w.monday)}: ${w.due ? `${lengthLabel(w.minutes)}, ${keptOf(w)}` : 'no sessions'}`;
+
+  const hours = hourBars(i);
+  const topHour = axisTop(Math.max(60, ...hours.map((h) => h.minutes)));
+  const every = Math.ceil(hours.length / 8);
+  const best = bestHours(i);
+  const at = (h: number) => clock(minutesToTime(h * 60));
+  const sayHour = (h: (typeof hours)[number]) => `${at(h.hour)}: ${h.due ? `${lengthLabel(h.minutes)}, ${keptOf(h)}` : 'nothing yet'}`;
+
+  const weekdays = byWeekday(i);
+  const star = bestDay(i);
+  const sayWeekday = (d: (typeof weekdays)[number]) => `${WEEKDAYS_LONG[d.weekday]}s: ${d.due ? `${keptOf(d)}, ${lengthLabel(d.minutes)}` : 'no sessions'}`;
+
+  const most = Math.max(1, ...i.by_goal.map((g) => g.minutes));
+  const lost = inTheWay(i);
+  const tip = advice(i, target, today);
+  const late = lateLabel(avg_late_min);
+  const length = averageSession(i);
+  const chosen = {
+    week: weeks.find((w) => w.monday === week),
+    hour: hours.find((h) => String(h.hour) === hour),
+    day: weekdays.find((d) => String(d.weekday) === day),
+  };
+
   return (
-    <Card style={{ gap: 14 }}>
-      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline' }}>
-        <T variant="h2">Hours</T>
-        <T variant="caption" tone="secondary">
-          <T variant="caption" style={{ fontFamily: fonts.uiBold }}>
-            {hoursLabel(w.doneHours)}
-          </T>
-          {` done of ${hoursLabel(w.plannedHours)} planned`}
-        </T>
-      </View>
-      <View style={{ flexDirection: 'row', gap: 8 }}>
-        <View style={{ height: 96, justifyContent: 'space-between' }}>
-          {[`${topHours}h`, topHours > 1 ? `${Math.round(topHours / 2)}h` : '', '0'].map((l, i) => (
-            <T key={i} variant="caption" tone="secondary" style={{ fontFamily: fonts.mono, fontSize: 10 }}>
-              {l}
-            </T>
-          ))}
-        </View>
-        <View style={{ flex: 1, flexDirection: 'row', justifyContent: 'space-around', borderBottomWidth: 1, borderColor: c.line }}>
-          {w.days.map((d) => (
-            <Bar key={d.date} planned={d.plannedMin} done={d.doneMin} missed={d.missedMin} max={topHours * 60} today={d.isToday} />
-          ))}
-        </View>
-      </View>
-      <View style={{ flexDirection: 'row', marginLeft: 26 }}>
-        {w.days.map((d) => (
-          <T key={d.date} variant="caption" tone="secondary" align="center" style={{ flex: 1, fontFamily: fonts.mono, fontSize: 11 }}>
-            {d.letter}
-          </T>
-        ))}
-      </View>
-      <View style={{ flexDirection: 'row', gap: 16 }}>
-        {[
-          { label: 'Done', style: { backgroundColor: c.mark } },
-          { label: 'Planned', style: { backgroundColor: c.sand, borderWidth: 1, borderColor: c.lineStrong } },
-          { label: 'Missed', style: { borderWidth: 1.5, borderStyle: 'dashed' as const, borderColor: c.danger } },
-        ].map((l) => (
-          <View key={l.label} style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            <View style={[{ width: 10, height: 10, borderRadius: 2 }, l.style]} />
-            <T variant="caption" tone="secondary">
-              {l.label}
-            </T>
+    <>
+      {trend.error ? (
+        <T variant="caption" tone="secondary">{`From ${dayLabel(localDate(trend.dataUpdatedAt, tz))}, ${clockAt(trend.dataUpdatedAt, tz)}. ${errorMessage(trend.error)}`}</T>
+      ) : null}
+      <Hero
+        eyebrow={`Since ${shortDate(since)}`}
+        figure={minutes >= 600 ? `${Math.round(minutes / 60)} h` : lengthLabel(minutes)}
+        text={`of deep work. You kept ${done} of ${due} sessions.`}
+        rate={done / due}
+      />
+      {tip ? (
+        <Card style={{ gap: 10, alignItems: 'flex-start' }}>
+          <T variant="h2">One thing to try</T>
+          <T tone="secondary">{tip.text}</T>
+          <Button label={TRY[tip.go].label} variant="secondary" compact onPress={() => router.navigate(TRY[tip.go].to)} />
+        </Card>
+      ) : null}
+      <Tiles
+        tiles={[
+          ...(i.longest_streak > 1 ? [{ value: `${i.longest_streak} in a row`, label: 'Longest streak' }] : []),
+          ...(length ? [{ value: lengthLabel(length), label: 'Usual session' }] : []),
+          ...(late ? [{ value: late, label: 'Usual start' }] : []),
+          ...(rating ? [{ value: `${rating.toFixed(1)} of 5`, label: `Focus: ${RATINGS[Math.round(rating) - 1].toLowerCase()}` }] : []),
+          ...(calls ? [{ value: `${calls.answered} of ${calls.calls}`, label: `Calls answered since ${shortDate(localDate(calls.since, tz))}` }] : []),
+        ]}
+      />
+
+      <ChartCard
+        title="Week by week"
+        line={chosen.week ? sayWeek(chosen.week) : usual === null ? `${lengthLabel(weeks.at(-1)!.minutes)} so far this week.` : `${lengthLabel(usual)} in a usual week, ${lengthLabel(weeks.at(-1)!.minutes)} so far this week.`}
+      >
+        <Columns
+          columns={weeks.map((w, n) => ({
+            key: w.monday,
+            label: n === 0 || w.monday.slice(0, 7) !== weeks[n - 1].monday.slice(0, 7) ? MONTHS_SHORT[Number(w.monday.slice(5, 7)) - 1] : undefined,
+            value: w.minutes,
+            says: sayWeek(w),
+          }))}
+          top={topWeek}
+          ticks={DAY_AXIS(topWeek)}
+          picked={week}
+          onPick={setWeek}
+          line={target ?? undefined}
+        />
+        {target ? <Legend items={[{ target: `Your target, ${lengthLabel(target)}` }]} /> : null}
+      </ChartCard>
+
+      {best ? (
+        <ChartCard
+          title="When you work"
+          line={chosen.hour ? sayHour(chosen.hour) : best.share >= 0.4 ? `${best.share >= 0.95 ? 'All' : 'Most'} of it starts between ${at(best.from)} and ${at(best.to)}.` : 'Your hours are spread over the day.'}
+        >
+          <Columns
+            columns={hours.map((h, n) => ({ key: String(h.hour), label: n % every === 0 ? hourTick(h.hour) : undefined, value: h.minutes, says: sayHour(h) }))}
+            top={topHour}
+            ticks={DAY_AXIS(topHour)}
+            picked={hour}
+            onPick={setHour}
+          />
+          <View style={{ gap: 12 }}>
+            {byPart(i).map((p) => (
+              <NamedBar key={p.part} name={p.part} figure={keptOf(p)} share={p.done / p.due} />
+            ))}
           </View>
+        </ChartCard>
+      ) : null}
+
+      <ChartCard title="Days you keep" line={chosen.day ? sayWeekday(chosen.day) : star ? `${WEEKDAYS_LONG[star.weekday]}s go best: ${keptOf(star)}.` : null}>
+        <Columns
+          columns={weekdays.map((d) => ({
+            key: String(d.weekday),
+            label: WEEKDAY_LETTERS[d.weekday],
+            note: d.due ? `${d.done}/${d.due}` : '–',
+            value: d.due ? d.done / d.due : 0,
+            says: sayWeekday(d),
+          }))}
+          top={1}
+          ticks={['100%', '50%', '0']}
+          picked={day}
+          onPick={setDay}
+        />
+      </ChartCard>
+
+      <ChartCard title="By goal">
+        {i.by_goal.map((g) => (
+          <NamedBar
+            key={g.goal_id ?? 'other'}
+            name={g.goal_id ? (profile.hide_titles ? 'Focus goal' : g.title) : 'Other deep work'}
+            figure={`${lengthLabel(g.minutes)} · ${keptOf({ done: g.done, due: g.done + g.lost })}`}
+            share={g.minutes / most}
+            tall
+          />
         ))}
-      </View>
-    </Card>
+      </ChartCard>
+
+      {lost.length ? (
+        <ChartCard title="What got in the way">
+          {lost.map((r) => (
+            <NamedBar key={r.what} name={r.what} figure={r.times === 1 ? 'once' : `${r.times} times`} share={r.times / lost[0].times} quiet />
+          ))}
+        </ChartCard>
+      ) : null}
+    </>
   );
 }
 
@@ -108,84 +356,37 @@ export default function Insights() {
   const { c } = useTheme();
   const insets = useSafeAreaInsets();
   const state = useLoadedState();
+  const query = useAppState();
   const now = useNow(60_000);
-  const tz = state.profile.timezone;
-  const thisMonday = mondayOf(localDate(now, tz));
-  const [monday, setMonday] = useState(thisMonday);
-  const end = addDays(monday, 6);
-  // the current week is already in the app state; other weeks are fetched
-  const inState = monday >= addDays(thisMonday, -7);
-  const other = useQuery({
-    queryKey: ['blocks', monday],
-    enabled: !inState,
-    queryFn: () => api.blocks(localToUtc(monday, tz), localToUtc(addDays(monday, 7), tz)),
-  });
-  const blocks = inState ? state.blocks : (other.data ?? []);
-  const w = weekStats(state, blocks, monday, now);
-  const isThisWeek = monday === thisMonday;
-  const streak = isThisWeek ? streakLine(state.streak, tz, now) : null;
-
+  const [span, setSpan] = useState<'week' | 'trend'>('week');
+  const [refreshing, setRefreshing] = useState(false);
   return (
     <View style={{ flex: 1, backgroundColor: c.bg }}>
-      <ScrollView contentContainerStyle={{ paddingTop: insets.top + 16, paddingHorizontal: screenPadding, paddingBottom: TAB_BAR_SPACE + insets.bottom + 16, gap: 16 }}>
-        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-          <T variant="h1">Insights</T>
-          <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: c.sand, borderRadius: 999, paddingHorizontal: 4 }}>
-            <IconButton icon="chevronLeft" label="Previous week" tone="clear" size={36} iconSize={16} onPress={() => setMonday(addDays(monday, -7))} />
-            <T variant="caption" style={{ fontFamily: fonts.uiBold, minWidth: 74, textAlign: 'center' }}>
-              {rangeLabel(monday, end)}
-            </T>
-            <IconButton
-              icon="chevronRight"
-              label="Next week"
-              tone="clear"
-              size={36}
-              iconSize={16}
-              onPress={() => !isThisWeek && setMonday(addDays(monday, 7))}
-              style={{ opacity: isThisWeek ? 0.3 : 1 }}
-            />
-          </View>
-        </View>
-
-        <Card tone="ink" style={{ flexDirection: 'row', alignItems: 'center', gap: 12, padding: 20 }}>
-          <View style={{ flex: 1, gap: 6 }}>
-            <T variant="eyebrow" color={onInk.accent}>
-              {isThisWeek ? 'This week' : rangeLabel(monday, end)}
-            </T>
-            <T variant="display" color={onInk.text}>
-              {w.due ? `${w.shownUp} of ${w.due}` : '—'}
-            </T>
-            <T variant="bodySm" color={onInk.secondary}>
-              {w.due ? `sessions you showed up for.${streak ? ` ${streak}` : ''}` : 'No sessions were due yet this week.'}
-            </T>
-          </View>
-          <ProgressRing size={92} stroke={12} progress={w.rate} track="#30302E" color="#D97757">
-            <T variant="label" color={onInk.text} style={{ fontSize: 18 }}>{`${Math.round(w.rate * 100)}%`}</T>
-          </ProgressRing>
-        </Card>
-
-        <HoursChart w={w} />
-
-        <Card style={{ gap: 14 }}>
-          <T variant="h2">By goal</T>
-          {w.byGoal.length === 0 ? (
-            <T tone="secondary">No sessions this week.</T>
-          ) : (
-            w.byGoal.map((g) => (
-              <View key={g.goalId} style={{ gap: 8 }}>
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8 }}>
-                  <T variant="bodySm" style={{ flex: 1 }} numberOfLines={1}>
-                    {state.profile.hide_titles ? 'Focus goal' : g.title}
-                  </T>
-                  <T variant="caption" tone="secondary" style={{ fontFamily: fonts.mono }}>
-                    {`${hoursLabel(g.doneHours)} / ${hoursLabel(g.plannedHours)}h${g.today ? ' · today' : ''}`}
-                  </T>
-                </View>
-                <ProgressBar progress={g.plannedHours ? g.doneHours / g.plannedHours : 0} />
-              </View>
-            ))
-          )}
-        </Card>
+      <ScrollView
+        contentContainerStyle={{ paddingTop: insets.top + 16, paddingHorizontal: screenPadding, paddingBottom: TAB_BAR_SPACE + insets.bottom + 16, gap: 16 }}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            tintColor={c.mark}
+            colors={[c.mark]}
+            onRefresh={async () => {
+              setRefreshing(true);
+              await query.refetch();
+              setRefreshing(false);
+            }}
+          />
+        }
+      >
+        <T variant="h1">Insights</T>
+        <Segmented
+          value={span}
+          onChange={setSpan}
+          options={[
+            { value: 'week', label: 'Week' },
+            { value: 'trend', label: `${TREND_WEEKS} weeks` },
+          ]}
+        />
+        {span === 'week' ? <Week state={state} now={now} /> : <Trend state={state} now={now} />}
       </ScrollView>
       <TopShade />
     </View>
