@@ -20,6 +20,8 @@ describe('time zones', () => {
     const now = new Date('2026-10-25T12:15:00Z');
     expect(relativeIn(now, new Date('2026-10-25T13:00:00Z'))).toBe('in 45 min');
     expect(relativeIn(now, new Date('2026-10-25T14:20:00Z'))).toBe('in 2 h 5 min');
+    expect(relativeIn(now, new Date('2026-10-25T20:05:00Z'))).toBe('in 8 h');
+    expect(relativeIn(now, new Date('2026-10-26T12:00:00Z'))).toBe('in 1 day');
     expect(zoneLabel('Asia/Karachi')).toContain('UTC+5');
   });
 });

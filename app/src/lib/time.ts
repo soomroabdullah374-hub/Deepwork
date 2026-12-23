@@ -197,8 +197,10 @@ export function relativeIn(from: Date, to: Date): string {
   const mins = Math.round((to.getTime() - from.getTime()) / 60_000);
   if (mins <= 0) return 'now';
   if (mins < 60) return `in ${mins} min`;
-  const h = Math.floor(mins / 60);
-  const m = mins % 60;
+  // from six hours on, the minutes tell nobody anything
+  const far = mins >= 6 * 60;
+  const h = far ? Math.round(mins / 60) : Math.floor(mins / 60);
+  const m = far ? 0 : mins % 60;
   if (h >= 24) {
     const days = Math.round(h / 24);
     return `in ${days} day${days === 1 ? '' : 's'}`;

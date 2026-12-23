@@ -91,7 +91,8 @@ function UpNext({ state, block, now }: { state: AppState; block: Block; now: Dat
       <T variant="bodySm" color={onInk.secondary} style={{ marginRight: 60 }}>
         {state.profile.hide_titles ? '' : `${block.title} · `}
         <T variant="bodySm" color={onInk.secondary} style={{ fontFamily: fonts.mono }}>
-          {clockRange(block.starts_at, block.ends_at, tz).replace(/ /g, '\u00a0')}
+          {/* the time stays in one piece */}
+          {clockRange(block.starts_at, block.ends_at, tz).replace(/ /g, '\u00a0').replace('–', '\u2060–\u2060')}
         </T>
       </T>
       <View style={{ flexDirection: 'row', gap: 10, marginTop: 8 }}>
