@@ -10,7 +10,7 @@ import { SCHEDULE_TITLE } from './resolve.ts';
 import type { Plan, PlanAction } from './schema.ts';
 import type { AppState, Block, Goal } from '../state.ts';
 import { localToUtc } from '../time.ts';
-import { transcribe } from './stt.ts';
+import { transcribeSpoken } from './stt.ts';
 import { speak } from './tts.ts';
 
 const TZ = 'Asia/Karachi';
@@ -289,14 +289,14 @@ export async function runEval(numbers?: number[]): Promise<{ results: EvalResult
 }
 
 // The voice path end to end with the real providers, in the same fixed context: each phrase
-// is spoken by ElevenLabs (or sent as a recording), transcribed by AssemblyAI and planned,
+// is spoken by ElevenLabs (or sent as a recording), written down the way the assistant does it,
 // and the reply is voiced. Urdu speech is written in Urdu script here: that is what a
 // speaker of "Roman Urdu" says.
 export interface VoicePhrase {
   means: string;
   language: string;
   text?: string;
-  /** A recording to use instead of synthesising `text` (any format AssemblyAI reads)… */
+  /** A recording to use instead of synthesising `text`… */
   audio_base64?: string;
   /** …or one of the recordings in this repository (supabase/tests/audio). */
   audio_url?: string;
@@ -325,13 +325,13 @@ const reasonOf = (err: unknown) => (err as { extra?: { reason?: string } }).extr
 const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 export async function runVoiceCheck(phrases: VoicePhrase[] = VOICE_PHRASES) {
-  const keyterms = [...EVAL_GOALS, ...EVAL_STATE.commitments].map((x) => x.title);
+  const names = [...EVAL_GOALS, ...EVAL_STATE.commitments].map((x) => x.title);
   const results: Record<string, unknown>[] = [];
   for (const p of phrases) {
     const t0 = Date.now();
     try {
       const audio = (await recording(p)) ?? (await speak(p.text ?? '', p.language)).bytes;
-      const heard = await transcribe(audio, keyterms);
+      const heard = await transcribeSpoken(audio, { names, urdu: p.roman_urdu });
       const { plan } = await planWithLlm(heard.text, { ...EVAL_CONTEXT, romanUrdu: p.roman_urdu });
       let reply_voice: string;
       try {

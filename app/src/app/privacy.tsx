@@ -13,7 +13,7 @@ const SECTIONS: [string, string][] = [
   ],
   [
     'Voice',
-    'The microphone is only used while the assistant screen or a call is listening, and it stops by itself after a few quiet seconds. What you say to the assistant is sent to AssemblyAI to turn it into text. What you say during a call is sent to Groq to turn it into text. The recordings are not kept by DeepWork. Replies are spoken by ElevenLabs from the reply text, or by your phone\'s own voice.',
+    'The microphone is only used while the assistant screen or a call is listening, and it stops by itself after a few quiet seconds. What you say to the assistant or during a call is sent to Groq to turn it into text, and to AssemblyAI when Groq is not sure or can\'t be reached. The recordings are not kept by DeepWork. Replies are spoken by ElevenLabs from the reply text, or by your phone\'s own voice.',
   ],
   [
     'The assistant',

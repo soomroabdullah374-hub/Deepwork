@@ -20,7 +20,7 @@ phone ── alarms on its own clock ──▶ notification 30 min before, call 
   │
   ├──HTTPS──▶ Edge Function `api` ──PostgREST (the user's own token, RLS)──▶ Supabase Postgres
   │                    ├─▶ Supabase Auth (a private account per phone, no sign-in screen)
-  │                    ├─▶ AssemblyAI, Groq Whisper (speech → text, English + Urdu)
+  │                    ├─▶ Groq Whisper, AssemblyAI when it is unsure or busy (speech → text)
   │                    ├─▶ Groq / xAI (plan the change, strict JSON schema)
   │                    └─▶ ElevenLabs (spoken reply; without it the phone's own voice)
   │
@@ -63,7 +63,7 @@ Settings → Vault, under the name in brackets); an Edge Function secret wins.
 | Secret | Used for |
 | --- | --- |
 | `LLM_API_KEY` (`llm_api_key`) | Groq (`gsk_…`) or xAI (`xai-…`) key; the provider is picked from the prefix |
-| `ASSEMBLYAI_API_KEY` (`assemblyai_api_key`) | speech to text (English and Urdu) |
+| `ASSEMBLYAI_API_KEY` (`assemblyai_api_key`) | the second ear: speech to text when Whisper is unsure or busy |
 | `ELEVENLABS_API_KEY` (`elevenlabs_api_key`) | spoken replies |
 | `FCM_SERVICE_ACCOUNT_JSON` (`fcm_service_account`) | Firebase service account for push |
 

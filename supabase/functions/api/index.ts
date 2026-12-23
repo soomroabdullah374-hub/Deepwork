@@ -38,7 +38,7 @@
 //   POST   /devices  DELETE /devices    push token
 //   GET    /export                      everything, as JSON
 //   DELETE /account                     delete the account and all data
-//   POST   /assistant/transcribe        audio → text (AssemblyAI)
+//   POST   /assistant/transcribe        audio → text (Whisper, AssemblyAI)
 //   POST   /assistant/plan              text → checked plan (LLM + clash checks)
 //   POST   /assistant/answer            answer one of the plan's questions
 //   POST   /assistant/apply             apply the chosen actions in one transaction
@@ -69,13 +69,12 @@ import {
   weekdayOf,
   WEEKDAYS_LONG,
 } from '../_shared/time.ts';
-import { transcribe, transcribeQuick } from '../_shared/assistant/stt.ts';
+import { LOW_CONFIDENCE, transcribeQuick, transcribeSpoken } from '../_shared/assistant/stt.ts';
 import { type CallLine, type CallSubject, callTurn, reminderTime } from '../_shared/assistant/call.ts';
 import { speak } from '../_shared/assistant/tts.ts';
 import {
   fromFallback,
   guessReplyLanguage,
-  LOW_CONFIDENCE,
   planWithLlm,
   promptContext,
   withShortIds,
@@ -167,7 +166,7 @@ route('GET', '/health', () => {
     version: VERSION,
     time: new Date().toISOString(),
     llm: { configured: Boolean(llm.apiKey), provider: llm.label, model: llm.model },
-    speech_to_text: { configured: Boolean(config.assemblyAiKey), provider: 'AssemblyAI' },
+    speech_to_text: { configured: Boolean(config.assemblyAiKey || llm.apiKey), provider: 'Whisper and AssemblyAI' },
     text_to_speech: { configured: Boolean(config.elevenLabs.apiKey), provider: 'ElevenLabs' },
     push: { configured: config.pushConfigured },
   });
@@ -637,34 +636,35 @@ route('DELETE', '/account', async (ctx) => {
 });
 
 // ───────────────────────── assistant
-const TIME_WORDS = [
-  'baje', 'kal', 'aaj', 'parson', 'subah', 'shaam', 'dopahar', 'raat', 'sawa', 'sarhe', 'paune', 'ghanta',
-  'itwaar', 'peer', 'mangal', 'budh', 'jumeraat', 'juma', 'hafta', 'har', 'cancel kar do', 'shift kar do',
-  'add kar do', 'hata do', 'DeepWork',
-];
-
 route('POST', '/assistant/transcribe', async (ctx) => {
   const { db } = await user(ctx);
   const type = ctx.req.headers.get('content-type') ?? '';
   let audio: Uint8Array<ArrayBuffer>;
+  let mime = type;
   if (type.startsWith('multipart/form-data')) {
     const form = await ctx.req.formData();
     const file = form.get('audio') ?? form.get('file');
     if (!(file instanceof File)) throw new HttpError(400, 'invalid', 'Send the recording as "audio".');
     audio = new Uint8Array(await file.arrayBuffer());
+    mime = file.type;
   } else {
     audio = new Uint8Array(await ctx.req.arrayBuffer());
   }
   if (audio.byteLength < 1000) throw new HttpError(400, 'too_short', 'That recording is too short. Hold to talk a little longer.');
   if (audio.byteLength > 8 * 1024 * 1024) throw new HttpError(413, 'too_long', 'Recordings can be up to 60 seconds.');
 
-  const [goals, commitments] = await Promise.all([
+  const [goals, commitments, profiles] = await Promise.all([
     db.select<{ title: string }>('goals', 'select=title&status=neq.done'),
     db.select<{ title: string }>('commitments', 'select=title'),
+    db.select<{ language: string }>('profiles', 'select=language'),
   ]);
-  const keyterms = [...new Set([...goals, ...commitments].map((x) => x.title).concat(TIME_WORDS))];
-  const t = await transcribe(audio, keyterms);
-  return json(t);
+  return json(
+    await transcribeSpoken(audio, {
+      mime: mime.startsWith('audio/') ? mime : undefined,
+      names: [...new Set([...goals, ...commitments].map((x) => x.title))],
+      urdu: profiles[0]?.language === 'ur-Latn',
+    }),
+  );
 });
 
 interface RunRow {
@@ -868,7 +868,7 @@ route('POST', '/call/turn', async (ctx) => {
     const t = await transcribeQuick(audio, {
       mime: typeof body.mime === 'string' ? body.mime : 'audio/mp4',
       urdu: state.profile.language === 'ur-Latn',
-      keyterms: [...new Set([...state.goals.map((g) => g.title), ...state.commitments.map((c) => c.title)])].slice(0, 20),
+      names: [...new Set([...state.goals.map((g) => g.title), ...state.commitments.map((c) => c.title)])].slice(0, 20),
     });
     said = t.text.trim();
     // nothing that sounded like words: the app asks again or hangs up

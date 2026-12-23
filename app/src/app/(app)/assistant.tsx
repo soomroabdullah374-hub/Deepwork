@@ -1,5 +1,5 @@
 // [20] Listening · [21] Review changes · [22] Saved with undo — as a live conversation.
-// Speech → AssemblyAI → plan (LLM) → every action checked → you apply → 10 s undo.
+// Speech → text (Whisper, AssemblyAI) → plan (LLM) → every action checked → you apply → 10 s undo.
 // In voice mode the assistant speaks its reply and listens again on its own: you answer
 // its questions, give another time for a clash, and say "yes" to save or "no" to leave
 // it. Ask for your day and it tells it; "start now" and "call me now" happen at once.
@@ -393,7 +393,7 @@ export default function Assistant() {
 
   const credit = health.data
     ? `Speech to text by ${health.data.speech_to_text.provider} · Planning by ${health.data.llm.provider}`
-    : 'Speech to text by AssemblyAI · Planning by Groq';
+    : 'Speech to text by Whisper and AssemblyAI · Planning by Groq';
 
   if (phase === 'listening' || phase === 'thinking') {
     return (

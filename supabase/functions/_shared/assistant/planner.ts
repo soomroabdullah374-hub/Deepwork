@@ -10,8 +10,6 @@ import { forVoice, URDU_SCRIPT } from './script.ts';
 import type { AppState } from '../state.ts';
 import { addDays, hhmm, localDate, localStamp, localTime, longDayLabel, weekdayOf, WEEKDAYS_LONG, WEEKDAYS_SHORT } from '../time.ts';
 
-export const LOW_CONFIDENCE = 0.6;
-
 const ROMAN_URDU_HINTS =
   /\b(kal|aaj|parson|subah|shaam|sham|raat|dopahar|baje|kar do|kardo|rakh do|daal do|hata do|badal do|shift kar|har|itwaar|peer|mangal|budh|jumeraat|juma|ghanta|mere|mera|wala|wale|ko|ka|ki|hai)\b/i;
 
