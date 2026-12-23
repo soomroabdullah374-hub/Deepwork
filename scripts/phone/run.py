@@ -7,8 +7,9 @@ The groups run on phones of their own, side by side: "usual" (the promise itself
 something on the schedule and a reminder, a notification 30 and a call 15 minutes before, on
 every Android), "calls" (calls in every situation), "asleep" (the app closed, the phone
 locked, sleeping or restarted), "voice" (someone really speaks, in a call and to the assistant),
-"update" (an older DeepWork finds the new one, puts it in place and still rings) and "life"
-(everyday use: goals, the schedule, the timer, the assistant, no internet, Roman Urdu).
+"update" (an older DeepWork finds the new one, puts it in place and still rings), "old" (the new
+one installed over the published 1.3.1) and "life" (everyday use: goals, the schedule, the
+timer, the assistant, no internet, Roman Urdu).
 
 It talks to the real server, with an account the app makes for itself. The last part deletes
 that account through the app's own settings. Pictures and logs land in the output folder.
@@ -17,12 +18,15 @@ that account through the app's own settings. Pictures and logs land in the outpu
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import re
 import sys
+import tempfile
 import time
 import traceback
+import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -33,10 +37,14 @@ from releases import Releases
 
 p: Phone
 shop: Releases | None = None  # only for the part "update"
+new_app: Path
 RESULTS: list[dict] = []
 CALL_SCREEN = 'CallActivity'
 KARACHI = 5 * 3600  # the time zone of the virtual phone
 KILN = (184, 83, 47)  # the colour behind the logo
+# the last version that can not update itself, as it was published
+OLD = 'https://github.com/soomroabdullah374-hub/Deepwork/releases/download/v1.3.1-build11/DeepWork-1.3.1-build11.apk'
+OLD_CODE, OLD_SUM = 6, '7e2ec85f43e963ef845c75998ffa0f3845b052a7436b463839ec1e3455ec2c16'
 BOTH = (30, 34)  # Android 11, what a Vivo Y51 runs, and Android 14
 EVERY = ()
 GYM = re.compile('gym|جم|جیم|جام', re.I)  # as it is heard through the microphone of a virtual phone
@@ -422,6 +430,16 @@ def start() -> None:
     check(p.sees('Your phone is ready.'), 'everything Android asks for is allowed')
 
 
+def delete_account() -> None:
+    p.open('deepwork://settings')
+    p.press('Delete all my data')
+    p.fill('Type DELETE to confirm', 'DELETE')
+    p.shot('delete')
+    push('Delete everything')
+    p.wait('Next', timeout=45)
+    check(True, 'the account is gone and the app starts fresh')
+
+
 def on_phone() -> int:
     """The version code of the DeepWork that is installed."""
     found = re.search(r'versionCode=(\d+)', sh(f'dumpsys package {APP}'))
@@ -563,6 +581,86 @@ def update() -> None:
     check(finds(rf"^You have version {re.escape(newest['version'])}"), f"the settings say it is {newest['version']}")
     p.shot('update-settings')
     remove(item)
+
+
+def published_before() -> str:
+    """The file of the last version that can not update itself, as people downloaded it."""
+    app = urllib.request.urlopen(OLD, timeout=120).read()
+    if hashlib.sha256(app).hexdigest() != OLD_SUM:
+        raise Failed(f'{OLD} is not the file that was published ({len(app):,} bytes)')
+    file = Path(tempfile.mkdtemp()) / 'published.apk'
+    file.write_bytes(app)
+    return str(file)
+
+
+@part('The new version over the published 1.3.1: nothing to set up twice, and it rings', 'old')
+def over_the_old() -> None:
+    delete_account()
+    adb('uninstall', APP)
+    adb('install', published_before(), timeout=240)
+    check(on_phone() == OLD_CODE, f"the published 1.3.1 is on the phone, which runs {sh('getprop ro.product.cpu.abilist').strip()}")
+
+    # someone used it: here with an account the server knows, on the other phone with one it has never seen
+    known = p.api <= 30
+    if not known:
+        p.internet(False)
+    p.launch()
+    p.tap('Next', timeout=120, settle=1.5)
+    p.tap('Next', settle=1.5)
+    p.tap('Get started')
+    p.wait(re.compile('^Your first goal starts here' if known else "^Can't reach DeepWork"), timeout=60)
+    p.shot('old-first')
+    if known:
+        p.open('deepwork://commitment')
+        p.fill('Name', 'Gym')
+        if not finds('^No clash'):
+            raise Failed(f'the old version can not save anything. On screen: {p.words()}')
+        push('Save commitment')
+        p.gone('Add a commitment', timeout=30)
+        p.shot('old-planned')
+    p.home()
+    if not known:
+        p.internet(True)
+
+    since = p.now()
+    adb('install', '-r', str(new_app), timeout=240)
+    p.hear(r'^system: android.intent.action.MY_PACKAGE_REPLACED', since, 40)
+    check(on_phone() > OLD_CODE, 'Android takes the new version as an update of it')
+    p.launch()
+    first = p.wait('Make sure it rings.', 'Your phone is ready.', 'Next', 'Today', timeout=90)
+    if str(first) == 'Today':  # the setup comes over it a moment later
+        first = p.wait('Make sure it rings.', 'Your phone is ready.', timeout=20)
+    check(str(first) != 'Next', 'there is no introduction again')
+    check(shows('^Make sure it rings', 5), 'the phone setup opens by itself')
+    time.sleep(1)
+    p.shot('old-setup')
+    allow_all()
+    if known:
+        gym = first_planned('Gym')
+        check(True, f"what was planned in the old version is there, and the phone will remind of it ({stamp(gym['at'] / 1000)})")
+
+    tea = remind('Take the tea out', next_minute(110), lead=0, call='At its time')
+    p.open('deepwork://today')
+    check(finds(f'^Reminder: {tea.name}'), 'Today shows what is planned')
+    p.shot('old-today')
+    p.home()
+    deep_asleep()
+    on_time(tea.hear('call', 'rang', tea.start, 0), tea.start, 'the call')
+    p.wait('Answer', timeout=10)
+    p.shot('old-rings')
+    p.tap('Decline', timeout=12)
+    p.hear(tea.log('call', 'declined'), tea.since, 10)
+    p.undoze()
+    p.wake()
+    remove(tea)
+
+    p.close_app()
+    p.launch()
+    p.wait('Today', timeout=60)
+    time.sleep(5)
+    check(not p.sees('Make sure it rings.'), 'the next start goes straight to Today')
+    p.open('deepwork://settings')
+    check(finds('^You have version [2-9]'), f'the settings say which version it is: {p.find(re.compile("^You have version"))}')
 
 
 @part('Test reminder from the phone setup', 'calls')
@@ -1547,13 +1645,7 @@ def dark() -> None:
 
 @part('Deleting the account')
 def tidy() -> None:
-    p.open('deepwork://settings')
-    p.press('Delete all my data')
-    p.fill('Type DELETE to confirm', 'DELETE')
-    p.shot('delete')
-    push('Delete everything')
-    p.wait('Next', timeout=45)
-    check(True, 'the account is gone and the app starts fresh')
+    delete_account()
     check(until(lambda: not p.notes(), 5), 'no reminders are left on the phone')
 
 
@@ -1598,12 +1690,12 @@ def start_over() -> None:
 
 
 def main() -> int:
-    global p, shop
+    global p, shop, new_app
     args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     args.add_argument('--apk')
     args.add_argument('--out', default='out')
     args.add_argument('--old', default='', help='an older DeepWork that looks for updates at releases.py, for the part "update"')
-    args.add_argument('--group', default='', help='usual, calls, asleep, voice, update or life (default: all of them on this phone)')
+    args.add_argument('--group', default='', help='usual, calls, asleep, voice, update, old or life (default: all of them on this phone)')
     args.add_argument('--only', default='', help='parts to run between the first start and the clean-up, separated by commas')
     args.add_argument('--message', default='', help='a commit message: "[phone: missed, restart]" in it chooses parts too')
     args.add_argument('--matrix', default='', metavar='30,34', help='only prints which groups to run on these Androids, as JSON')
@@ -1618,8 +1710,9 @@ def main() -> int:
     out = Path(given.out)
     p = Phone(out)
     names = {'start', *chosen(given.group, p.api, only), 'tidy'}
+    new_app = Path(given.apk)
     if 'update' in names and given.old:
-        shop = Releases(Path(given.apk), out / 'release')
+        shop = Releases(new_app, out / 'release')
     names -= set() if shop else {'update'}
     print(f"Android {sh('getprop ro.build.version.release').strip()} (API {p.api}), {p.width}x{p.height}, {sh('getprop ro.product.model').strip()}, {sh('date').strip()}", flush=True)
     adb('install', '-r', given.old if shop else given.apk, timeout=240)
