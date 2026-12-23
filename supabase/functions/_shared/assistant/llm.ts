@@ -24,15 +24,25 @@ export interface ChatOptions {
   /** Less thinking for quick turns (a phone call); defaults to LLM_REASONING_EFFORT. */
   reasoningEffort?: 'low' | 'medium' | 'high';
   /**
-   * Someone is waiting on the phone: when the main model is rate limited, ask this model
-   * at once (it has its own limit) instead of waiting for the limit to reset.
+   * Someone is waiting: when the main model is rate limited, ask this model at once
+   * (it has its own limit) instead of waiting for the limit to reset…
    */
   fallbackModel?: string;
-  /** Cap on the answer, thinking included (default 4096). */
+  /** …unless the wait is no longer than this (the main model is the better one). */
+  patienceMs?: number;
+  /**
+   * Cap on the answer, thinking included (default 4096). It counts against the minute's limit
+   * whether it is used or not, so keep it small and give `moreTokens` for the rare long answer.
+   */
   maxTokens?: number;
+  /** An answer that was cut off is asked again, once, with this much room. */
+  moreTokens?: number;
   /** Longest total wait for rate limits before giving up (someone on the phone can't wait long). */
   waitBudgetMs?: number;
 }
+
+/** Less room than this and the model is cut off before it finishes. */
+const MIN_ANSWER = 900;
 
 function body(
   mode: Mode,
@@ -101,7 +111,7 @@ export async function chatJson(
   schema: Record<string, unknown>,
   name: string,
   opts: ChatOptions = {},
-): Promise<{ data: unknown; model: string; mode: Mode }> {
+): Promise<{ data: unknown; model: string; mode: Mode; tokens?: { prompt: number; answer: number } }> {
   const llm = config.llm;
   if (!llm.apiKey) throw new LlmNotConfigured();
   const modes = preferredMode ? [preferredMode, ...MODES.filter((m) => m !== preferredMode)] : MODES;
@@ -118,6 +128,17 @@ export async function chatJson(
     await new Promise((r) => setTimeout(r, seconds * 1000));
   };
   let lastError = '';
+  let cap = opts.maxTokens ?? 4096;
+  let more = opts.moreTokens ?? 0;
+  let slips = 0;
+  /** Cut off in the middle: once more, with more room. */
+  const roomier = () => {
+    if (more <= cap) return false;
+    console.warn('llm answer cut off', model, `answer cap ${cap} -> ${more}`);
+    cap = more;
+    more = 0;
+    return true;
+  };
   for (const mode of modes) {
     for (let attempt = 0; attempt < 3; attempt++) {
       const res = await fetchWithTimeout(
@@ -125,7 +146,7 @@ export async function chatJson(
         {
           method: 'POST',
           headers: { Authorization: `Bearer ${llm.apiKey}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify(body(mode, model, messages, schema, name, opts)),
+          body: JSON.stringify(body(mode, model, messages, schema, name, { ...opts, maxTokens: cap })),
         },
         60_000,
       );
@@ -133,7 +154,7 @@ export async function chatJson(
         const wait = Math.min(Number(res.headers.get('retry-after') ?? '2') || 2, 20);
         console.warn('llm rate limited', model, `retry-after ${wait}s`, `tokens left ${res.headers.get('x-ratelimit-remaining-tokens') ?? '?'}`);
         await res.body?.cancel();
-        if (fallback && model !== fallback) {
+        if (fallback && model !== fallback && wait * 1000 > (opts.patienceMs ?? 0)) {
           // someone is waiting: the fallback model has its own limit, so ask it now
           mainWait = wait;
           model = fallback;
@@ -143,25 +164,41 @@ export async function chatJson(
         await pause(wait);
         continue;
       }
-      if (!res.ok && model === fallback) {
-        const why = errorOf(await res.text());
-        const missing = res.status === 404 || res.status === 403 || /model_not_found|model_decommissioned|does not exist/i.test(why);
-        console.warn('llm fallback failed', model, res.status, why);
-        if (missing || ++fallbackFails >= 2) {
-          // not on this account, or failing again: wait for the main model after all
-          fallback = null;
-          model = llm.model;
-          await pause(mainWait);
-        }
-        // otherwise (a one-off bad answer) ask the fallback once more
-        continue;
-      }
-      if (res.status === 401 || res.status === 403) {
-        await res.body?.cancel();
-        throw new HttpError(503, 'ai_auth', 'The LLM key was rejected. Check LLM_API_KEY in the Supabase secrets.');
-      }
       if (!res.ok) {
-        lastError = `${res.status} ${(await res.text()).slice(0, 300)}`;
+        const text = await res.text();
+        const why = errorOf(text);
+        lastError = `${res.status} ${why}`;
+        // The prompt and the room for the answer count together against the minute's limit:
+        // a long plan leaves less room.
+        const over = res.status === 413 ? /Limit (\d+), Requested (\d+)/.exec(text) : null;
+        if (over) {
+          const smaller = cap - (Number(over[2]) - Number(over[1])) - 50;
+          console.warn('llm request too large', model, over[0], `answer cap ${cap} -> ${smaller}`);
+          if (smaller < MIN_ANSWER) throw new HttpError(503, 'ai_too_long', 'That was too much at once. Please ask for one thing at a time.');
+          cap = smaller;
+          more = 0;
+          continue;
+        }
+        // It did not finish its JSON: usually cut off, sometimes a slip. Nothing wrong with the mode.
+        if (res.status === 400 && /json_validate_failed|max completion tokens/i.test(text) && model !== fallback && (roomier() || !slips++)) {
+          console.warn('llm answer was no JSON', model, why);
+          continue;
+        }
+        if (model === fallback) {
+          const missing = res.status === 404 || res.status === 403 || /model_not_found|model_decommissioned|does not exist/i.test(why);
+          console.warn('llm fallback failed', model, res.status, why);
+          if (missing || ++fallbackFails >= 2) {
+            // not on this account, or failing again: wait for the main model after all
+            fallback = null;
+            model = llm.model;
+            await pause(mainWait);
+          }
+          // otherwise (a one-off bad answer) ask the fallback once more
+          continue;
+        }
+        if (res.status === 401 || res.status === 403) {
+          throw new HttpError(503, 'ai_auth', 'The LLM key was rejected. Check LLM_API_KEY in the Supabase secrets.');
+        }
         // a 400 means this mode's parameters aren't supported here: try the next mode
         if (res.status === 400) break;
         if (res.status >= 500 && attempt < 2) continue;
@@ -172,9 +209,11 @@ export async function chatJson(
       try {
         const data = extractJson(content);
         preferredMode = mode;
-        return { data, model: out?.model ?? model, mode };
+        const tokens = out?.usage ? { prompt: out.usage.prompt_tokens ?? 0, answer: out.usage.completion_tokens ?? 0 } : undefined;
+        return { data, model: out?.model ?? model, mode, tokens };
       } catch (err) {
         lastError = `unparseable output: ${(err as Error).message}`;
+        if (out?.choices?.[0]?.finish_reason === 'length' && roomier()) continue;
         break;
       }
     }

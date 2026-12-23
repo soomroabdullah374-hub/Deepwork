@@ -40,11 +40,12 @@ function fakeCallDb(opts: { clash?: boolean; free?: string[] } = {}) {
   return {
     calls,
     /** What was changed, without the lookups. */
-    changes: () => calls.filter((c) => c.fn !== 'free_slots'),
+    changes: () => calls.filter((c) => c.fn !== 'free_slots' && c.fn !== 'check_slots'),
     // deno-lint-ignore require-await
     async rpc<T>(fn: string, args: Record<string, unknown> = {}): Promise<T> {
       calls.push({ fn, args });
       if (fn === 'free_slots') return (opts.free ?? []).map((starts_at) => ({ starts_at })) as T;
+      if (fn === 'check_slots') return (args.p_slots as unknown[]).map((_, index) => ({ index, clash: null })) as T;
       const busy = (fn === 'block_action' && (args.p_action === 'move' || args.p_action === 'snooze')) || fn === 'save_commitment' || fn === 'add_session';
       if (opts.clash && busy) {
         throw new HttpError(409, 'clash', 'That time is taken.', {
@@ -552,4 +553,48 @@ Deno.test('a turn: "theek hai" after a change does not do it again', async () =>
   assertEquals([out.action?.type, out.changed, out.end_call], ['none', false, true]);
   assertEquals(out.pending?.done, pending.done);
   assertEquals(t.db.changes(), []);
+});
+
+// "Read me tomorrow" or "let's start" may reach the call as a bigger request for the
+// assistant: it has to happen, not just be talked about.
+async function change(actions: Record<string, unknown>[], db = fakeCallDb()) {
+  const { state, day } = setup();
+  const answer = JSON.stringify({ reply_language: 'en', reply_text: 'Here it is.', reply_tts: 'Here it is.', actions });
+  const real = globalThis.fetch;
+  const asked: { model: string; max_completion_tokens: number }[] = [];
+  globalThis.fetch = ((_url: string | URL | Request, init?: RequestInit) => {
+    asked.push(JSON.parse(String(init?.body)));
+    return Promise.resolve(Response.json({ model: 'openai/gpt-oss-120b', choices: [{ message: { content: answer } }] }));
+  }) as typeof fetch;
+  Deno.env.set('LLM_API_KEY', 'gsk_test');
+  try {
+    return { out: await runCallAction(action({ type: 'change', request: 'as asked' }), { db, state, now: NOW, ...day }), db, asked };
+  } finally {
+    globalThis.fetch = real;
+    Deno.env.delete('LLM_API_KEY');
+  }
+}
+
+Deno.test('a bigger request that asks for the plan has the plan read out', async () => {
+  const { out, db } = await change([{ type: 'show_schedule', summary: 'Tomorrow', start_local: '2026-10-26T00:00' }]);
+  assertEquals([out.ok, out.changed, out.as, out.date], [true, false, 'plan', '2026-10-26']);
+  assertEquals(db.changes().map((c) => c.fn), ['insert assistant_runs']);
+});
+
+Deno.test('a bigger request that starts focus time starts it', async () => {
+  const planned = await change([{ type: 'start_now', summary: 'Start', goal_id: G_CLOUD }]);
+  assertEquals([planned.out.as, planned.out.block_id, planned.out.changed], ['start', S_SUN25, true]);
+  assertEquals(planned.db.changes().at(-1)?.args, { p_id: S_SUN25, p_action: 'start', p: {} });
+  const fresh = await change([{ type: 'start_now', summary: 'Start', title: 'Reading', duration_min: 45 }]);
+  assertEquals(fresh.db.changes().at(-1), { fn: 'start_focus', args: { p: { minutes: 45, goal_id: null, title: 'Reading' } } });
+});
+
+Deno.test('a bigger request is saved at once when it is clear, and explained when it is not', async () => {
+  const saved = await change([{ type: 'add_commitment', summary: 'Add gym', title: 'Gym', start_local: '2026-10-26T18:00', duration_min: 60 }]);
+  assertEquals([saved.out.ok, saved.out.changed], [true, true]);
+  assertEquals(saved.db.changes().at(-1)?.fn, 'assistant_apply');
+  assertEquals(saved.asked[0].model, 'openai/gpt-oss-120b');
+  const open = await change([{ type: 'add_goal', summary: 'Goal', title: 'Spanish' }]);
+  assertEquals([open.out.ok, open.out.changed], [false, false]);
+  assertStringIncludes(open.out.problem ?? '', 'By when do you want to finish Spanish?');
 });

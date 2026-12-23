@@ -27,7 +27,7 @@ import {
 } from '../time.ts';
 import { type ChatMessage, chatJson, type ChatOptions } from './llm.ts';
 import { planWithLlm, promptContext } from './planner.ts';
-import { MUTATING_TYPES, resolvePlan } from './resolve.ts';
+import { MUTATING_TYPES, type ResolvedAction, resolvePlan } from './resolve.ts';
 
 export const CALL_ACTIONS = ['none', 'start', 'snooze', 'move', 'skip', 'done', 'add', 'remind', 'plan', 'change'] as const;
 export type CallActionType = (typeof CALL_ACTIONS)[number];
@@ -452,6 +452,8 @@ export interface Outcome {
   block_id?: string;
   /** The day to read out. */
   date?: string;
+  /** What a bigger change turned out to be: reading the plan, or starting something. */
+  as?: 'plan' | 'start';
 }
 
 interface ClashDetail {
@@ -638,20 +640,21 @@ async function planChange(request: string, input: Pick<ActionInput, 'db' | 'stat
   if (!request.trim()) return { ok: false, changed: false, problem: 'what to change was unclear' };
   const { plan } = await planWithLlm(
     request,
-    promptContext({ tz, now, goals: state.goals, commitments: state.commitments, blocks: state.blocks, romanUrdu }),
+    promptContext(state, now),
     [],
     // The agent already wrote the request as one plain sentence, so quick thinking is enough.
-    // Only the main model plans changes (the fallback misreads them), even if it means a wait.
-    { reasoningEffort: 'low', maxTokens: 2000, waitBudgetMs: 25_000 },
+    // Only the main model plans changes here (the fallback misreads some, and nobody reviews
+    // them on a call), even if it means a wait; a small cap leaves room in the same minute.
+    { reasoningEffort: 'low', maxTokens: 1200, moreTokens: 2500, fallbackModel: undefined, waitBudgetMs: 20_000 },
   );
-  const actions = await resolvePlan(plan, { state, tz, now }, db);
+  const actions = await resolvePlan(plan, { state, now }, db);
   const run = await db.insert<{ id: string }>('assistant_runs', {
     transcript: `(call) ${request}`.slice(0, 2000),
     language: romanUrdu ? 'ur' : 'en',
     plan: { ...plan, meta: { source: 'call' } },
     checks: actions,
   });
-  const changes = actions.filter((x) => (MUTATING_TYPES as string[]).includes(x.type));
+  const changes = actions.filter((x) => MUTATING_TYPES.includes(x.type));
   const open = actions.find((x) => x.status === 'needs_answer' || x.status === 'clash' || x.status === 'invalid');
   if (open) {
     const why = open.status === 'needs_answer'
@@ -660,11 +663,33 @@ async function planChange(request: string, input: Pick<ActionInput, 'db' | 'stat
     return { ok: false, changed: false, problem: why };
   }
   if (changes.length === 0) {
+    const show = actions.find((x) => x.type === 'show_schedule' || x.type === 'call_now');
+    if (show) return { ok: true, changed: false, as: 'plan', date: show.local_date ?? localDate(now, tz) };
+    const start = actions.find((x) => x.type === 'start_now');
+    if (start) return await startNow(start, input);
     // nothing to change (a question about their week): the assistant's answer is the reply
     return { ok: true, changed: false, say: { text: plan.reply_text, voice: plan.reply_tts || plan.reply_text } };
   }
   await db.rpc('assistant_apply', { p_run: run.id, p_indexes: changes.map((x) => x.index) });
   return { ok: true, changed: true };
+}
+
+/** "Let's start now": the planned session begins, or a new one for this long. */
+async function startNow(a: ResolvedAction, { db, state, now }: Pick<ActionInput, 'db' | 'state' | 'now'>): Promise<Outcome> {
+  try {
+    if (a.session_id) {
+      const running = state.blocks.some((b) => b.id === a.session_id && b.status === 'in_progress');
+      if (!running) await db.rpc('block_action', { p_id: a.session_id, p_action: 'start', p: {} });
+      return { ok: true, changed: !running, as: 'start', block_id: a.session_id };
+    }
+    const goal = state.goals.find((g) => g.id === a.goal_id);
+    const block = await db.rpc<{ id: string }>('start_focus', {
+      p: { minutes: a.duration_min ?? goal?.rule?.duration_min ?? 60, goal_id: goal?.id ?? null, title: goal ? null : a.title ?? null },
+    });
+    return { ok: true, changed: true, as: 'start', block_id: block.id };
+  } catch (err) {
+    return { ok: false, changed: false, problem: problemOf(err, state.profile.timezone, localDate(now, state.profile.timezone)) };
+  }
 }
 
 /** When the model can't be reached mid-call: say so kindly and hang up. */
@@ -798,7 +823,7 @@ export async function callTurn(input: TurnInput, ask: typeof callReply = callRep
   }
 
   const line = outcome.say ?? { text: reply.reply, voice: reply.reply_voice || reply.reply };
-  const { action } = reply;
+  const action: CallAction = outcome.as && (outcome.as !== 'plan' || readsPlan) ? { ...reply.action, type: outcome.as } : reply.action;
   const doneNow = outcome.changed ? actionKey(action, scope) : null;
   const nextDone = doneNow ? [...done, doneNow] : done;
   const nextOffered = outcome.changed ? [] : offeredNext;

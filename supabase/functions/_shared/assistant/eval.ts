@@ -1,74 +1,100 @@
-// The 40-utterance eval from 02_Prompts/ASSISTANT_SYSTEM_PROMPT.md: fixed context, fixed
-// "now" (Sunday 25 Oct 2026, 17:15, Asia/Karachi), text input, real model.
+// The assistant's exam: 40 sentences from 02_Prompts/ASSISTANT_SYSTEM_PROMPT.md, and more for
+// goals, reminders, calls and alert times. Fixed "now" (Sunday 25 Oct 2026, 17:15, Asia/Karachi),
+// text input, real model, and the context as the app builds it.
 // A case passes when the plan's actions match on type, ids, start_local and duration
 // (plus weekly repeat days and rhythm fields where the case states them). A clarify
 // counts as correct when a clarify is expected. Titles are not compared.
 
-import { planWithLlm } from './planner.ts';
-import type { PromptContext } from './prompt.ts';
+import { DAILY_CALL, planWithLlm, promptContext } from './planner.ts';
+import { SCHEDULE_TITLE } from './resolve.ts';
 import type { Plan, PlanAction } from './schema.ts';
-import { calendarLine } from './planner.ts';
+import type { AppState, Block, Goal } from '../state.ts';
+import { localToUtc } from '../time.ts';
 import { transcribe } from './stt.ts';
 import { speak } from './tts.ts';
 
-type Rule = { weekdays: number[]; start_time: string; duration_min: number; lead_min: number };
+const TZ = 'Asia/Karachi';
+const NOW = localToUtc('2026-10-25T17:15', TZ);
 
-export const EVAL_GOALS: { id: string; title: string; status: 'active'; deadline: string; rule: Rule }[] = [
-  {
-    id: 'g_ai',
-    title: 'Finish AI Agent portfolio project',
-    status: 'active',
-    deadline: '2026-12-15',
-    rule: { weekdays: [1, 3, 6], start_time: '20:00', duration_min: 90, lead_min: 10 },
-  },
-  {
-    id: 'g_cloud',
-    title: 'Cloud Data Engineering labs',
-    status: 'active',
-    deadline: '2026-12-31',
-    rule: { weekdays: [0], start_time: '18:00', duration_min: 60, lead_min: 10 },
-  },
-  {
-    id: 'g_case',
-    title: 'Write the freelance case study',
-    status: 'active',
-    deadline: '2026-11-30',
-    rule: { weekdays: [2], start_time: '09:00', duration_min: 60, lead_min: 10 },
-  },
+const goal = (id: string, title: string, deadline: string, weekdays: number[], start_time: string, duration_min: number): Goal => ({
+  id, title, deadline, why: null, start_date: null, status: 'active', created_at: '2026-10-01T00:00:00Z',
+  rule: { goal_id: id, weekdays, start_time, duration_min, lead_min: null, call_lead_min: null },
+  milestones: [], sessions_done: 0, minutes_done: 0,
+});
+
+export const EVAL_GOALS: Goal[] = [
+  goal('g_ai', 'Finish AI Agent portfolio project', '2026-12-15', [1, 3, 6], '20:00', 90),
+  goal('g_cloud', 'Cloud Data Engineering labs', '2026-12-31', [0], '18:00', 60),
+  goal('g_case', 'Write the freelance case study', '2026-11-30', [2], '09:00', 60),
 ];
 
-export const EVAL_CONTEXT: PromptContext = {
-  timezone: 'Asia/Karachi',
-  nowLocal: 'Sunday 25 October 2026, 17:15',
-  weekday: 'Sunday',
+const block = (id: string, kind: Block['kind'], title: string, start: string, end: string, of: Partial<Block>): Block => ({
+  id, kind, title, goal_id: null, commitment_id: null,
+  starts_at: localToUtc(start, TZ).toISOString(), ends_at: localToUtc(end, TZ).toISOString(), slot_start: localToUtc(start, TZ).toISOString(),
+  status: 'planned', minutes_done: null, planned_min: null, rating: null, note: null, lead_min: null, call_lead_min: null,
+  started_at: null, finished_at: null, created_by: 'generator', ...of,
+});
+const session = (id: string, of: Goal, start: string, end: string) => block(id, 'session', of.title, start, end, { goal_id: of.id });
+const classOn = (date: string) => block(`c_class@${date}`, 'commitment', 'Training class', `${date}T14:00`, `${date}T17:00`, { commitment_id: 'c_class' });
+
+export const EVAL_STATE: AppState = {
+  now: NOW.toISOString(),
+  profile: {
+    user_id: 'eval', display_name: 'Tester', timezone: TZ, language: 'en', quiet_start: '23:00:00', quiet_end: '07:00:00',
+    briefing_at: '07:30:00', theme: 'auto', notifications_enabled: true, hide_titles: false, speak_replies: true, assistant_auto_apply: false,
+    default_lead_min: 10, default_call_min: 5, call_for: 'all', call_mode: 'missed', daily_call_at: '07:00:00', evening_at: null,
+    weekly_target_min: null, onboarded_at: '2026-10-01T00:00:00Z',
+  },
   goals: EVAL_GOALS,
-  sessions: [
-    { id: 's_sun25', goal_id: 'g_cloud', title: 'Cloud Data Engineering labs', day: 'Sun', start: '2026-10-25T18:00', end: '19:00', status: 'planned' },
-    { id: 's_mon26', goal_id: 'g_ai', title: 'Finish AI Agent portfolio project', day: 'Mon', start: '2026-10-26T20:00', end: '21:30', status: 'planned' },
-    { id: 's_wed28', goal_id: 'g_ai', title: 'Finish AI Agent portfolio project', day: 'Wed', start: '2026-10-28T20:00', end: '21:30', status: 'planned' },
+  commitments: [{
+    id: 'c_class', title: 'Training class', weekdays: [1, 2, 3, 4], start_time: '14:00:00', duration_min: 180, one_off_date: null,
+    starts_on: '2026-10-01', note: null, focus: false, lead_min: null, call_lead_min: null, created_by: 'app', created_at: '2026-10-01T00:00:00Z',
+  }],
+  reminders: [{
+    id: 'r_vitamins', title: 'Take vitamins', about: 'note', mode: 'notify', at_time: '09:00:00', on_date: null,
+    weekdays: [0, 1, 2, 3, 4, 5, 6], enabled: true, created_by: 'app', created_at: '2026-10-01T00:00:00Z',
+  }],
+  blocks: [
+    session('s_sun25', EVAL_GOALS[1], '2026-10-25T18:00', '2026-10-25T19:00'),
+    session('s_mon26', EVAL_GOALS[0], '2026-10-26T20:00', '2026-10-26T21:30'),
+    session('s_wed28', EVAL_GOALS[0], '2026-10-28T20:00', '2026-10-28T21:30'),
+    ...['2026-10-26', '2026-10-27', '2026-10-28', '2026-10-29'].map(classOn),
   ],
-  commitments: [
-    { id: 'c_class', title: 'Training class', weekdays: [1, 2, 3, 4], start_time: '14:00', duration_min: 180 },
-  ],
-  calendar: calendarLine('2026-10-25'),
+  conflicts: [],
+  streak: { count: 0, since: null },
 };
+
+export const EVAL_CONTEXT = promptContext(EVAL_STATE, NOW);
+
+type Rhythm = { weekdays: number[]; start_time: string; duration_min: number };
 
 type Expect =
   | { type: 'clarify' }
   | { type: 'none' }
-  | { type: 'add_commitment'; start: string; min: number; repeat?: number[] }
+  | { type: 'add_commitment'; start: string; min: number; repeat?: number[]; focus?: true }
   | { type: 'add_session'; goal: string; start: string; min: number }
-  | { type: 'move_session'; session: string; start: string }
+  | { type: 'move_session'; session?: string; commitment?: string; from?: string; start: string }
   | { type: 'cancel_session'; session: string }
   | { type: 'delete_commitment'; commitment: string; scope: 'one' | 'series'; date?: string }
-  | { type: 'update_rule'; goal: string; rule: Partial<Rule> };
+  | { type: 'update_rule'; goal?: string; commitment?: string; rule: Partial<Rhythm> }
+  /** `until` may be a month ("2027-03"); a rhythm they did not say must be left open. */
+  | { type: 'add_goal'; until: string; rule: Partial<Rhythm> }
+  /** `start: null`: right away. */
+  | { type: 'add_reminder'; mode: 'call' | 'notify'; about: 'note' | 'schedule'; start: string | null; repeat?: number[] }
+  | { type: 'delete_reminder'; reminder: string }
+  | { type: 'set_alerts'; lead?: number; call?: number; goal?: string; commitment?: string }
+  | { type: 'show_schedule'; date: string; until?: string }
+  | { type: 'start_now'; goal?: string; min?: number };
 
 export interface EvalCase {
   n: number;
   text: string;
   expect: Expect[];
+  /** Another good answer. */
+  or?: Expect[];
 }
 
+const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6];
 const clarify: Expect = { type: 'clarify' };
 const none: Expect = { type: 'none' };
 
@@ -84,14 +110,14 @@ export const EVAL_CASES: EvalCase[] = [
   { n: 9, text: 'aaj ka lab cancel kar do', expect: [{ type: 'cancel_session', session: 's_sun25' }] },
   { n: 10, text: 'juma ko sarhe 8 baje case study ka session daal do', expect: [{ type: 'add_session', goal: 'g_case', start: '2026-10-30T20:30', min: 60 }] },
   { n: 11, text: 'Make my AI sessions 2 hours instead of 90 minutes', expect: [{ type: 'update_rule', goal: 'g_ai', rule: { duration_min: 120 } }] },
-  { n: 12, text: 'Remind me 15 minutes before instead of 10', expect: [clarify] },
+  { n: 12, text: 'Remind me 15 minutes before instead of 10', expect: [{ type: 'set_alerts', lead: 15 }] },
   { n: 13, text: 'Training class is cancelled this Thursday', expect: [{ type: 'delete_commitment', commitment: 'c_class', scope: 'one', date: '2026-10-29' }] },
   { n: 14, text: "I don't have class anymore", expect: [{ type: 'delete_commitment', commitment: 'c_class', scope: 'series' }] },
   { n: 15, text: 'Add a doctor visit tomorrow at 11', expect: [{ type: 'add_commitment', start: '2026-10-26T11:00', min: 60 }] },
   { n: 16, text: 'parson dopahar 2 baje meeting hai', expect: [{ type: 'add_commitment', start: '2026-10-27T14:00', min: 60 }] },
   { n: 17, text: "Shift Wednesday's session one hour earlier", expect: [{ type: 'move_session', session: 's_wed28', start: '2026-10-28T19:00' }] },
   { n: 18, text: 'Skip Saturday', expect: [clarify] },
-  { n: 19, text: "What's on tomorrow?", expect: [none] },
+  { n: 19, text: "What's on tomorrow?", expect: [{ type: 'show_schedule', date: '2026-10-26' }] },
   { n: 20, text: 'Thanks', expect: [none] },
   { n: 21, text: 'AI wale sessions ab mangal aur jumeraat ko kar do', expect: [{ type: 'update_rule', goal: 'g_ai', rule: { weekdays: [2, 4] } }] },
   { n: 22, text: 'Add study block at 3', expect: [clarify] },
@@ -100,22 +126,45 @@ export const EVAL_CASES: EvalCase[] = [
   { n: 25, text: "Move tonight's lab to 8", expect: [{ type: 'move_session', session: 's_sun25', start: '2026-10-25T20:00' }] },
   { n: 26, text: 'Cancel everything tomorrow', expect: [{ type: 'cancel_session', session: 's_mon26' }, clarify] },
   { n: 27, text: 'budh ko 6 baje gym, juma ko bhi', expect: [{ type: 'add_commitment', start: '2026-10-28T18:00', min: 60 }, { type: 'add_commitment', start: '2026-10-30T18:00', min: 60 }] },
-  { n: 28, text: 'Add a new goal: learn Spanish by March', expect: [none] },
+  { n: 28, text: 'Add a new goal: learn Spanish by March', expect: [{ type: 'add_goal', until: '2027-03', rule: {} }], or: [clarify] },
   { n: 29, text: 'Paune 9 baje case study', expect: [clarify] },
   { n: 30, text: 'Move the gym', expect: [clarify] },
   { n: 31, text: 'sawa 7 baje subah walk add karo har roz', expect: [{ type: 'add_commitment', start: '2026-10-26T07:15', min: 60, repeat: [0, 1, 2, 3, 4, 5, 6] }] },
   { n: 32, text: 'Lab ko kal shift kar do same time', expect: [{ type: 'move_session', session: 's_sun25', start: '2026-10-26T18:00' }] },
   { n: 33, text: 'Delete the doctor visit', expect: [clarify] },
-  { n: 34, text: 'I want to start my AI session now', expect: [none] },
+  { n: 34, text: 'I want to start my AI session now', expect: [{ type: 'start_now', goal: 'g_ai' }] },
   { n: 35, text: 'Mere Monday ke AI session ko 30 minute late kar do', expect: [{ type: 'move_session', session: 's_mon26', start: '2026-10-26T20:30' }] },
   { n: 36, text: 'Add gym next Sunday 6 pm', expect: [{ type: 'add_commitment', start: '2026-11-01T18:00', min: 60 }] },
   { n: 37, text: 'Block Friday evening for family', expect: [clarify] },
   { n: 38, text: 'Kal subah 9 se 11 tak kaam', expect: [{ type: 'add_commitment', start: '2026-10-26T09:00', min: 120 }] },
   { n: 39, text: "Move Saturday's missed session to Monday 6 pm", expect: [{ type: 'add_session', goal: 'g_ai', start: '2026-10-26T18:00', min: 90 }] },
   { n: 40, text: 'asdf qwerty', expect: [clarify] },
+  // reminders and calls
+  { n: 41, text: 'Call me at 6:30 tonight and remind me to take my medicine', expect: [{ type: 'add_reminder', mode: 'call', about: 'note', start: '2026-10-25T18:30' }] },
+  { n: 42, text: 'mujhe roz subah 8 baje call kar ke mera schedule batao', expect: [{ type: 'add_reminder', mode: 'call', about: 'schedule', start: '2026-10-26T08:00', repeat: EVERY_DAY }], or: [{ type: 'delete_reminder', reminder: DAILY_CALL }, { type: 'add_reminder', mode: 'call', about: 'schedule', start: '2026-10-26T08:00', repeat: EVERY_DAY }] },
+  { n: 43, text: 'aaj ka schedule kya hai?', expect: [{ type: 'show_schedule', date: '2026-10-25' }] },
+  { n: 44, text: 'Call me and tell me my schedule', expect: [{ type: 'add_reminder', mode: 'call', about: 'schedule', start: null }] },
+  { n: 45, text: "Don't call me before my training class", expect: [{ type: 'set_alerts', call: 0, commitment: 'c_class' }] },
+  { n: 46, text: 'Har Monday Wednesday Friday raat 9 baje Python seekhna hai 15 January tak, goal bana do', expect: [{ type: 'add_goal', until: '2027-01-15', rule: { weekdays: [1, 3, 5], start_time: '21:00' } }] },
+  { n: 47, text: 'Deep work tomorrow 3 to 5 pm', expect: [{ type: 'add_commitment', start: '2026-10-26T15:00', min: 120, focus: true }] },
+  { n: 48, text: 'kal ki class 4 baje kar do', expect: [{ type: 'move_session', commitment: 'c_class', from: '2026-10-26', start: '2026-10-26T16:00' }] },
+  { n: 49, text: 'Training class is at 3 pm from now on', expect: [{ type: 'update_rule', commitment: 'c_class', rule: { start_time: '15:00' } }] },
+  { n: 50, text: 'Stop the daily call', expect: [{ type: 'delete_reminder', reminder: DAILY_CALL }] },
+  { n: 51, text: 'Show me my week', expect: [{ type: 'show_schedule', date: '2026-10-25', until: '2026-10-31' }] },
+  { n: 52, text: 'Start deep work for 45 minutes', expect: [{ type: 'start_now', min: 45 }] },
+  { n: 53, text: 'Call me 5 minutes before every session and remind me 20 minutes before', expect: [{ type: 'set_alerts', lead: 20, call: 5 }] },
+  { n: 54, text: 'Remind me in 20 minutes to drink water', expect: [{ type: 'add_reminder', mode: 'notify', about: 'note', start: '2026-10-25T17:35' }] },
+  { n: 55, text: 'mujhe 5 minute baad call karo', expect: [{ type: 'add_reminder', mode: 'call', about: 'schedule', start: '2026-10-25T17:20' }] },
+  { n: 56, text: 'vitamins wala reminder band kar do', expect: [{ type: 'delete_reminder', reminder: 'r_vitamins' }] },
+  { n: 57, text: 'Har jumeraat shaam 6 baje ammi ko phone karna yaad dilana', expect: [{ type: 'add_reminder', mode: 'notify', about: 'note', start: '2026-10-29T18:00', repeat: [4] }] },
+  { n: 58, text: 'Main kal kab free hoon?', expect: [{ type: 'show_schedule', date: '2026-10-26' }] },
 ];
 
-const MUTATING = new Set(['add_commitment', 'add_session', 'move_session', 'cancel_session', 'delete_commitment', 'update_rule']);
+/** Everything that does something (a plan that only talks has none of these). */
+const ACTS = new Set([
+  'add_commitment', 'add_session', 'move_session', 'cancel_session', 'delete_commitment', 'update_rule',
+  'add_goal', 'add_reminder', 'delete_reminder', 'set_alerts', 'show_schedule', 'start_now',
+]);
 const sameSet = (a: number[], b: number[]) =>
   a.length === b.length && [...a].sort().every((v, i) => v === [...b].sort()[i]);
 
@@ -126,13 +175,13 @@ function matches(e: Expect, a: PlanAction): boolean {
     case 'none':
       return true;
     case 'add_commitment':
-      return a.start_local === e.start && (a.duration_min ?? 60) === e.min && sameSet(a.repeat_weekdays ?? [], e.repeat ?? []);
+      return a.start_local === e.start && (a.duration_min ?? 60) === e.min && sameSet(a.repeat_weekdays ?? [], e.repeat ?? []) && (!e.focus || a.focus === true);
     case 'add_session': {
       const goal = EVAL_GOALS.find((g) => g.id === a.goal_id);
-      return a.goal_id === e.goal && a.start_local === e.start && (a.duration_min ?? goal?.rule.duration_min) === e.min;
+      return a.goal_id === e.goal && a.start_local === e.start && (a.duration_min ?? goal?.rule?.duration_min) === e.min;
     }
     case 'move_session':
-      return a.session_id === e.session && a.start_local === e.start;
+      return a.session_id === e.session && a.commitment_id === e.commitment && (!e.from || a.from_date === e.from) && a.start_local === e.start;
     case 'cancel_session':
       return a.session_id === e.session;
     case 'delete_commitment': {
@@ -142,13 +191,32 @@ function matches(e: Expect, a: PlanAction): boolean {
       return e.scope === 'series' || a.start_local?.slice(0, 10) === e.date;
     }
     case 'update_rule': {
-      const goal = EVAL_GOALS.find((g) => g.id === e.goal);
-      if (!goal || a.goal_id !== e.goal) return false;
-      const got = { ...goal.rule, ...stripUndefined(a.rule ?? {}) };
-      const want = { ...goal.rule, ...e.rule };
-      return sameSet(got.weekdays, want.weekdays) && got.start_time === want.start_time &&
-        got.duration_min === want.duration_min && got.lead_min === want.lead_min;
+      const now = e.goal ? EVAL_GOALS.find((g) => g.id === e.goal)?.rule : EVAL_STATE.commitments.find((c) => c.id === e.commitment);
+      if (!now || a.goal_id !== e.goal || a.commitment_id !== e.commitment) return false;
+      const of = ({ weekdays, start_time, duration_min }: Rhythm): Rhythm => ({ weekdays, start_time: start_time.slice(0, 5), duration_min });
+      const got = { ...of(now), ...stripUndefined(a.rule ?? {}) };
+      const want = { ...of(now), ...e.rule };
+      return sameSet(got.weekdays, want.weekdays) && got.start_time === want.start_time && got.duration_min === want.duration_min;
     }
+    case 'add_goal':
+      return (a.until_date ?? '').startsWith(e.until) && sameSet(a.rule?.weekdays ?? [], e.rule.weekdays ?? []) &&
+        a.rule?.start_time === e.rule.start_time;
+    case 'add_reminder': {
+      const now = !a.start_local || a.start_local === '2026-10-25T17:15';
+      return a.mode === e.mode && (e.about === 'note') === (!!a.title && !SCHEDULE_TITLE.test(a.title)) && sameSet(a.repeat_weekdays ?? [], e.repeat ?? []) &&
+        // a repeat's first day does not matter, its time does
+        (e.start === null ? now : e.repeat ? a.start_local?.slice(11) === e.start.slice(11) : a.start_local === e.start);
+    }
+    case 'delete_reminder':
+      return a.reminder_id === e.reminder;
+    case 'set_alerts':
+      return a.lead_min === e.lead && a.call_lead_min === e.call && a.goal_id === e.goal && a.commitment_id === e.commitment && !a.session_id;
+    case 'show_schedule':
+      return (a.start_local ?? '2026-10-25').slice(0, 10) === e.date &&
+        (e.until ? !!a.until_date && a.until_date >= e.until : !a.until_date || a.until_date === e.date);
+    case 'start_now':
+      return (!e.goal || a.goal_id === e.goal || EVAL_STATE.blocks.some((b) => b.id === a.session_id && b.goal_id === e.goal)) &&
+        (!e.min || a.duration_min === e.min);
   }
 }
 
@@ -158,19 +226,21 @@ function stripUndefined<T extends Record<string, unknown>>(o: T): Partial<T> {
 
 /** Order-insensitive: every expected action matched by a distinct one, no extra changes. */
 export function scorePlan(c: EvalCase, plan: Plan): boolean {
-  const expectChanges = c.expect.some((e) => MUTATING.has(e.type));
-  const got = plan.actions.filter((a) => a.type !== 'none' || !expectChanges);
-  const onlyNone = c.expect.length === 1 && c.expect[0].type === 'none';
-  if (onlyNone) return got.every((a) => a.type === 'none');
-  const onlyClarify = c.expect.every((e) => e.type === 'clarify');
-  if (onlyClarify) return got.some((a) => a.type === 'clarify') && got.every((a) => !MUTATING.has(a.type));
+  return [c.expect, ...(c.or ? [c.or] : [])].some((expect) => scoreOne(expect, plan));
+}
+
+function scoreOne(expect: Expect[], plan: Plan): boolean {
+  const expectActs = expect.some((e) => ACTS.has(e.type));
+  const got = plan.actions.filter((a) => a.type !== 'none' || !expectActs);
+  if (expect.length === 1 && expect[0].type === 'none') return got.every((a) => a.type === 'none');
+  if (expect.every((e) => e.type === 'clarify')) return got.some((a) => a.type === 'clarify') && got.every((a) => !ACTS.has(a.type));
   const used = new Set<number>();
-  for (const e of c.expect) {
+  for (const e of expect) {
     const i = got.findIndex((a, idx) => !used.has(idx) && matches(e, a));
     if (i < 0) return false;
     used.add(i);
   }
-  return got.every((a, idx) => used.has(idx) || !MUTATING.has(a.type));
+  return got.every((a, idx) => used.has(idx) || !ACTS.has(a.type));
 }
 
 export interface EvalResult {
@@ -182,23 +252,12 @@ export interface EvalResult {
   reply?: string;
   attempts?: number;
   model?: string | null;
+  tokens?: { prompt: number; answer: number };
   error?: string;
   ms: number;
 }
 
-const compact = (a: PlanAction): Partial<PlanAction> => stripUndefined({
-  type: a.type,
-  goal_id: a.goal_id,
-  session_id: a.session_id,
-  commitment_id: a.commitment_id,
-  start_local: a.start_local,
-  duration_min: a.duration_min,
-  repeat_weekdays: a.repeat_weekdays,
-  scope: a.scope,
-  rule: a.rule,
-  question: a.question,
-  options: a.options,
-}) as Partial<PlanAction>;
+const compact = ({ summary: _summary, expect_free: _free, ...a }: PlanAction): Partial<PlanAction> => stripUndefined(a) as Partial<PlanAction>;
 
 export async function runEval(numbers?: number[]): Promise<{ results: EvalResult[]; passed: number; total: number }> {
   const cases = numbers?.length ? EVAL_CASES.filter((c) => numbers.includes(c.n)) : EVAL_CASES;
@@ -206,10 +265,11 @@ export async function runEval(numbers?: number[]): Promise<{ results: EvalResult
   for (const c of cases) {
     const t0 = Date.now();
     try {
-      const { plan, attempts, model } = await planWithLlm(c.text, EVAL_CONTEXT);
+      // nobody waits for the exam: it is about the main model, so no fallback
+      const { plan, attempts, model, tokens } = await planWithLlm(c.text, EVAL_CONTEXT, [], { fallbackModel: undefined, waitBudgetMs: 60_000 });
       results.push({
         n: c.n, text: c.text, pass: scorePlan(c, plan), expected: c.expect, got: plan.actions.map(compact),
-        reply: plan.reply_text, attempts, model, ms: Date.now() - t0,
+        reply: plan.reply_text, attempts, model, tokens, ms: Date.now() - t0,
       });
     } catch (err) {
       results.push({
@@ -258,7 +318,7 @@ const reasonOf = (err: unknown) => (err as { extra?: { reason?: string } }).extr
 const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 export async function runVoiceCheck(phrases: VoicePhrase[] = VOICE_PHRASES) {
-  const keyterms = [...EVAL_GOALS.map((g) => g.title), ...EVAL_CONTEXT.commitments.map((c) => (c as { title: string }).title)];
+  const keyterms = [...EVAL_GOALS, ...EVAL_STATE.commitments].map((x) => x.title);
   const results: Record<string, unknown>[] = [];
   for (const p of phrases) {
     const t0 = Date.now();

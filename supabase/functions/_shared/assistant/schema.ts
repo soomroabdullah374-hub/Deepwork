@@ -11,6 +11,12 @@ export const ACTION_TYPES = [
   'cancel_session',
   'delete_commitment',
   'update_rule',
+  'add_goal',
+  'add_reminder',
+  'delete_reminder',
+  'set_alerts',
+  'show_schedule',
+  'start_now',
   'clarify',
   'none',
 ] as const;
@@ -34,8 +40,9 @@ export const PLAN_JSON_SCHEMA = {
         type: 'object',
         additionalProperties: false,
         required: [
-          'type', 'summary', 'title', 'goal_id', 'session_id', 'commitment_id', 'start_local',
-          'duration_min', 'repeat_weekdays', 'scope', 'rule', 'question', 'options', 'expect_free',
+          'type', 'summary', 'title', 'goal_id', 'session_id', 'commitment_id', 'reminder_id', 'start_local',
+          'from_date', 'until_date', 'duration_min', 'repeat_weekdays', 'scope', 'rule', 'mode', 'focus',
+          'lead_min', 'call_lead_min', 'question', 'options', 'expect_free',
         ],
         properties: {
           type: { type: 'string', enum: [...ACTION_TYPES] },
@@ -44,21 +51,27 @@ export const PLAN_JSON_SCHEMA = {
           goal_id: nullable({ type: 'string' }),
           session_id: nullable({ type: 'string' }),
           commitment_id: nullable({ type: 'string' }),
+          reminder_id: nullable({ type: 'string' }),
           start_local: nullable({ type: 'string' }),
+          from_date: nullable({ type: 'string' }),
+          until_date: nullable({ type: 'string' }),
           duration_min: nullable({ type: 'integer' }),
           repeat_weekdays: nullable({ type: 'array', items: { type: 'integer' } }),
           scope: nullable({ type: 'string', enum: ['one', 'series'] }),
           rule: nullable({
             type: 'object',
             additionalProperties: false,
-            required: ['weekdays', 'start_time', 'duration_min', 'lead_min'],
+            required: ['weekdays', 'start_time', 'duration_min'],
             properties: {
               weekdays: nullable({ type: 'array', items: { type: 'integer' } }),
               start_time: nullable({ type: 'string' }),
               duration_min: nullable({ type: 'integer' }),
-              lead_min: nullable({ type: 'integer' }),
             },
           }),
+          mode: nullable({ type: 'string', enum: ['call', 'notify'] }),
+          focus: nullable({ type: 'boolean' }),
+          lead_min: nullable({ type: 'integer' }),
+          call_lead_min: nullable({ type: 'integer' }),
           question: nullable({ type: 'string' }),
           options: nullable({ type: 'array', items: { type: 'string' } }),
           expect_free: nullable({ type: 'boolean' }),
@@ -68,9 +81,9 @@ export const PLAN_JSON_SCHEMA = {
   },
 } as const;
 
-/** null, "" and undefined all mean "not given". */
+/** null, blank text and undefined all mean "not given". */
 const opt = <T extends z.ZodTypeAny>(schema: T) =>
-  z.preprocess((v) => (v === null || v === '' ? undefined : v), schema.optional());
+  z.preprocess((v) => (v === null || (typeof v === 'string' && !v.trim()) ? undefined : v), schema.optional());
 
 const clip = (max: number) => z.string().transform((s) => s.trim().slice(0, max));
 
@@ -86,6 +99,13 @@ const localStamp = z
   .pipe(z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/, 'start_local must be YYYY-MM-DDTHH:mm'))
   .transform((s) => s.slice(0, 16));
 
+// "2026-10-26", also taken from a full stamp.
+const localDay = z
+  .string()
+  .trim()
+  .transform((s) => s.slice(0, 10))
+  .pipe(z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'dates must be YYYY-MM-DD'));
+
 const hhmm = z
   .string()
   .trim()
@@ -96,6 +116,9 @@ const hhmm = z
 const minutes = (lo: number, hi: number) =>
   z.number().transform((n) => (n > 0 ? Math.min(hi, Math.max(lo, Math.round(n))) : undefined));
 
+// Minutes before something: zero is an answer here ("don't call me").
+const before = z.number().transform((n) => Math.min(240, Math.max(0, Math.round(n))));
+
 export const ActionSchema = z.object({
   type: z.enum(ACTION_TYPES),
   summary: clip(120).default(''),
@@ -103,7 +126,10 @@ export const ActionSchema = z.object({
   goal_id: opt(z.string().trim().min(1)),
   session_id: opt(z.string().trim().min(1)),
   commitment_id: opt(z.string().trim().min(1)),
+  reminder_id: opt(z.string().trim().min(1)),
   start_local: opt(localStamp),
+  from_date: opt(localDay),
+  until_date: opt(localDay),
   duration_min: opt(minutes(5, 1440)),
   repeat_weekdays: opt(weekdays),
   scope: opt(z.enum(['one', 'series'])),
@@ -112,9 +138,12 @@ export const ActionSchema = z.object({
       weekdays: opt(weekdays.transform((d) => (d.length ? d : undefined))),
       start_time: opt(hhmm),
       duration_min: opt(minutes(10, 480)),
-      lead_min: opt(minutes(0, 120)),
     }),
   ),
+  mode: opt(z.enum(['call', 'notify'])),
+  focus: opt(z.boolean()),
+  lead_min: opt(before),
+  call_lead_min: opt(before),
   question: opt(clip(140)),
   options: opt(z.array(clip(40)).transform((o) => o.filter(Boolean).slice(0, 3))),
   expect_free: opt(z.boolean()),

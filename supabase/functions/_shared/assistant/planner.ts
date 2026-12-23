@@ -2,10 +2,11 @@
 // strict JSON schema, temperature 0, Zod validation, one retry with the validation
 // error, then a polite "say it again" if the second answer is still unusable.
 
+import { config } from '../env.ts';
 import { type ChatMessage, chatJson, type ChatOptions } from './llm.ts';
 import { buildSystemPrompt, type PromptContext } from './prompt.ts';
-import { describeIssues, type Plan, PLAN_JSON_SCHEMA, PlanSchema } from './schema.ts';
-import type { Block, Commitment, Goal } from '../state.ts';
+import { describeIssues, type Plan, PLAN_JSON_SCHEMA, type PlanAction, PlanSchema } from './schema.ts';
+import type { AppState } from '../state.ts';
 import { addDays, hhmm, localDate, localStamp, localTime, longDayLabel, weekdayOf, WEEKDAYS_LONG, WEEKDAYS_SHORT } from '../time.ts';
 
 export const LOW_CONFIDENCE = 0.6;
@@ -44,68 +45,87 @@ export function sayAgainPlan(language: 'en' | 'ur-Latn' | 'ur'): Plan {
   };
 }
 
-export interface ContextInput {
-  tz: string;
-  now: Date;
-  goals: Goal[];
-  commitments: Commitment[];
-  blocks: Block[];
-  romanUrdu?: boolean;
-}
+/** At most this many sessions go into the prompt (the next ones; a full plan would not fit). */
+const MAX_SESSIONS = 24;
 
 /** The CONTEXT block of the system prompt, in the user's local time. */
-export function promptContext(input: ContextInput): PromptContext {
-  const { tz, now } = input;
+export function promptContext(state: AppState, now: Date): PromptContext {
+  const { profile } = state;
+  const tz = profile.timezone;
   const today = localDate(now, tz);
   const lastDay = addDays(today, 14);
   const weekAgo = addDays(today, -7);
 
-  const goals = input.goals
+  // Short ids: a uuid costs more tokens than the rest of its line, and models misspell them.
+  const ids: Record<string, string> = {};
+  const counts: Record<string, number> = {};
+  const ref = (letter: string, id: string): string => {
+    const short = `${letter}${(counts[letter] = (counts[letter] ?? 0) + 1)}`;
+    ids[short] = id;
+    return short;
+  };
+
+  const goalRefs = new Map<string, string>();
+  const goals = state.goals
     .filter((g) => g.status !== 'done')
-    .map((g) => ({
-      id: g.id,
-      title: g.title,
-      status: g.status,
-      ...(g.start_date && g.start_date > today ? { starts: g.start_date } : {}),
-      deadline: g.deadline,
-      rule: g.rule
-        ? {
-          weekdays: g.rule.weekdays,
-          start_time: hhmm(g.rule.start_time),
-          duration_min: g.rule.duration_min,
-          lead_min: g.rule.lead_min,
-        }
-        : null,
-    }));
+    .map((g) => {
+      const id = ref('g', g.id);
+      goalRefs.set(g.id, id);
+      return {
+        id,
+        title: g.title,
+        ...(g.status === 'active' ? {} : { status: g.status }),
+        ...(g.start_date && g.start_date > today ? { starts: g.start_date } : {}),
+        deadline: g.deadline,
+        ...(g.rule ? { weekdays: g.rule.weekdays, start_time: hhmm(g.rule.start_time), duration_min: g.rule.duration_min } : {}),
+        ...alerts(g.rule),
+      };
+    });
 
   // Sessions from today on, plus last week's missed ones (so "move Saturday's missed
   // session" can move the real one).
-  const sessions = input.blocks
+  const sessions = state.blocks
     .filter((b) => b.kind === 'session' && b.status !== 'cancelled')
     .filter((b) => {
       const d = localDate(b.starts_at, tz);
       return (d >= today && d < lastDay) || (b.status === 'missed' && d >= weekAgo);
     })
     .sort((a, b) => a.starts_at.localeCompare(b.starts_at))
-    .map((b) => ({
-      id: b.id,
-      goal_id: b.goal_id,
-      title: b.title,
-      day: WEEKDAYS_SHORT[weekdayOf(localDate(b.starts_at, tz))],
-      start: localStamp(b.starts_at, tz),
-      end: localTime(b.ends_at, tz),
-      status: b.status,
-    }));
+    .slice(0, MAX_SESSIONS)
+    .map((b) => {
+      const day = localDate(b.starts_at, tz);
+      const goal = b.goal_id ? goalRefs.get(b.goal_id) : undefined;
+      return [
+        ref('s', b.id),
+        `${WEEKDAYS_SHORT[weekdayOf(day)]} ${localStamp(b.starts_at, tz)}-${localTime(b.ends_at, tz)}`,
+        `${b.title}${goal ? ` (${goal})` : ''}`,
+        ...(b.status === 'planned' ? [] : [b.status]),
+      ].join(' | ');
+    });
 
-  const commitments = input.commitments
+  const commitments = state.commitments
     .filter((c) => !c.one_off_date || c.one_off_date >= today)
     .map((c) => ({
-      id: c.id,
+      id: ref('c', c.id),
       title: c.title,
       ...(c.one_off_date ? { date: c.one_off_date } : { weekdays: c.weekdays }),
       start_time: hhmm(c.start_time),
       duration_min: c.duration_min,
+      ...alerts(c),
     }));
+
+  const reminders = [
+    ...(profile.daily_call_at
+      ? [{ id: DAILY_CALL, about: 'their schedule', mode: 'call', time: hhmm(profile.daily_call_at), weekdays: 'every day' }]
+      : []),
+    ...state.reminders.filter((r) => r.enabled).map((r) => ({
+      id: ref('r', r.id),
+      about: r.about === 'schedule' ? 'their schedule' : r.title,
+      mode: r.mode,
+      time: hhmm(r.at_time),
+      ...(r.on_date ? { date: r.on_date } : { weekdays: r.weekdays.length === 7 ? 'every day' : r.weekdays }),
+    })),
+  ];
 
   return {
     timezone: tz,
@@ -114,9 +134,55 @@ export function promptContext(input: ContextInput): PromptContext {
     goals,
     sessions,
     commitments,
+    reminders,
+    facts: facts(state, today),
     calendar: calendarLine(today),
-    romanUrdu: input.romanUrdu,
+    romanUrdu: profile.language === 'ur-Latn',
+    ids,
   };
+}
+
+const ID_FIELDS = ['goal_id', 'session_id', 'commitment_id', 'reminder_id'] as const;
+
+/** The model's short ids → the real ones (anything else stays, and is not found later). */
+export function withRealIds(plan: Plan, ids: Record<string, string>): Plan {
+  return { ...plan, actions: plan.actions.map((a) => mapIds(a, (id) => ids[id] ?? id)) };
+}
+
+/** A saved plan as the model wrote it, for the next question in the same conversation. */
+export function withShortIds(plan: Plan, ids: Record<string, string>): Plan {
+  const short = new Map(Object.entries(ids).map(([ref, id]) => [id, ref]));
+  return { ...plan, actions: plan.actions.map((a) => mapIds(a, (id) => short.get(id) ?? id)) };
+}
+
+function mapIds(a: PlanAction, to: (id: string) => string): PlanAction {
+  const out = { ...a };
+  for (const field of ID_FIELDS) if (out[field]) out[field] = to(out[field]);
+  return out;
+}
+
+/** The daily call has no row of its own (it is a setting); this is its id for the model. */
+export const DAILY_CALL = 'daily_call';
+
+/** Only when it differs from the usual times, so most goals say nothing. */
+const alerts = (of: { lead_min: number | null; call_lead_min: number | null } | null) => ({
+  ...(of?.lead_min != null ? { reminder_min_before: of.lead_min } : {}),
+  ...(of?.call_lead_min != null ? { call_min_before: of.call_lead_min } : {}),
+});
+
+function facts(state: AppState, today: string): string {
+  const { profile, streak } = state;
+  const tz = profile.timezone;
+  const monday = addDays(today, -((weekdayOf(today) + 6) % 7));
+  const week = state.blocks.filter((b) => {
+    const d = localDate(b.starts_at, tz);
+    return b.kind === 'session' && d >= monday && d <= today;
+  });
+  const count = (status: string) => week.filter((b) => b.status === status).length;
+  const minutes = week.reduce((sum, b) => sum + (b.status === 'done' ? b.minutes_done ?? 0 : 0), 0);
+  const calls = profile.call_for === 'off' || !profile.default_call_min ? 'no calls' : `a call ${profile.default_call_min} min before`;
+  return `Usual alerts: ${profile.default_lead_min ? `a reminder ${profile.default_lead_min} min` : 'no reminder'}, ${calls}.\n` +
+    `This week since Monday: ${minutes} min focused, ${count('done')} sessions done, ${count('missed')} missed, ${count('skipped')} skipped. Streak: ${streak.count} days.`;
 }
 
 export function calendarLine(today: string, days = 15): string {
@@ -133,11 +199,16 @@ export interface PlanResult {
   attempts: number;
   /** The model's raw JSON, kept in assistant_runs for the eval set. */
   raw: unknown;
+  /** What the last answer took from the provider's limit. */
+  tokens?: { prompt: number; answer: number };
 }
+
+/** The smaller model stood in: its plans are good enough to propose, not to save unseen. */
+export const fromFallback = (model: string | null) => !!model && model === config.llm.fallbackModel && model !== config.llm.model;
 
 /**
  * Ask the model for a plan. `history` carries an earlier exchange when the user answers
- * one of the assistant's questions.
+ * one of the assistant's questions (its plan through withShortIds()).
  */
 export async function planWithLlm(
   text: string,
@@ -145,6 +216,8 @@ export async function planWithLlm(
   history: ChatMessage[] = [],
   opts: ChatOptions = {},
 ): Promise<PlanResult> {
+  // Someone is waiting for the answer, and the app gives up after 30 seconds.
+  opts = { maxTokens: 2000, moreTokens: 3500, fallbackModel: config.llm.fallbackModel, patienceMs: 4000, waitBudgetMs: 12_000, ...opts };
   let messages: ChatMessage[] = [
     { role: 'system', content: buildSystemPrompt(ctx) },
     ...history,
@@ -152,13 +225,15 @@ export async function planWithLlm(
   ];
   let raw: unknown = null;
   let model: string | null = null;
+  let tokens: PlanResult['tokens'];
   for (let attempt = 1; attempt <= 2; attempt++) {
     // Provider errors (no key, rejected key, outage) go to the app as they are.
     const out = await chatJson(messages, PLAN_JSON_SCHEMA as unknown as Record<string, unknown>, 'deepwork_plan', opts);
     raw = out.data;
     model = out.model;
+    tokens = out.tokens;
     const parsed = PlanSchema.safeParse(out.data);
-    if (parsed.success) return { plan: parsed.data, model, attempts: attempt, raw };
+    if (parsed.success) return { plan: withRealIds(parsed.data, ctx.ids), model, attempts: attempt, raw, tokens };
     messages = [
       ...messages,
       { role: 'assistant', content: JSON.stringify(out.data) },
@@ -168,5 +243,5 @@ export async function planWithLlm(
       },
     ];
   }
-  return { plan: sayAgainPlan(guessReplyLanguage(text)), model, attempts: 2, raw };
+  return { plan: sayAgainPlan(guessReplyLanguage(text)), model, attempts: 2, raw, tokens };
 }

@@ -4,9 +4,11 @@
 // The resolved actions are what the app shows and what assistant_apply() executes.
 
 import type { ActionType, Plan, PlanAction } from './schema.ts';
-import type { AppState, Block, Commitment, Goal } from '../state.ts';
+import type { AppState, Block, Commitment, Goal, Reminder } from '../state.ts';
 import { occupies, regenerable } from '../state.ts';
 import type { Db } from '../db.ts';
+import { ASK, OPTION, type Question } from './questions.ts';
+import { DAILY_CALL } from './planner.ts';
 import {
   addDays,
   addMinutes,
@@ -37,13 +39,17 @@ export interface ResolvedRule {
   weekdays: number[];
   start_time: string;
   duration_min: number;
-  /** null: as set for everything in the settings. */
-  lead_min: number | null;
 }
+
+/**
+ * What an action turns out to be. `daily_call` is the setting behind "call me every morning
+ * with my plan"; `call_now` and the other info actions happen in the app.
+ */
+export type ResolvedType = ActionType | 'daily_call' | 'call_now';
 
 export interface ResolvedAction {
   index: number;
-  type: ActionType;
+  type: ResolvedType;
   status: ActionStatus;
   /** Card title, e.g. "Add Gym". */
   summary: string;
@@ -68,17 +74,35 @@ export interface ResolvedAction {
   repeat_weekdays?: number[];
   scope?: 'one' | 'series';
   rule?: ResolvedRule;
+  focus?: boolean;
+  start_date?: string;
+  deadline?: string;
+  until_date?: string;
+  reminder_id?: string;
+  about?: 'note' | 'schedule';
+  mode?: 'call' | 'notify';
+  lead_min?: number;
+  call_lead_min?: number;
   clash?: Clash | null;
   question?: string;
+  /** The question for an Urdu voice, in Urdu script. */
+  question_tts?: string;
   options?: string[];
 }
 
-export const MUTATING_TYPES: ActionType[] = [
+export const MUTATING_TYPES: ResolvedType[] = [
   'add_commitment', 'add_session', 'move_session', 'cancel_session', 'delete_commitment', 'update_rule',
+  'add_goal', 'add_reminder', 'delete_reminder', 'set_alerts', 'daily_call',
 ];
 
 const HORIZON_DAYS = 14;
 const MAX_DAYS_AHEAD = 120;
+const MAX_REMINDER_DAYS = 366;
+const MINUTE = 60_000;
+
+/** A reminder called "my schedule" or "aaj ka plan" is the one that tells the day. */
+export const SCHEDULE_TITLE =
+  /^(?:(?:tell|read|me|my|mera|meri|mere|the|daily|morning|evening|today'?s|tomorrow'?s|aaj|kal|ka|ki|full|poora|pura|whole|batao|sunao)\s+)*(?:schedule|plan|agenda|time ?table|day)(?:\s+(?:call|reminder|batao|batana|sunao|sunana|for (?:today|the day)|of the day))*$/i;
 
 interface Slot {
   start: Date;
@@ -100,35 +124,45 @@ interface Draft {
 const TIER: Record<ActionType, number> = {
   cancel_session: 0,
   delete_commitment: 0,
+  delete_reminder: 0,
   move_session: 1,
   update_rule: 2,
   add_session: 3,
   add_commitment: 3,
+  add_goal: 3,
+  add_reminder: 3,
+  set_alerts: 3,
+  show_schedule: 9,
+  start_now: 9,
   clarify: 9,
   none: 9,
 };
 
 export interface ResolveInput {
   state: AppState;
-  tz: string;
   now: Date;
 }
 
 class Resolver {
   readonly today: string;
 
-  constructor(private readonly input: ResolveInput) {
-    this.today = localDate(input.now, input.tz);
+  constructor(private readonly input: ResolveInput, private readonly language: Plan['reply_language']) {
+    this.today = localDate(input.now, this.tz);
   }
 
   get tz() {
-    return this.input.tz;
+    return this.input.state.profile.timezone;
   }
   get now() {
     return this.input.now;
   }
   get state() {
     return this.input.state;
+  }
+
+  /** A question or an option as they read it. */
+  pick([en, romanUrdu, urdu]: Question): string {
+    return this.language === 'en' ? en : this.language === 'ur' ? urdu : romanUrdu;
   }
 
   // ── lookups (ids from the model are only trusted if they exist in the user's data)
@@ -143,6 +177,22 @@ class Resolver {
     return this.state.blocks.find((b) => b.id === ref && b.kind === 'session');
   }
 
+  /** A commitment on one day (moved ones are looked up by the day they belong to). */
+  occurrence(c: Commitment, date: string): Block | undefined {
+    return this.state.blocks.find((b) =>
+      b.commitment_id === c.id && b.status !== 'cancelled' && localDate(b.slot_start ?? b.starts_at, this.tz) === date
+    );
+  }
+
+  /** The next days a commitment is on, to pick from. */
+  nextDays(c: Commitment): string[] {
+    return this.state.blocks
+      .filter((b) => b.commitment_id === c.id && occupies(b) && new Date(b.ends_at) > this.now)
+      .sort((x, y) => x.starts_at.localeCompare(y.starts_at))
+      .slice(0, 3)
+      .map((b) => dayLabel(localDate(b.starts_at, this.tz)));
+  }
+
   commitment(ref?: string): Commitment | undefined {
     if (!ref) return undefined;
     const key = ref.trim().toLowerCase();
@@ -150,6 +200,12 @@ class Resolver {
       this.state.commitments.find((c) => c.id === ref) ??
       this.state.commitments.find((c) => c.title.toLowerCase() === key)
     );
+  }
+
+  reminder(ref?: string): Reminder | undefined {
+    if (!ref) return undefined;
+    const key = ref.trim().toLowerCase();
+    return this.state.reminders.find((r) => r.id === ref) ?? this.state.reminders.find((r) => r.title.toLowerCase() === key);
   }
 
   // ── formatting in the user's zone
@@ -190,8 +246,14 @@ class Resolver {
       summary: a.summary || defaultSummary(a),
     };
     const draft: Draft = { action: base, slots: [], frees: [], ownIgnore: [], tier: TIER[a.type] };
-    const ask = (question: string, options: string[] = []): Draft => {
-      draft.action = { ...base, status: 'needs_answer', question, options: options.slice(0, 3) };
+    const ask = (question: Question, options: string[] = []): Draft => {
+      draft.action = {
+        ...base,
+        status: 'needs_answer',
+        question: this.pick(question),
+        ...(this.language === 'en' ? {} : { question_tts: question[2] }),
+        options: options.slice(0, 3),
+      };
       draft.slots = [];
       draft.frees = [];
       return draft;
@@ -205,16 +267,20 @@ class Resolver {
 
     switch (a.type) {
       case 'clarify':
-        return ask(a.question || 'Could you say a little more?', a.options ?? []);
+        // the model's own question is in their language already; its voice line is reply_tts
+        draft.action = { ...base, status: 'needs_answer', question: a.question || this.pick(ASK.more), options: a.options ?? [] };
+        return draft;
 
       case 'none':
         draft.action = { ...base, status: 'info' };
         return draft;
 
       case 'add_commitment': {
-        const title = a.title || stripVerb(a.summary);
-        if (!title) return ask('What should I call it?');
-        if (!a.start_local) return ask(`When should ${title} be?`);
+        const title = a.title || stripVerb(a.summary) || (a.focus ? 'Deep work' : '');
+        if (!title) return ask(ASK.name);
+        const extras = { ...(a.focus ? { focus: true } : {}), ...alertsOf(a) };
+        const alerts = alertsText(a);
+        if (!a.start_local) return ask(ASK.when(title));
         const date = a.start_local.slice(0, 10);
         const time = a.start_local.slice(11, 16);
         const minutes = a.duration_min ?? 60;
@@ -241,6 +307,7 @@ class Resolver {
           draft.slots = occurrences;
           draft.action = {
             ...base,
+            ...extras,
             title,
             local_date: from,
             local_start_time: time,
@@ -249,7 +316,7 @@ class Resolver {
             starts_at: shown.start.toISOString(),
             ends_at: shown.end.toISOString(),
             when: `${daysText(repeat)} · ${this.range(shown.start, shown.end)}` +
-              (first ? ` · from ${dayLabel(localDate(first.start, this.tz))}` : ''),
+              (first ? ` · from ${dayLabel(localDate(first.start, this.tz))}` : '') + (alerts ? ` · ${alerts}` : ''),
             done_label: `${title}, added ${this.shortWhen(shown.start)}`,
           };
           return draft;
@@ -257,11 +324,12 @@ class Resolver {
 
         const slot = this.slotAt(date, time, minutes);
         if (slot.end <= this.now) {
-          return ask(`That time has already passed. When should ${title} be?`, [`Tomorrow ${time}`]);
+          return ask(ASK.whenPassed(title), [this.tomorrow(time)]);
         }
         draft.slots = [slot];
         draft.action = {
           ...base,
+          ...extras,
           title,
           local_date: date,
           local_start_time: time,
@@ -269,7 +337,7 @@ class Resolver {
           repeat_weekdays: [],
           starts_at: slot.start.toISOString(),
           ends_at: slot.end.toISOString(),
-          when: this.whenOne(slot.start, slot.end),
+          when: this.whenOne(slot.start, slot.end) + (alerts ? ` · ${alerts}` : ''),
           done_label: `${title}, added ${this.shortWhen(slot.start)}`,
         };
         return draft;
@@ -278,47 +346,51 @@ class Resolver {
       case 'add_session': {
         const goal = this.goal(a.goal_id);
         if (!goal) {
-          return ask(
-            'Which goal is this session for?',
-            this.state.goals.filter((g) => g.status === 'active').map((g) => shorten(g.title, 40)),
-          );
+          return ask(ASK.sessionGoal, this.state.goals.filter((g) => g.status === 'active').map((g) => shorten(g.title, 40)));
         }
-        if (!a.start_local) return ask(`When should the ${shorten(goal.title, 40)} session be?`);
+        if (!a.start_local) return ask(ASK.when(shorten(goal.title, 40)));
         const date = a.start_local.slice(0, 10);
         if (daysBetween(this.today, date) > MAX_DAYS_AHEAD) return reject('That is more than 120 days away.');
         const minutes = Math.min(480, Math.max(10, a.duration_min ?? goal.rule?.duration_min ?? 60));
         const slot = this.slotAt(date, a.start_local.slice(11, 16), minutes);
         if (slot.end <= this.now) {
-          return ask('That time has already passed. When should the session be?', [
-            `Tomorrow ${a.start_local.slice(11, 16)}`,
-          ]);
+          return ask(ASK.whenPassed(shorten(goal.title, 40)), [this.tomorrow(a.start_local.slice(11, 16))]);
         }
         draft.slots = [slot];
         draft.action = {
           ...base,
+          ...alertsOf(a),
           title: goal.title,
           goal_id: goal.id,
           duration_min: minutes,
           starts_at: slot.start.toISOString(),
           ends_at: slot.end.toISOString(),
-          when: this.whenOne(slot.start, slot.end),
+          when: [this.whenOne(slot.start, slot.end), alertsText(a)].filter(Boolean).join(' · '),
           done_label: `${goal.title}, added ${this.shortWhen(slot.start)}`,
         };
         return draft;
       }
 
       case 'move_session': {
-        const s = this.session(a.session_id);
-        if (!s) return ask('Which session should I move?', this.upcomingSessions(3).map((b) => this.sessionOption(b)));
-        if (s.status === 'done' || s.status === 'cancelled' || s.status === 'skipped') {
-          return reject(`That session is already ${s.status === 'done' ? 'done' : s.status}.`);
+        let s = this.session(a.session_id);
+        const c = s ? undefined : this.commitment(a.commitment_id) ?? this.commitment(a.session_id);
+        if (c) {
+          // the day it is on now; without one, the day it moves within ("class at 4 tomorrow")
+          const day = a.from_date ?? c.one_off_date ?? a.start_local?.slice(0, 10);
+          s = day ? this.occurrence(c, day) : undefined;
+          if (!s) return a.from_date ? reject(this.notOn(c, a.from_date)) : ask(ASK.whichMoveOf(shorten(c.title, 60)), this.nextDays(c));
         }
-        if (!a.start_local) return ask(`When should I move ${shorten(s.title, 40)} to?`);
+        if (!s) return ask(ASK.whichMove, this.upcomingSessions(3).map((b) => this.sessionOption(b)));
+        if (s.status === 'done' || s.status === 'cancelled' || s.status === 'skipped') {
+          return reject(`That one is already ${s.status}.`);
+        }
+        if (!a.start_local) return ask(ASK.moveTo(shorten(s.title, 40)));
         const date = a.start_local.slice(0, 10);
         if (daysBetween(this.today, date) > MAX_DAYS_AHEAD) return reject('That is more than 120 days away.');
-        const minutes = minutesBetween(s.starts_at, s.ends_at);
+        const before = minutesBetween(s.starts_at, s.ends_at);
+        const minutes = a.duration_min ?? before;
         const slot = this.slotAt(date, a.start_local.slice(11, 16), minutes);
-        if (slot.end <= this.now) return ask('That time has already passed. When should it move to?');
+        if (slot.end <= this.now) return ask(ASK.moveToPassed, [this.tomorrow(a.start_local.slice(11, 16))]);
         draft.slots = [slot];
         draft.frees = [s.id];
         draft.ownIgnore = [s.id];
@@ -332,7 +404,7 @@ class Resolver {
           ends_at: slot.end.toISOString(),
           from_starts_at: s.starts_at,
           from_ends_at: s.ends_at,
-          when: `${this.dayTime(s.starts_at)} → ${this.dayTime(slot.start)}`,
+          when: `${this.dayTime(s.starts_at)} → ${this.dayTime(slot.start)}${minutes === before ? '' : ` · ${lengthText(minutes)}`}`,
           done_label: `${s.title}, moved ${this.shortWhen(slot.start)}`,
         };
         return draft;
@@ -340,9 +412,9 @@ class Resolver {
 
       case 'cancel_session': {
         const s = this.session(a.session_id);
-        if (!s) {
-          return ask('Which session should I cancel?', this.upcomingSessions(3).map((b) => this.sessionOption(b)));
-        }
+        const c = s ? undefined : this.commitment(a.commitment_id) ?? this.commitment(a.session_id);
+        if (c) return this.draft({ ...a, type: 'delete_commitment', commitment_id: c.id, scope: a.scope ?? 'one' }, index);
+        if (!s) return ask(ASK.whichCancel, this.upcomingSessions(3).map((b) => this.sessionOption(b)));
         if (s.status === 'done' || s.status === 'cancelled' || s.status === 'skipped') {
           return reject(`That session is already ${s.status}.`);
         }
@@ -364,24 +436,15 @@ class Resolver {
       case 'delete_commitment': {
         const c = this.commitment(a.commitment_id);
         if (!c) {
-          return ask('Which commitment should I remove?', this.state.commitments.map((x) => shorten(x.title, 40)));
+          return ask(ASK.whichRemove, this.state.commitments.map((x) => shorten(x.title, 40)));
         }
         const occurrences = this.state.blocks.filter((b) => b.commitment_id === c.id);
-        const scope = c.one_off_date ? 'series' : (a.scope ?? (a.start_local ? 'one' : 'series'));
+        const day = a.start_local?.slice(0, 10) ?? a.from_date;
+        const scope = c.one_off_date ? 'series' : (a.scope ?? (day ? 'one' : 'series'));
         if (scope === 'one') {
-          if (!a.start_local) {
-            const next = occurrences
-              .filter((b) => occupies(b) && new Date(b.ends_at) > this.now)
-              .sort((x, y) => x.starts_at.localeCompare(y.starts_at))
-              .slice(0, 3)
-              .map((b) => dayLabel(localDate(b.starts_at, this.tz)));
-            return ask(`Which ${shorten(c.title, 60)} should I remove?`, next);
-          }
-          const date = a.start_local.slice(0, 10);
-          const occ = occurrences.find(
-            (b) => b.status !== 'cancelled' && localDate(b.slot_start ?? b.starts_at, this.tz) === date,
-          );
-          if (!occ) return reject(`There is no ${c.title} on ${dayLabel(date)}.`);
+          if (!day) return ask(ASK.whichRemoveOf(shorten(c.title, 60)), this.nextDays(c));
+          const occ = this.occurrence(c, day);
+          if (!occ) return reject(this.notOn(c, day));
           draft.frees = [occ.id];
           draft.action = {
             ...base,
@@ -393,7 +456,7 @@ class Resolver {
             ends_at: occ.ends_at,
             when: this.whenOne(occ.starts_at, occ.ends_at),
             note: 'Only this one. The rest stay.',
-            done_label: `${c.title}, removed ${dayLabel(date)}`,
+            done_label: `${c.title}, removed ${dayLabel(day)}`,
           };
           return draft;
         }
@@ -414,55 +477,327 @@ class Resolver {
 
       case 'update_rule': {
         const goal = this.goal(a.goal_id);
-        if (!goal) {
-          return ask("Which goal's rhythm should change?", this.state.goals.map((g) => shorten(g.title, 40)));
+        const c = goal ? undefined : this.commitment(a.commitment_id) ?? this.commitment(a.goal_id);
+        if (!goal && !c) {
+          const weekly = this.state.commitments.filter((x) => !x.one_off_date);
+          return ask(ASK.whichRhythm, [...this.state.goals.filter((g) => g.rule), ...weekly].map((x) => shorten(x.title, 40)));
         }
-        if (!goal.rule) return reject('That goal has no weekly rhythm yet.');
         const r = a.rule ?? {};
-        if (r.weekdays === undefined && r.start_time === undefined && r.duration_min === undefined &&
-            r.lead_min === undefined) {
-          return ask('What should change: the days, the time or the length?');
+        if (r.weekdays === undefined && r.start_time === undefined && r.duration_min === undefined) return ask(ASK.whatChanges);
+        if (c?.one_off_date) {
+          // it has no rhythm: another time or length for its one day
+          const start_local = `${c.one_off_date}T${r.start_time ?? hhmm(c.start_time)}`;
+          return this.draft({ ...a, type: 'move_session', session_id: undefined, commitment_id: c.id, from_date: c.one_off_date, start_local, duration_min: r.duration_min }, index);
         }
+        const now = c ?? goal?.rule;
+        if (!now) return reject('That goal has no weekly rhythm yet.');
         const rule: ResolvedRule = {
-          weekdays: r.weekdays ?? goal.rule.weekdays,
-          start_time: r.start_time ?? hhmm(goal.rule.start_time),
-          duration_min: r.duration_min ?? goal.rule.duration_min,
-          lead_min: r.lead_min ?? goal.rule.lead_min,
+          weekdays: r.weekdays ?? now.weekdays,
+          start_time: r.start_time ?? hhmm(now.start_time),
+          duration_min: r.duration_min ?? now.duration_min,
         };
-        // Mirror regenerate_goal(): untouched future generated sessions are replaced; days
-        // that keep a moved or finished session of this goal get no new one.
-        const regenIds = new Set(
-          this.state.blocks.filter((b) => b.goal_id === goal.id && regenerable(b, this.now)).map((b) => b.id),
+        // Mirrors regenerate_goal() and save_commitment(): coming sessions are booked anew, and
+        // a day that keeps one (moved, done, running) gets no second.
+        const mine = this.state.blocks.filter((b) => (c ? b.commitment_id === c.id : b.goal_id === goal?.id));
+        const replaced = new Set(
+          mine.filter((b) => (c ? (b.status === 'planned' || b.status === 'snoozed') && new Date(b.starts_at) > this.now : regenerable(b, this.now)))
+            .map((b) => b.id),
         );
-        const keptDays = new Set(
-          this.state.blocks
-            .filter((b) => b.goal_id === goal.id && b.slot_start && !regenIds.has(b.id))
-            .map((b) => localDate(b.slot_start as string, this.tz)),
-        );
-        if (goal.status === 'active') {
-          for (let i = 0; i < HORIZON_DAYS; i++) {
-            const d = addDays(this.today, i);
-            if (d > goal.deadline) break;
-            if (goal.start_date && d < goal.start_date) continue;
-            if (!rule.weekdays.includes(weekdayOf(d)) || keptDays.has(d)) continue;
-            const s = this.slotAt(d, rule.start_time, rule.duration_min);
-            if (s.start > this.now) draft.slots.push(s);
-          }
-        }
-        draft.frees = [...regenIds];
-        draft.ownIgnore = [...regenIds];
-        const lead = rule.lead_min ? ` · reminder ${rule.lead_min} min before` : '';
+        const keptDays = new Set(mine.filter((b) => b.slot_start && !replaced.has(b.id)).map((b) => localDate(b.slot_start as string, this.tz)));
+        if (c) draft.slots = this.weekly(rule, { from: c.starts_on, skip: keptDays, running: true });
+        else if (goal?.status === 'active') draft.slots = this.weekly(rule, { from: goal.start_date, until: goal.deadline, skip: keptDays });
+        draft.frees = [...replaced];
+        draft.ownIgnore = [...replaced];
+        const title = (c ?? goal)!.title;
         draft.action = {
           ...base,
-          title: goal.title,
-          goal_id: goal.id,
+          title,
+          ...(c ? { commitment_id: c.id } : { goal_id: goal!.id }),
           rule,
-          when: `${daysText(rule.weekdays)} · ${rule.start_time} · ${rule.duration_min} min${lead}`,
-          done_label: `${goal.title}, new rhythm`,
+          when: `${daysText(rule.weekdays)} · ${rule.start_time} · ${lengthText(rule.duration_min)}`,
+          done_label: `${title}, new rhythm`,
+        };
+        return draft;
+      }
+
+      case 'add_goal': {
+        const title = a.title || stripVerb(a.summary);
+        if (!title) return ask(ASK.goalName);
+        if (this.state.goals.some((g) => g.status !== 'done' && g.title.toLowerCase() === title.toLowerCase())) {
+          return reject('You already have a goal with that name.');
+        }
+        const name = shorten(title, 60);
+        const deadline = a.until_date;
+        if (!deadline || deadline <= this.today) {
+          return ask(ASK.goalBy(name), [OPTION.twoWeeks, OPTION.oneMonth, OPTION.threeMonths].map((o) => this.pick(o)));
+        }
+        const start = a.from_date && a.from_date > this.today ? a.from_date : undefined;
+        const weekdays = a.rule?.weekdays ?? (a.repeat_weekdays?.length ? a.repeat_weekdays : undefined);
+        const time = a.rule?.start_time ?? (a.start_local && !a.start_local.endsWith('T00:00') ? a.start_local.slice(11, 16) : undefined);
+        const duration_min = Math.min(480, Math.max(10, a.rule?.duration_min ?? a.duration_min ?? 60));
+        if (!weekdays || !time) return ask(ASK.goalDays(name), this.freeRhythms(duration_min, weekdays, time, start));
+        if (!this.anyDay(weekdays, start ?? this.today, deadline)) return ask(ASK.goalNoDay(name), this.freeRhythms(duration_min, undefined, time, start));
+        const rule: ResolvedRule = { weekdays, start_time: time, duration_min };
+        draft.slots = this.weekly(rule, { from: start, until: deadline });
+        draft.action = {
+          ...base,
+          title,
+          ...(start ? { start_date: start } : {}),
+          deadline,
+          rule,
+          when: `${daysText(weekdays)} · ${time} · ${lengthText(duration_min)}${start ? ` · from ${dayLabel(start)}` : ''} · until ${dateText(deadline, this.today)}`,
+          done_label: `${title}, new goal`,
+        };
+        return draft;
+      }
+
+      case 'add_reminder': {
+        const about = a.title && !SCHEDULE_TITLE.test(a.title) ? 'note' : 'schedule';
+        const title = about === 'note' ? a.title! : 'My schedule';
+        const mode = a.mode ?? 'notify';
+        const call = mode === 'call';
+        const info = { about, mode, title } as const;
+        const repeat = a.repeat_weekdays ?? [];
+        const callNow = (): Draft => {
+          draft.action = { ...base, type: 'call_now', status: 'info', ...info, when: 'Now', note: 'Your phone rings in a moment.' };
+          draft.tier = 9;
+          return draft;
+        };
+        if (!a.start_local) {
+          // "call me and tell me my schedule": right away
+          if (about === 'schedule' && call && !repeat.length) return callNow();
+          return ask(call ? ASK.callWhen : ASK.remindWhen);
+        }
+        let date = a.start_local.slice(0, 10);
+        let time = a.start_local.slice(11, 16);
+
+        if (repeat.length === 7 && about === 'schedule' && call) {
+          const usual = this.state.profile.daily_call_at;
+          if (usual && hhmm(usual) === time) return reject(`You already have a daily call at ${time}.`);
+          draft.action = {
+            ...base,
+            ...info,
+            type: 'daily_call',
+            title: 'Daily call',
+            local_start_time: time,
+            when: `Every day · ${time}`,
+            note: usual ? `Instead of ${hhmm(usual)}. It reads out your day.` : 'Rings like a call and reads out your day.',
+            done_label: `Daily call at ${time}`,
+          };
+          return draft;
+        }
+
+        if (!repeat.length) {
+          if (daysBetween(this.today, date) > MAX_REMINDER_DAYS) return reject('That is more than a year away.');
+          const at = localToUtc(`${date}T${time}`, this.tz);
+          if (at.getTime() < this.now.getTime() - 2 * MINUTE) return ask(call ? ASK.callPassed : ASK.remindPassed, [this.tomorrow(time)]);
+          if (at.getTime() < this.now.getTime() + MINUTE) {
+            if (about === 'schedule' && call) return callNow();
+            // "now": the next full minute that is still ahead once this is saved
+            const soon = new Date(Math.ceil((this.now.getTime() + MINUTE) / MINUTE) * MINUTE);
+            date = localDate(soon, this.tz);
+            time = localTime(soon, this.tz);
+          }
+        }
+        const days = repeat.join();
+        const known = this.state.reminders.some((r) =>
+          r.enabled && r.about === about && r.mode === mode && hhmm(r.at_time) === time &&
+          r.title.toLowerCase() === title.toLowerCase() && (r.on_date ? !days && r.on_date === date : [...r.weekdays].sort().join() === days)
+        );
+        if (known) return reject('You already have that one.');
+        draft.action = {
+          ...base,
+          ...info,
+          local_date: date,
+          local_start_time: time,
+          repeat_weekdays: repeat,
+          when: `${repeat.length ? daysText(repeat) : dayLabel(date)} · ${time}`,
+          note: call
+            ? `Rings like a call${about === 'schedule' ? ' and reads out your day' : ''}.`
+            : about === 'schedule' ? 'A notification with your day.' : 'A notification.',
+          done_label: `${title}, ${call ? 'call' : 'reminder'} ${repeat.length ? daysText(repeat).replace(/^./, (x) => x.toLowerCase()) : WEEKDAYS_SHORT[weekdayOf(date)]} ${time}`,
+        };
+        return draft;
+      }
+
+      case 'delete_reminder': {
+        const daily = this.state.profile.daily_call_at;
+        const r = this.reminder(a.reminder_id) ?? this.reminder(a.title);
+        if (a.reminder_id === DAILY_CALL || (!r && a.title && SCHEDULE_TITLE.test(a.title))) {
+          if (!daily) return reject('The daily call is already off.');
+          draft.action = {
+            ...base,
+            type: 'daily_call',
+            title: 'Daily call',
+            when: `Every day · ${hhmm(daily)}`,
+            note: 'Stops it.',
+            done_label: 'Daily call, off',
+          };
+          return draft;
+        }
+        if (!r) {
+          const all = this.state.reminders.filter((x) => x.enabled).map((x) => shorten(x.title, 40));
+          if (!all.length && !daily) return reject('You have no reminders.');
+          return ask(ASK.whichReminder, [...(daily ? [this.pick(OPTION.dailyCall)] : []), ...all]);
+        }
+        draft.action = {
+          ...base,
+          title: r.title,
+          reminder_id: r.id,
+          mode: r.mode,
+          about: r.about,
+          when: `${r.on_date ? dayLabel(r.on_date) : daysText(r.weekdays)} · ${hhmm(r.at_time)}`,
+          note: 'Stops it.',
+          done_label: `${r.title}, no more reminders`,
+        };
+        return draft;
+      }
+
+      case 'set_alerts': {
+        if (a.lead_min === undefined && a.call_lead_min === undefined) {
+          return ask(ASK.howLongBefore, [OPTION.remind30, OPTION.call10, OPTION.noCalls].map((o) => this.pick(o)));
+        }
+        const { profile } = this.state;
+        const wantsCall = (a.call_lead_min ?? 0) > 0;
+        const when = alertsText(a);
+        const c = this.commitment(a.commitment_id) ?? this.commitment(a.session_id) ?? this.commitment(a.goal_id);
+        // one day of a commitment ("don't call me before tomorrow's class")
+        const one = c && a.from_date ? this.occurrence(c, a.from_date) : this.session(a.session_id);
+        if (c && a.from_date && !one) return reject(this.notOn(c, a.from_date));
+        const goal = one || c ? undefined : this.goal(a.goal_id);
+        const of = one ?? c ?? goal;
+        if (!of) {
+          if (a.session_id || a.goal_id || a.commitment_id) return ask(ASK.whichAlerts, this.upcomingSessions(3).map((b) => this.sessionOption(b)));
+          // their own times win, so say who keeps them
+          const own = [...this.state.goals.filter((g) => g.status === 'active').map((g) => ({ title: g.title, ...g.rule })), ...this.state.commitments]
+            .filter((x) => (a.lead_min !== undefined && x.lead_min != null) || (a.call_lead_min !== undefined && x.call_lead_min != null))
+            .map((x) => x.title);
+          draft.action = {
+            ...base,
+            ...alertsOf(a),
+            title: 'Everything',
+            when,
+            note: own.length
+              ? `${own.length > 2 ? `${own.length} things` : own.join(' and ')} ${own.length === 1 ? 'keeps its' : 'keep their'} own times.`
+              : wantsCall && profile.call_for === 'focus' ? 'Calls ring for focus sessions only, as in Settings.' : 'For everything on your plan.',
+            done_label: `Everything: ${when}`,
+          };
+          return draft;
+        }
+        if (goal && !goal.rule) return reject('That goal has no weekly rhythm yet.');
+        const focus = goal !== undefined || (one ? one.kind === 'session' : c?.focus === true);
+        const quiet = wantsCall && (profile.call_for === 'off' || (profile.call_for === 'focus' && !focus));
+        draft.action = {
+          ...base,
+          ...alertsOf(a),
+          title: of.title,
+          ...(one ? { session_id: one.id } : c ? { commitment_id: c.id } : { goal_id: of.id }),
+          when: one ? `${this.dayTime(one.starts_at)} · ${when}` : when,
+          note: quiet
+            ? `Calls are ${profile.call_for === 'off' ? 'off' : 'for focus sessions only'} in Settings: change that for this one to ring.`
+            : one ? 'Only this one.' : 'Every time.',
+          done_label: `${of.title}: ${when}`,
+        };
+        return draft;
+      }
+
+      case 'show_schedule': {
+        const day = a.start_local?.slice(0, 10) ?? a.from_date ?? this.today;
+        const last = addDays(this.today, HORIZON_DAYS - 1);
+        if (day > last) return reject('Your plan is worked out 2 weeks ahead. That day is later.');
+        const from = day < addDays(this.today, -7) ? addDays(this.today, -7) : day;
+        const until = a.until_date && a.until_date > from ? (a.until_date < last ? a.until_date : last) : undefined;
+        draft.action = {
+          ...base,
+          status: 'info',
+          local_date: from,
+          ...(until && until > from ? { until_date: until } : {}),
+          when: until && until > from ? `${dayLabel(from)} – ${dayLabel(until)}` : dayLabel(from),
+        };
+        return draft;
+      }
+
+      case 'start_now': {
+        const canStart = (b: Block) =>
+          b.status === 'in_progress' ||
+          ((b.status === 'planned' || b.status === 'snoozed') && new Date(b.ends_at) > this.now && localDate(b.starts_at, this.tz) === this.today);
+        const named = this.session(a.session_id);
+        const goal = this.goal(a.goal_id ?? named?.goal_id ?? undefined) ?? this.goal(a.title);
+        const s = named && canStart(named) ? named : goal && this.upcomingSessions(20).find((b) => b.goal_id === goal.id && canStart(b));
+        const title = s?.title ?? goal?.title ?? a.title;
+        draft.action = {
+          ...base,
+          status: 'info',
+          ...(title ? { title } : {}),
+          ...(s ? { session_id: s.id } : {}),
+          ...(goal ? { goal_id: goal.id } : {}),
+          ...(a.duration_min ? { duration_min: Math.min(480, a.duration_min) } : {}),
+          when: s ? this.whenOne(s.starts_at, s.ends_at) : 'Now',
         };
         return draft;
       }
     }
+  }
+
+  /** "Tomorrow 19:00", as an answer to tap. */
+  tomorrow(time: string): string {
+    return `${this.pick(OPTION.tomorrow)} ${time}`;
+  }
+
+  notOn(c: Commitment, date: string): string {
+    return date > addDays(this.today, HORIZON_DAYS - 1)
+      ? 'Your plan is worked out 2 weeks ahead. That day is later.'
+      : `There is no ${c.title} on ${dayLabel(date)}.`;
+  }
+
+  /** The times a weekly rhythm takes in the next 2 weeks, as the database books them. */
+  weekly(
+    rule: ResolvedRule,
+    { from, until, skip, running = false }: { from?: string | null; until?: string; skip?: Set<string>; running?: boolean } = {},
+  ): Slot[] {
+    const slots: Slot[] = [];
+    for (let i = 0; i < HORIZON_DAYS; i++) {
+      const d = addDays(this.today, i);
+      if (until && d > until) break;
+      if ((from && d < from) || !rule.weekdays.includes(weekdayOf(d)) || skip?.has(d)) continue;
+      const s = this.slotAt(d, rule.start_time, rule.duration_min);
+      if ((running ? s.end : s.start) > this.now) slots.push(s);
+    }
+    return slots;
+  }
+
+  /** Is there one of these days from `from` to `until`? */
+  anyDay(weekdays: number[], from: string, until: string): boolean {
+    for (let i = 0; i < 7; i++) {
+      const d = addDays(from, i);
+      if (d <= until && weekdays.includes(weekdayOf(d))) return true;
+    }
+    return false;
+  }
+
+  /** Up to 3 rhythms that are free on every one of their days, to pick from. */
+  freeRhythms(minutes: number, days?: number[], time?: string, from?: string): string[] {
+    const busy = this.state.blocks.filter((b) => occupies(b) && b.status !== 'done').map((b) => [Date.parse(b.starts_at), Date.parse(b.ends_at)]);
+    const free = (weekdays: number[], start_time: string) =>
+      this.weekly({ weekdays, start_time, duration_min: minutes }, { from }).every((s) =>
+        busy.every(([start, end]) => end <= s.start.getTime() || start >= s.end.getTime())
+      );
+    const times = time ? [time] : ['20:00', '19:00', '21:00', '18:00', '17:00', '07:00', '16:00', '15:00', '10:00'];
+    const options: string[] = [];
+    if (days) {
+      for (const t of times) if (options.length < 3 && free(days, t)) options.push(this.rhythm(days, t));
+    } else {
+      for (const pattern of [[1, 3, 5], [1, 2, 3, 4, 5], [0, 1, 2, 3, 4, 5, 6]]) {
+        const t = times.find((x) => free(pattern, x));
+        if (t) options.push(this.rhythm(pattern, t));
+      }
+    }
+    return options;
+  }
+
+  private rhythm(days: number[], time: string): string {
+    const named = days.length === 7 ? this.pick(OPTION.everyDay) : days.join() === '1,2,3,4,5' ? this.pick(OPTION.weekdays) : '';
+    return `${named || days.map((d) => this.pick(OPTION.days[d])).join(', ')} ${time}`.slice(0, 60);
   }
 
   dayTime(start: Date | string): string {
@@ -499,7 +834,7 @@ class Resolver {
 
 /** Resolve and check a plan. `db` runs check_slots() as the user. */
 export async function resolvePlan(plan: Plan, input: ResolveInput, db: Pick<Db, 'rpc'>): Promise<ResolvedAction[]> {
-  const r = new Resolver(input);
+  const r = new Resolver(input, plan.reply_language);
   const drafts = plan.actions.map((a, i) => r.draft(a, i));
 
   const isEarlier = (x: Draft, y: Draft) => x.tier < y.tier || (x.tier === y.tier && x.action.index < y.action.index);
@@ -562,7 +897,10 @@ export async function resolvePlan(plan: Plan, input: ResolveInput, db: Pick<Db, 
     if (a.status !== 'ok' || a.note) continue;
     if (a.type === 'update_rule') {
       const n = d.slots.length;
-      a.note = n === 0 ? 'No new sessions in the next 2 weeks.' : `${n} session${n === 1 ? '' : 's'} in the next 2 weeks, all free.`;
+      a.note = n === 0 ? 'Nothing new in the next 2 weeks.' : `${n} ${a.commitment_id ? 'time' : 'session'}${n === 1 ? '' : 's'} in the next 2 weeks, all free.`;
+    } else if (a.type === 'add_goal') {
+      const n = d.slots.length;
+      a.note = n === 0 ? 'Its first session is more than 2 weeks away.' : `${n} session${n === 1 ? '' : 's'} in the next 2 weeks, all free.`;
     } else if (d.slots.length > 1) {
       a.note = 'No clashes in the next 2 weeks.';
     } else if (d.slots.length === 1) {
@@ -588,12 +926,39 @@ function daysText(days: number[]): string {
   return `Every ${set.map((d) => WEEKDAYS_SHORT[d]).join(', ')}`;
 }
 
+/** "45 min", "1 h 30 min" */
+function lengthText(minutes: number): string {
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return [h ? `${h} h` : '', m || !h ? `${m} min` : ''].filter(Boolean).join(' ');
+}
+
+/** "Fri 15 Jan", with the year when it is another one. */
+function dateText(date: string, today: string): string {
+  return dayLabel(date) + (date.slice(0, 4) === today.slice(0, 4) ? '' : ` ${date.slice(0, 4)}`);
+}
+
+type Alerts = Pick<PlanAction, 'lead_min' | 'call_lead_min'>;
+
+/** Only what they asked for: the rest stays as it is (0 switches it off). */
+const alertsOf = (a: Alerts) => ({
+  ...(a.lead_min !== undefined ? { lead_min: a.lead_min } : {}),
+  ...(a.call_lead_min !== undefined ? { call_lead_min: a.call_lead_min } : {}),
+});
+
+/** "reminder 15 min before · no call" */
+const alertsText = ({ lead_min, call_lead_min }: Alerts): string =>
+  [
+    lead_min === undefined ? '' : lead_min ? `reminder ${lengthText(lead_min)} before` : 'no reminder',
+    call_lead_min === undefined ? '' : call_lead_min ? `call ${lengthText(call_lead_min)} before` : 'no call',
+  ].filter(Boolean).join(' · ');
+
 function shorten(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`;
 }
 
 function stripVerb(summary: string): string {
-  return summary.replace(/^(add|put|block|schedule|book)\s+/i, '').trim();
+  return summary.replace(/^(add|put|block|schedule|book|create|make|set up|start)\s+/i, '').replace(/^(a |the )?(new )?goal:?\s*/i, '').trim();
 }
 
 function defaultSummary(a: PlanAction): string {
@@ -610,6 +975,18 @@ function defaultSummary(a: PlanAction): string {
       return 'Remove a commitment';
     case 'update_rule':
       return 'Change the weekly rhythm';
+    case 'add_goal':
+      return `New goal${a.title ? `: ${a.title}` : ''}`;
+    case 'add_reminder':
+      return a.mode === 'call' ? 'Call you' : 'Remind you';
+    case 'delete_reminder':
+      return 'Stop a reminder';
+    case 'set_alerts':
+      return 'Change the alert times';
+    case 'show_schedule':
+      return 'Your plan';
+    case 'start_now':
+      return 'Start focusing';
     case 'clarify':
       return 'Question';
     default:

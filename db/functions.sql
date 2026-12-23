@@ -511,7 +511,26 @@ begin
           v_id := v_cm.id;
         end if;
 
+      -- a weekly commitment gets new days, another time or length
       when 'update_rule' then
+        if a ->> 'commitment_id' is not null then
+          select * into v_cm from commitments
+           where id = (a ->> 'commitment_id')::uuid and user_id = v_uid and deleted_at is null for update;
+          if not found then
+            raise exception 'commitment not found' using errcode = 'P0002';
+          end if;
+          v_undo := v_undo || jsonb_build_object(
+            'op', 'restore_series', 'row', to_jsonb(v_cm),
+            'blocks', (select coalesce(jsonb_agg(to_jsonb(b)), '[]'::jsonb) from calendar_blocks b
+                        where b.commitment_id = v_cm.id and b.status in ('planned', 'snoozed') and lower(b.period) > now()));
+          perform save_commitment(jsonb_build_object(
+            'id', v_cm.id, 'title', v_cm.title,
+            'weekdays', coalesce(a -> 'rule' -> 'weekdays', to_jsonb(v_cm.weekdays)),
+            'start_time', coalesce(a -> 'rule' ->> 'start_time', v_cm.start_time::text),
+            'duration_min', coalesce((a -> 'rule' ->> 'duration_min')::int, v_cm.duration_min)));
+          v_applied := v_applied || jsonb_build_object('index', a -> 'index', 'type', a ->> 'type', 'id', v_cm.id);
+          continue;
+        end if;
         select * into v_rule from schedule_rules
          where goal_id = (a ->> 'goal_id')::uuid and user_id = v_uid for update;
         if not found then
@@ -624,6 +643,7 @@ declare
   v_run     assistant_runs;
   op        jsonb;
   v_rule    schedule_rules;
+  v_cm      commitments;
   v_profile profiles;
 begin
   select * into v_run from assistant_runs where id = p_run and user_id = v_uid for update;
@@ -659,6 +679,14 @@ begin
           on conflict (id) do update set deleted_at = null;
         insert into calendar_blocks select * from jsonb_populate_recordset(null::calendar_blocks, op -> 'blocks')
           on conflict (id) do nothing;  -- what was done never went away
+      when 'restore_series' then
+        v_cm := jsonb_populate_record(null::commitments, op -> 'row');
+        delete from calendar_blocks b where b.commitment_id = v_cm.id and b.user_id = v_uid
+           and b.status in ('planned', 'snoozed') and lower(b.period) > now();
+        update commitments set weekdays = v_cm.weekdays, start_time = v_cm.start_time, duration_min = v_cm.duration_min
+         where id = v_cm.id and user_id = v_uid;
+        insert into calendar_blocks select * from jsonb_populate_recordset(null::calendar_blocks, op -> 'blocks')
+          on conflict (id) do nothing;
       when 'restore_reminder' then
         insert into reminders select * from jsonb_populate_record(null::reminders, op -> 'row');
       when 'restore_rule' then

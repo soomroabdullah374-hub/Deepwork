@@ -42,7 +42,7 @@
 //   POST   /assistant/apply             apply the chosen actions in one transaction
 //   POST   /assistant/undo              undo within the window
 //   GET|POST /assistant/speak           reply → speech (ElevenLabs)
-//   POST   /assistant/eval              the 40-case eval (x-cron-secret only)
+//   POST   /assistant/eval              the assistant's exam (x-cron-secret only)
 //   POST   /assistant/voice-check       speak → transcribe → plan → speak (x-cron-secret only)
 //   POST   /call/turn                   one turn of a call: what they said → reply + change
 
@@ -70,10 +70,12 @@ import { transcribe, transcribeQuick } from '../_shared/assistant/stt.ts';
 import { type CallLine, type CallSubject, callTurn } from '../_shared/assistant/call.ts';
 import { speak } from '../_shared/assistant/tts.ts';
 import {
+  fromFallback,
   guessReplyLanguage,
   LOW_CONFIDENCE,
   planWithLlm,
   promptContext,
+  withShortIds,
   sayAgainPlan,
 } from '../_shared/assistant/planner.ts';
 import { isAutoApplicable, MUTATING_TYPES, type ResolvedAction, resolvePlan } from '../_shared/assistant/resolve.ts';
@@ -822,8 +824,8 @@ function planResponse(run: { id: string; transcript: string }, plan: Plan, actio
   };
 }
 
-async function maybeAutoApply(db: Db, state: AppState, runId: string, actions: ResolvedAction[]) {
-  if (!state.profile.assistant_auto_apply || !isAutoApplicable(actions)) return { auto_applied: false };
+async function maybeAutoApply(db: Db, state: AppState, runId: string, actions: ResolvedAction[], model: string | null) {
+  if (!state.profile.assistant_auto_apply || !isAutoApplicable(actions) || fromFallback(model)) return { auto_applied: false };
   try {
     const applied = await db.rpc('assistant_apply', {
       p_run: runId,
@@ -846,34 +848,29 @@ route('POST', '/assistant/plan', async (ctx) => {
   const spoken = typeof body.language === 'string' ? body.language : null;
 
   const state = await loadState(ctx, db, me);
-  const tz = state.profile.timezone;
   const now = new Date();
 
   let plan: Plan;
+  let model: string | null = null;
   let meta: Record<string, unknown> = {};
   if (confidence !== null && confidence < LOW_CONFIDENCE) {
     plan = sayAgainPlan(spoken === 'ur' ? 'ur-Latn' : guessReplyLanguage(text));
     meta = { low_confidence: confidence };
   } else {
-    const result = await planWithLlm(
-      text,
-      promptContext({
-      tz, now, goals: state.goals, commitments: state.commitments, blocks: state.blocks,
-      romanUrdu: state.profile.language === 'ur-Latn',
-    }),
-    );
+    const result = await planWithLlm(text, promptContext(state, now));
     plan = result.plan;
-    meta = { model: result.model, attempts: result.attempts };
+    model = result.model;
+    meta = { model, attempts: result.attempts, tokens: result.tokens };
   }
 
-  const actions = await resolvePlan(plan, { state, tz, now }, db);
+  const actions = await resolvePlan(plan, { state, now }, db);
   const run = await db.insert<{ id: string; transcript: string }>('assistant_runs', {
     transcript: text.slice(0, 2000),
     language: spoken,
     plan: { ...plan, meta },
     checks: actions,
   });
-  const auto = await maybeAutoApply(db, state, run.id, actions);
+  const auto = await maybeAutoApply(db, state, run.id, actions, model);
   return json(planResponse(run, plan, actions, auto));
 });
 
@@ -901,26 +898,23 @@ route('POST', '/assistant/answer', async (ctx) => {
     throw new HttpError(400, 'invalid', 'That question was already answered.');
   }
 
-  const tz = state.profile.timezone;
   const now = new Date();
-  const { plan: answerPlan } = await planWithLlm(
+  const context = promptContext(state, now);
+  const { plan: answerPlan, model } = await planWithLlm(
     (card.status === 'clash'
       ? `"${card.summary}" clashes with ${card.clash?.title ?? 'something'}. Instead: ${answer}\n`
       : `About "${card.question ?? card.summary}": ${answer}\n`) +
       'Return the plan with ONLY the action(s) that this answer settles. Do not repeat the other changes.',
-    promptContext({
-      tz, now, goals: state.goals, commitments: state.commitments, blocks: state.blocks,
-      romanUrdu: state.profile.language === 'ur-Latn',
-    }),
+    context,
     [
       { role: 'user', content: run.transcript },
-      { role: 'assistant', content: JSON.stringify({ ...original, actions: original.actions }) },
+      { role: 'assistant', content: JSON.stringify(withShortIds(original, context.ids)) },
     ],
   );
 
   // splice the answer's actions in place of the question, dropping repeats of other cards
   const key = (a: Plan['actions'][number]) =>
-    [a.type, a.goal_id, a.session_id, a.commitment_id, a.start_local, a.title?.toLowerCase()].join('|');
+    [a.type, a.goal_id, a.session_id, a.commitment_id, a.reminder_id, a.start_local, a.title?.toLowerCase()].join('|');
   const others = new Set(original.actions.filter((_, i) => i !== index).map(key));
   const fresh = answerPlan.actions.filter((a) => a.type !== 'none' && !others.has(key(a)));
   const actionsIn = [
@@ -934,10 +928,11 @@ route('POST', '/assistant/answer', async (ctx) => {
     reply_tts: answerPlan.reply_tts || original.reply_tts,
     actions: actionsIn,
   };
-  const actions = await resolvePlan(plan, { state, tz, now }, db);
+  const actions = await resolvePlan(plan, { state, now }, db);
   const transcript = `${run.transcript}\n${answer}`.slice(0, 2000);
   await db.update('assistant_runs', `id=eq.${runId}`, { plan, checks: actions, transcript });
-  return json(planResponse({ id: runId, transcript }, plan, actions));
+  const auto = await maybeAutoApply(db, state, runId, actions, model);
+  return json(planResponse({ id: runId, transcript }, plan, actions, auto));
 });
 
 route('POST', '/assistant/apply', async (ctx) => {

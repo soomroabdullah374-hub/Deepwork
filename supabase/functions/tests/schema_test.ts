@@ -26,7 +26,7 @@ Deno.test('plan validation normalises small slips', () => {
     reply_tts: 'ok',
     actions: [
       action({ title: 'Gym', start_local: '2026-10-26 19:00:00', duration_min: 2000, repeat_weekdays: [7, 0, 3] }),
-      action({ type: 'update_rule', goal_id: 'g', rule: { weekdays: [], start_time: '8:30', duration_min: null, lead_min: null } }),
+      action({ type: 'update_rule', goal_id: 'g', rule: { weekdays: [], start_time: '8:30', duration_min: null } }),
       action({ type: 'clarify', question: 'Which day?', options: ['a', 'b', 'c', 'd'] }),
     ],
   });
@@ -49,4 +49,18 @@ Deno.test('plan validation rejects what cannot be repaired', () => {
   assert(!PlanSchema.safeParse({
     reply_language: 'en', reply_text: '', reply_tts: '', actions: [action({ type: 'delete_everything' })],
   }).success);
+});
+
+Deno.test('the newer actions: 0 minutes is an answer, dates may carry a time', () => {
+  const [alerts, goal, call] = PlanSchema.parse({
+    reply_language: 'ur-Latn', reply_text: '', reply_tts: '',
+    actions: [
+      action({ type: 'set_alerts', lead_min: 15, call_lead_min: 0 }),
+      action({ type: 'add_goal', title: 'Python', from_date: '2026-11-01', until_date: '2027-01-15T00:00', rule: { weekdays: [1], start_time: '21:00:00', duration_min: 60 } }),
+      action({ type: 'add_reminder', mode: 'call', start_local: '2026-10-25T18:30', title: ' ' }),
+    ],
+  }).actions;
+  assertEquals([alerts.lead_min, alerts.call_lead_min], [15, 0]);
+  assertEquals([goal.from_date, goal.until_date, goal.rule?.start_time], ['2026-11-01', '2027-01-15', '21:00']);
+  assertEquals([call.mode, call.title, call.focus], ['call', undefined, undefined]);
 });

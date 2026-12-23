@@ -368,6 +368,36 @@ begin
   assert n > 60, format('FAIL F16: only %s free times', n);
   raise notice 'PASS F16: free times reach through tomorrow';
 
+  -- F17: "my class is at 2 from now on": the assistant changes a weekly commitment, and back
+  r := save_commitment('{"title":"Early class","note":"Room 4","weekdays":[0,1,2,3,4,5,6],"start_time":"01:00","duration_min":30,"lead_min":45}');
+  c := (r ->> 'commitment_id')::uuid;
+  select id into v_next from calendar_blocks where commitment_id = c and lower(period) > now() order by lower(period) offset 2 limit 1;
+  update calendar_blocks set period = tstzrange(lower(period) + interval '90 minutes', upper(period) + interval '90 minutes', '[)') where id = v_next;
+  select string_agg(id::text || lower(period), ',' order by lower(period)) into d from calendar_blocks where commitment_id = c;
+  v_run := pg_temp.run(jsonb_build_array(jsonb_build_object('index', 0, 'type', 'update_rule', 'status', 'ok', 'commitment_id', c,
+                                                            'rule', '{"weekdays":[1,3],"start_time":"02:00","duration_min":60}'::jsonb)));
+  r := assistant_apply(v_run, array[0]);
+  assert r -> 'applied' -> 0 ->> 'id' = c::text, format('FAIL F17: %s', r);
+  assert (select title = 'Early class' and note = 'Room 4' and lead_min = 45 and weekdays = '{1,3}' and start_time = '02:00' and duration_min = 60
+            from commitments where id = c), 'FAIL F17: the commitment';
+  assert (select count(*) >= 3 and bool_and((lower(period) at time zone 'Asia/Karachi')::time = '02:00'
+                                            and extract(dow from lower(period) at time zone 'Asia/Karachi') in (1, 3)
+                                            and upper(period) - lower(period) = interval '1 hour')
+            from calendar_blocks where commitment_id = c and lower(period) > now()), 'FAIL F17: its coming days';
+  perform assistant_undo(v_run);
+  assert (select weekdays = '{0,1,2,3,4,5,6}' and start_time = '01:00' and duration_min = 30 from commitments where id = c), 'FAIL F17: undo the commitment';
+  assert d = (select string_agg(id::text || lower(period), ',' order by lower(period)) from calendar_blocks where commitment_id = c), 'FAIL F17: undo its days';
+  -- a clash changes nothing
+  perform save_commitment('{"title":"Sehri","weekdays":[3],"start_time":"02:30","duration_min":20}');
+  v_run := pg_temp.run(jsonb_build_array(jsonb_build_object('index', 0, 'type', 'update_rule', 'status', 'ok', 'commitment_id', c, 'rule', '{"start_time":"02:15"}'::jsonb)));
+  begin
+    perform assistant_apply(v_run, array[0]);
+    raise exception 'FAIL F17: it was booked over something else';
+  exception when exclusion_violation then null;
+  end;
+  assert (select start_time = '01:00' from commitments where id = c), 'FAIL F17: half a change stayed';
+  raise notice 'PASS F17: the assistant gives a weekly commitment new days or another time, and takes it back';
+
   -- one-offs of long ago are no longer sent to the phone; their sessions stay in the calendar
   insert into commitments (title, focus, start_time, duration_min, one_off_date) values ('Long ago', true, '10:00', 30, v_today - 60);
   s := app_state(now() - interval '7 days', now() + interval '14 days');
