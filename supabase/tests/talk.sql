@@ -1,11 +1,13 @@
 -- What people say on a call, against the deployed API with the real AI: their plan read out,
 -- an item moved, "call me at ten", a note, a whole goal, "I took it". Typed here instead of spoken.
+-- And what they type to the assistant one after another: chat() below.
 --
 -- Run one part at a time (each a call of its own, under a minute; the free AI plan allows
--- about two turns a minute):   select * from pg_temp.talk(1);
+-- about two turns a minute):   select * from pg_temp.talk(1);   parts 1 to 6
+--                              select * from pg_temp.chat(1);   parts 1 and 2
 --
--- Each part makes a throwaway account with a class every day at 14:00 and a goal every day at
--- 20:00, talks, checks the plan afterwards and deletes the account.
+-- Each part makes a throwaway account (for a call with a class every day at 14:00 and a goal every
+-- day at 20:00), talks, checks the plan afterwards and deletes the account.
 
 create or replace function pg_temp.j(p text) returns jsonb language plpgsql immutable as $$
 begin return p::jsonb; exception when others then return null; end $$;
@@ -120,6 +122,73 @@ begin
 
   r := pg_temp.call('DELETE', '/account', v_jwt);
   said := 'account deleted'; ok := r.status = 200; status := r.status; ms := null; answer := null; action := null; plan := null; return next;
+end $$;
+
+-- The assistant's page: a sentence goes on from the plan on the screen, and only the yes saves it.
+create or replace function pg_temp.chat(p_part int)
+returns table (said text, ok boolean, status int, ms int, answer text, cards text[])
+language plpgsql as $$
+declare
+  v_jwt   text;
+  v_run   text;
+  v_all   jsonb;
+  v_turns jsonb := case p_part
+    when 1 then '[{"say": "Gym tomorrow at 7 pm for an hour", "cards": ["Gym 19:00"]},
+                  {"say": "No, make it 8", "cards": ["Gym 20:00"]},
+                  {"say": "Yes, and remind me to buy milk tomorrow at 5 pm", "cards": ["Gym 20:00", "%milk% 17:00"]}]'
+    else        '[{"say": "Kal shaam 7 baje gym hai, ek ghante ka", "cards": ["%gym% 19:00"]},
+                  {"say": "aur kal dopahar 3 baje doctor ke paas jana hai, aadha ghanta", "cards": ["%gym% 19:00", "%do_tor% 15:00"]},
+                  {"say": "gym rehne do", "cards": ["%do_tor% 15:00"]}]' end;
+  t       jsonb;
+  t0      timestamptz;
+  r       extensions.http_response;
+  b       jsonb;
+begin
+  perform extensions.http_set_curlopt('CURLOPT_TIMEOUT_MS', '50000');
+  r := pg_temp.call('POST', '/auth/sign-up', '', jsonb_build_object('email', 'talk-' || encode(extensions.gen_random_bytes(5), 'hex') || '@example.com',
+         'password', encode(extensions.gen_random_bytes(18), 'hex'), 'name', 'Abdullah'));
+  v_jwt := pg_temp.j(r.content) ->> 'jwt';
+  if v_jwt is null then said := 'sign up'; ok := false; status := r.status; answer := left(r.content, 200); return next; return; end if;
+
+  begin
+    perform pg_temp.call('GET', '/state', v_jwt);
+    perform pg_temp.call('PATCH', '/profile', v_jwt, jsonb_build_object('language', case when p_part = 1 then 'en' else 'ur-Latn' end));
+
+    for t in select value from jsonb_array_elements(v_turns) loop
+      t0 := clock_timestamp();
+      r := pg_temp.call('POST', '/assistant/plan', v_jwt, jsonb_strip_nulls(jsonb_build_object('text', t ->> 'say', 'run_id', v_run)));
+      b := pg_temp.j(r.content);
+      said := t ->> 'say'; status := r.status; ms := (extract(epoch from clock_timestamp() - t0) * 1000)::int;
+      answer := coalesce(b ->> 'reply_text', left(r.content, 200));
+      v_run := coalesce(b ->> 'run_id', v_run);
+      v_all := (select jsonb_agg(x -> 'index') from jsonb_array_elements(b -> 'actions') x where x ->> 'status' = 'ok');
+      cards := array(select coalesce(x ->> 'title', x ->> 'summary') || ' ' || coalesce(x ->> 'local_start_time', to_char((x ->> 'starts_at')::timestamptz at time zone 'Asia/Karachi', 'HH24:MI'), '?')
+                       from jsonb_array_elements(b -> 'actions') x);
+      ok := r.status = 200 and cardinality(cards) = jsonb_array_length(t -> 'cards')
+            and not exists (select 1 from jsonb_array_elements_text(t -> 'cards') want where not exists (select 1 from unnest(cards) c where c ilike want));
+      return next;
+    end loop;
+
+    said := '(nothing is saved before the yes)'; ms := null; answer := null;
+    b := pg_temp.j((pg_temp.call('GET', '/state', v_jwt)).content);
+    cards := array(select x ->> 'title' from jsonb_array_elements((b -> 'blocks') || (b -> 'reminders')) x);
+    ok := cards = '{}';
+    return next;
+
+    r := pg_temp.call('POST', '/assistant/apply', v_jwt, jsonb_build_object('run_id', v_run, 'indexes', v_all));
+    b := pg_temp.j((pg_temp.call('GET', '/state', v_jwt)).content);
+    said := '(yes)'; status := r.status; answer := left(r.content, 160);
+    cards := array(select (x ->> 'title') || ' ' || to_char((x ->> 'starts_at')::timestamptz at time zone 'Asia/Karachi', 'HH24:MI') from jsonb_array_elements(b -> 'blocks') x)
+          || array(select (x ->> 'title') || ' ' || left(x ->> 'at_time', 5) from jsonb_array_elements(b -> 'reminders') x);
+    ok := r.status = 200 and cardinality(cards) = jsonb_array_length(t -> 'cards')
+          and not exists (select 1 from jsonb_array_elements_text(t -> 'cards') want where not exists (select 1 from unnest(cards) c where c ilike want));
+    return next;
+  exception when others then
+    said := coalesce(said, '') || ' (stopped)'; ok := false; answer := sqlerrm; return next;
+  end;
+
+  r := pg_temp.call('DELETE', '/account', v_jwt);
+  said := 'account deleted'; ok := r.status = 200; status := r.status; ms := null; answer := null; cards := null; return next;
 end $$;
 
 select * from pg_temp.talk(1);

@@ -1,7 +1,7 @@
 -- The assistant's exam (EVAL_CASES in supabase/functions/_shared/assistant/eval.ts; the first
--- 40 come from 02_Prompts/ASSISTANT_SYSTEM_PROMPT.md), run against the deployed API. Paste the
--- whole file into the Supabase SQL editor. It answers with one row: how many cases passed, and
--- the failures.
+-- 40 come from 02_Prompts/ASSISTANT_SYSTEM_PROMPT.md, the last 9 go on from a sentence before),
+-- run against the deployed API. Paste the whole file into the Supabase SQL editor. It answers
+-- with one row: how many cases passed, and the failures.
 --
 -- The eval makes real model calls, so the API accepts it only with this project's cron
 -- secret, read from Vault here (it never leaves the database). Cases go in small batches so
@@ -17,7 +17,7 @@ exception when others then
   return null;
 end $$;
 
-create or replace function pg_temp.assistant_eval(p_first int default 1, p_last int default 63, p_batch int default 4)
+create or replace function pg_temp.assistant_eval(p_first int default 1, p_last int default 72, p_batch int default 4)
 returns table (n int, pass boolean, utterance text, expected jsonb, got jsonb, note text)
 language plpgsql as $$
 declare
@@ -65,4 +65,4 @@ select count(*) filter (where pass) as passed,
        count(*) as total,
        jsonb_agg(jsonb_build_object('n', n, 'said', utterance, 'expected', expected, 'got', got, 'note', note)
                  order by n) filter (where not pass) as failures
-  from pg_temp.assistant_eval(1, 63);
+  from pg_temp.assistant_eval(1, 72);
