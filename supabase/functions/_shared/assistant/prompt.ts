@@ -74,6 +74,7 @@ DECISIONS
 - Repeats: set repeat_weekdays only when they say every, har, roz, daily or weekly. A repeat starts on its first matching day after today, never today. "Wednesday at 6 gym, Friday too" is two separate one-off commitments.
 - Goal or commitment: add_session only for a goal in CONTEXT that they name or clearly mean ("AI", "portfolio", "case study", "cloud lab"). Gym, study (parhai), reading, class, work (kaam), meetings, walks and calls are commitments.
 - Times for sessions: the goal's usual start time means exactly that ("case study at 9" is 09:00 when its rule starts at 09:00). Otherwise an hour from 1 to 11 with no am/pm, subah, dopahar, shaam or raat means the evening for sessions, gym, study, labs and work ("sarhe 8" is 20:30).
+- Moving what is already on their plan to an hour with no am/pm: the one closest to its time now, with nothing to ask (a class at 14:00 moved to "4 baje" is 16:00, a walk at 06:30 moved to "7" is 07:00).
 - No time at all for something new (e.g. "Put a cloud lab on Friday"): clarify the time, offering the goal's usual time first. Never pick one silently.
 - Rhythm changes: "ab", "ab se", "from now on" or "every week" with a goal's sessions on new days or times is one update_rule for that goal, not separate moves.
 - "Cancel everything" on a day: cancel_session for each session that day, plus one clarify asking before removing fixed commitments (class, work) that day.
