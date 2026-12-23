@@ -714,6 +714,50 @@ def restart() -> None:
     remove(item)
 
 
+@part('“Call back” on a missed call, app closed', 'asleep')
+def call_back() -> None:
+    item = remind('Phone Bilal', next_minute(150), lead=0, call='At its time')
+    p.close_app()
+    p.sleep()
+    rang = item.hear('call', 'rang', item.start, 0)
+    p.hear(item.log('call', 'missed'), rang.at, 75)
+    p.wake()
+    check(shade_button('Missed call from DeepWork', 'Call back'), 'the note about the missed call has the button "Call back"')
+    p.wait('End call', timeout=45)
+    time.sleep(1)
+    p.shot('called-back')
+    check(p.sees(item.name) and p.sees('Done'), f'the call opens and says what it is about: {p.words(300)}')
+    p.hear(item.log('call', 'answered'), rang.at, 10)
+    group = f'{item.key}@{round(item.start / 60)}'
+    check(until(lambda: group in (p.memory('answered') or {}), 5), 'it counts as answered, so nothing rings a second time')
+    p.tap('Done')
+    call_over()
+    remove(item)
+
+
+@part('The phone holds its alarm back: the server makes it ring', 'asleep')
+def backup() -> None:
+    """What some makers do to closed apps. Here nobody listens when the alarm goes off, so only the server's push is left."""
+    item = remind('Water the plants', next_minute(200), lead=0, call='At its time')
+    time.sleep(4)  # the app tells the server when
+    receiver = f'{APP}/expo.modules.deepworkcall.AlarmReceiver'
+    p.close_app()
+    p.sleep()
+    say(sh(f'su 0 pm disable {receiver}').strip())
+    try:
+        rang = item.hear('call', 'rang push', item.start, 0, more=80)
+        check(rang.at - item.start < 65, f'it rang {rang.at - item.start:.0f} s after its time, called by the server')
+        p.wait('Answer', timeout=10)
+        p.shot('rang-by-push')
+        check(p.sees(item.name), f'it says what for: {p.words(200)}')
+        p.tap('Decline')
+        p.hear(item.log('call', 'declined'), rang.at, 10)
+    finally:
+        sh(f'su 0 pm enable {receiver}')
+        p.wake()
+    remove(item)
+
+
 @part('Added at the last minute: it rings when it starts', 'calls')
 def late() -> None:
     """Too late for 30 and 15 minutes before. Nothing on the schedule starts without a call."""

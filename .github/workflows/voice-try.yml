@@ -20,8 +20,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { api: 30, group: 'asleep', only: 'buttons,restart,timer_end' }
-          - { api: 34, group: 'asleep', only: 'buttons,restart,timer_end' }
+          - { api: 30, group: 'asleep', only: 'backup,call_back' }
+          - { api: 34, group: 'asleep', only: 'backup,call_back' }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache/restore@v4
