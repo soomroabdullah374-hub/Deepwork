@@ -3,9 +3,11 @@
 
     python3 scripts/phone/run.py --apk deepwork.apk --out out [--group calls] [--only test_call,missed]
 
-The groups run on phones of their own, side by side: "calls" (calls in every situation),
-"asleep" (the app closed, the phone locked, sleeping or restarted) and "life" (everyday use:
-goals, the schedule, the timer, the assistant, no internet, Roman Urdu).
+The groups run on phones of their own, side by side: "usual" (the promise itself: no goal,
+something on the schedule and a reminder, a notification 30 and a call 15 minutes before, on
+every Android), "calls" (calls in every situation), "asleep" (the app closed, the phone
+locked, sleeping or restarted) and "life" (everyday use: goals, the schedule, the timer, the
+assistant, no internet, Roman Urdu).
 
 It talks to the real server, with an account the app makes for itself. The last part deletes
 that account through the app's own settings. Pictures and logs land in the output folder.
@@ -22,6 +24,7 @@ import time
 import traceback
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from phone import APP, SYSTEM_UI, Failed, Line, Node, Phone, adb, sh, until
@@ -30,6 +33,8 @@ p: Phone
 RESULTS: list[dict] = []
 CALL_SCREEN = 'CallActivity'
 KARACHI = 5 * 3600  # the time zone of the virtual phone
+BOTH = (30, 34)  # Android 11, what a Vivo Y51 runs, and Android 14
+EVERY = ()
 
 
 @dataclass
@@ -44,7 +49,7 @@ class Part:
 PARTS: list[Part] = []
 
 
-def part(title: str, group: str = '', apis: tuple[int, ...] = ()):
+def part(title: str, group: str = '', apis: tuple[int, ...] = BOTH):
     def add(fn: Callable[[], None]):
         PARTS.append(Part(fn.__name__, title, group, apis, fn))
         return fn
@@ -131,7 +136,8 @@ def on_time(line: Line, due: float, what: str, most: float = 5) -> None:
 
 
 def words(what: str | re.Pattern) -> re.Pattern:
-    return re.compile(what) if isinstance(what, str) else what
+    """Small headings are drawn in capitals."""
+    return re.compile(what, re.I) if isinstance(what, str) else what
 
 
 def shows(what: str | re.Pattern, timeout: float = 15) -> bool:
@@ -162,25 +168,39 @@ def push(button: str, timeout: float = 25) -> None:
 
 @dataclass
 class Item:
-    """Something on the calendar, made through the app's own form."""
+    """Something on the schedule or a reminder, made through the app's own form."""
 
     name: str
     start: float
-    lead: int
-    call: int
-    block: str
+    lead: int | None  # minutes before; None: no notification before it
+    call: int | None  # minutes before, 0: at its time; None: no call at all
+    key: str  # how the phone's alarms are named: the block, or custom:<reminder>
     since: float
 
-    def log(self, kind: str, what: str) -> str:
-        """Matches the line the ringing engine logs about it."""
-        return rf'^{kind} \S*{self.block}\S*: {what}'
+    def log(self, which: str, what: str, minutes: int | None = None) -> str:
+        """Matches the line the ringing engine logs about its "lead", "call" or "start"."""
+        before = '' if minutes is None else rf':{minutes}(?!\d)'
+        return rf'^\w+ {which}:{re.escape(self.key)}@\d+{before}\S*: {what}'
 
-    def hear(self, kind: str, what: str, due: float, more: float = 45) -> Line:
-        return p.hear(self.log(kind, what), self.since, left(due, more))
+    def hear(self, which: str, what: str, due: float, minutes: int | None = None, more: float = 45) -> Line:
+        return p.hear(self.log(which, what, minutes), self.since, left(due, more))
+
+    def alarms(self) -> list[dict]:
+        return [a for a in p.plan() if (a.get('group') or '').startswith(f'{self.key}@')]
 
     def planned(self) -> dict[str, float]:
-        """When the phone will do what for it."""
-        return {a['kind']: a['at'] / 1000 for a in p.plan() if a.get('block_id') == self.block}
+        """When the phone will do what for it: its "lead", "call" and "start"."""
+        return {k: a['at'] / 1000 for a in self.alarms() if (k := a['id'].split(':')[0]) in ('lead', 'call', 'start') and not a.get('unless_called')}
+
+    def standby(self) -> float | None:
+        """The call at its time, for when none has rung before."""
+        return next((a['at'] / 1000 for a in self.alarms() if a.get('unless_called')), None)
+
+    def rings(self, since: float = 0) -> list[Line]:
+        return p.heard(self.log('call', 'rang'), max(since, self.since))
+
+
+MADE: list[Item] = []  # still on the phone
 
 
 def set_time(at: float) -> None:
@@ -190,23 +210,53 @@ def set_time(at: float) -> None:
     p.gone('Type it')
 
 
-def set_minutes(tile: str, minutes: int) -> None:
-    """The reminder and call tiles: so long before, or off."""
-    p.press(re.compile(rf'^{tile} (\d|Off)'))
+def set_minutes(tile: str, choice: int | str) -> None:
+    """The notification and call tiles: so many minutes before, or one of the choices ("Off", "At its time")."""
+    p.press(re.compile(rf'^{tile} (\d|Off|At)'))
     p.wait('Or type it')
-    if minutes:
-        p.fill('Or type it', f'{minutes} min')
-        p.tap(f'Use {minutes} min')
+    if isinstance(choice, int):
+        p.fill('Or type it', f'{choice} min')
+        p.tap(f'Use {choice} min')
     else:
-        p.tap('Off')
+        p.tap(choice)
     p.gone('Or type it')
 
 
-def book(name: str, start_in: float, lead: int, call: int, focus: bool = True) -> Item:
-    """Puts something on the calendar that starts in about so many seconds."""
+def usual_times() -> None:
+    """Nobody touched the two tiles: they say what applies to everything."""
+    p.scroll_to(re.compile('^Notification '))
+    check(p.sees('Notification 30 min, before') and p.sees('Call 15 min, before'), 'the form offers 30 and 15 minutes before by itself')
+
+
+def made(name: str, start: float, lead: int | None, call: int | None, since: float) -> Item:
+    """It is saved: finds it in the phone's plan and compares what is set there."""
+    mine = until(lambda: next((a for a in p.plan() if a['id'].startswith('start:') and name in a['title'] and a['at'] == start * 1000), None), 25)
+    if not mine:
+        raise Failed(f'"{name}" was saved but the phone plans nothing for it: {[(a["id"], a["title"]) for a in p.plan()][:12]}')
+    item = Item(name, start, lead, call, mine['group'].rsplit('@', 1)[0], since)
+    MADE.append(item)
+    wanted = {'start': start}
+    if lead:
+        wanted['lead'] = start - lead * 60
+    if call is not None:
+        wanted['call'] = start - call * 60
+    wanted = {k: at for k, at in wanted.items() if at > p.now()}  # too late for the others
+    planned, standby = item.planned(), item.standby()
+    ids = [a['id'] for a in item.alarms()]
+    set_on_phone = until(lambda: set(ids) <= set(p.memory('armed') or {}), 10)
+    check(
+        planned == wanted and set_on_phone and standby == (start if call else None),
+        f'"{name}" is set on the phone: ' + ', '.join(f'{k} {stamp(at)}' for k, at in sorted(planned.items(), key=lambda x: x[1]))
+        + (f', and a call at {stamp(standby)} if none rang before' if standby else ''),
+    )
+    return item
+
+
+def book(name: str, start_in: float, lead: int | None = None, call: int | None = None, focus: bool = True) -> Item:
+    """Puts something on the schedule that starts in about so many seconds. Times left out stay as they are, 0 is off."""
     since = p.now()
     p.open(f"deepwork://commitment?date={time.strftime('%Y-%m-%d', local(since + start_in + 60))}")
-    p.wait('Add a commitment', timeout=30)
+    p.wait('Add to your schedule', timeout=30)
     p.fill('Name', name)
     if focus:
         p.press('Deep work with a timer')
@@ -214,33 +264,53 @@ def book(name: str, start_in: float, lead: int, call: int, focus: bool = True) -
     p.wait('When does it start?')
     start = next_minute(start_in)
     set_time(start)
-    set_minutes('Reminder', lead)
-    set_minutes('Call', call)
+    if lead is None and call is None:
+        usual_times()
+    if lead is not None:
+        set_minutes('Notification', lead or 'Off')
+    if call is not None:
+        set_minutes('Call', call or 'Off')
     if not finds('^No clash'):
         raise Failed(f'"{name}" can not be saved. On screen: {p.words()}')
-    push('Save commitment')
-    p.gone('Save commitment', timeout=30)
-    mine = until(lambda: next((a for a in p.plan() if name in a['title'] and a.get('starts_at') == start * 1000), None), 20)
-    if not mine:
-        raise Failed(f'"{name}" was saved but the phone plans nothing for it')
-    item = Item(name, start, lead, call, mine['block_id'], since)
-    planned = item.planned()
-    wanted = {'start': start, **({'lead': start - lead * 60} if lead else {}), **({'call': start - call * 60} if call else {})}
-    armed = p.memory('armed') or {}
-    set_on_phone = all(any(item.block in x and x.startswith(f'{kind}:') for x in armed) for kind in wanted)
-    check(
-        all(abs(planned.get(k, 0) - at) < 1 for k, at in wanted.items()) and set_on_phone,
-        f'"{name}" is set on the phone: ' + ', '.join(f'{k} {stamp(at)}' for k, at in sorted(planned.items(), key=lambda x: x[1])),
-    )
-    return item
+    p.shot(f'form-{name.split()[0].lower()}')
+    push('Add to schedule')
+    p.gone('Add to schedule', timeout=30)
+    return made(name, start, (30 if lead is None else lead) or None, (15 if call is None else call) or None, since)
+
+
+def remind(name: str, at: float, lead: int | None = None, call: int | str | None = None) -> Item:
+    """Sets a reminder. Times left out stay as they are; a call can be "At its time" or "Off"."""
+    since = p.now()
+    p.open('deepwork://reminder')
+    p.wait('New reminder', timeout=20)
+    p.fill('What', name)
+    p.press(re.compile('^Time '))
+    p.wait('At what time?')
+    set_time(at)
+    if lead is None and call is None:
+        usual_times()
+    if lead is not None:
+        set_minutes('Notification', lead or 'Off')
+    if call is not None:
+        set_minutes('Call', call)
+    p.shot(f'reminder-{name.split()[0].lower()}')
+    push('Set reminder')
+    p.gone('Set reminder', timeout=25)
+    return made(name, at, (30 if lead is None else lead) or None, {None: 15, 'Off': None, 'At its time': 0}.get(call, call), since)
 
 
 def remove(item: Item) -> None:
     """Deletes it again, so that nothing more comes for it."""
-    p.open(f'deepwork://item/{item.block}')
-    p.press('Delete it')
-    p.tap('Delete')
-    gone = until(lambda: not item.planned(), 20)
+    if item.key.startswith('custom:'):
+        p.open(f"deepwork://reminder?id={item.key.removeprefix('custom:')}")
+        p.press('Delete reminder')
+    else:
+        p.open(f'deepwork://item/{item.key}')
+        p.press('Delete it')
+        p.tap('Delete')
+    gone = until(lambda: not item.alarms(), 20)
+    if item in MADE:
+        MADE.remove(item)
     check(gone, f'deleting "{item.name}" also takes it off the phone')
 
 
@@ -293,6 +363,16 @@ def talking(*buttons: str) -> None:
 
 def call_over(timeout: float = 45) -> None:
     check(until(lambda: CALL_SCREEN not in p.front(), timeout), 'the call closes by itself')
+
+
+def deep_asleep() -> None:
+    said = p.doze()
+    check('forced in to deep idle' in said and not p.awake(), f'the screen is off and Android in its deepest sleep ({said})')
+
+
+def lies_over(text: str) -> list[str]:
+    """What the phone itself shows over the screen with this text. The small icons beside the clock only have a label."""
+    return [n.text for n in p.nodes() if n.app == SYSTEM_UI and text.lower() in n.text.lower()]
 
 
 def dark_edges(what: str) -> None:
@@ -362,8 +442,7 @@ def test_call() -> None:
     p.shot('call-ringing')
     dark_edges('the ringing screen')
     check(p.sees('This is how your calls look.'), 'it says what the call is about')
-    over = p.words(system=True)
-    check('calling' not in over, f'no banner lies over it ({over[:120]})')
+    check(not lies_over('calling') and not lies_over('Decline'), f'no banner lies over it ({p.words(120, system=True)})')
     check(not p.heard('no_screen', since), 'the engine saw its screen come up')
     p.tap('Answer')
     answered = p.hear(r'answered', since, 10).at
@@ -408,11 +487,101 @@ def in_use() -> None:
     check(until(lambda: CALL_SCREEN in p.front(), 4), 'with DeepWork open the ringing screen comes at once')
     time.sleep(2)
     p.shot('call-inside-app')
-    over = p.words(system=True)
-    check('calling' not in over, f'no banner lies over it ({over[:120]})')
+    check(not lies_over('calling') and not lies_over('Decline'), f'no banner lies over it ({p.words(120, system=True)})')
     p.tap('Decline')
     p.hear(r'^test test-\S+: declined', since, 10)
     check(until(lambda: CALL_SCREEN not in p.front(), 8), 'Decline closes it')
+
+
+@part('No goal: a notification 30 and a call 15 minutes before, app closed, phone locked and asleep', 'usual', EVERY)
+def usual() -> None:
+    """The promise itself, with the times nobody has touched: one thing on the schedule, one reminder three minutes later.
+
+    Some of the phones have no internet from then on: nothing but the phone itself can remind.
+    """
+    alone = p.api in (31, 34)
+    p.open('deepwork://settings')
+    check(finds('^Notification, 30 min before') and finds('^Call, 15 min before'), 'the settings of a new account: 30 and 15 minutes before')
+    p.shot('usual-settings')
+    item = book('Maths class', 33.5 * 60, focus=False)
+    own = remind('Take the medicine', item.start + 180)
+    state = p.saved('state')['state']
+    check(state['goals'] == [], f"there is no goal, only {len(state['commitments'])} thing on the schedule and {len(state['reminders'])} reminder")
+    p.open('deepwork://today')
+    time.sleep(1.5)
+    p.shot('usual-today')
+    since = p.now()
+    sh('locksettings set-pin 1234')
+    try:
+        if alone:
+            p.internet(False)
+            check(not p.online(), 'and no internet from now on')
+        p.close_app()
+        deep_asleep()
+        check(p.locked() and not p.alive(), 'the phone is locked and the app closed')
+
+        for x in (item, own):
+            due = x.start - 30 * 60
+            on_time(x.hear('lead', 'shown', due, 30), due, f'the notification about "{x.name}"')
+            check(f'{x.name} in 30 min' in p.notes(), f'the notifications: {p.notes()}')
+
+        due = item.start - 15 * 60
+        rang = item.hear('call', 'rang', due, 15)
+        on_time(rang, due, f'the call about "{item.name}"')
+        check(until(p.awake, 6), 'the call turns the screen on')
+        check(until(lambda: CALL_SCREEN in p.front(), 6), 'the ringing screen lies over the lock screen')
+        p.wait('Answer', timeout=10)
+        p.shot('usual-ringing')
+        check(p.sees(item.name) and p.sees(re.compile('in 15 min')), f'it says what for: {p.words(200)}')
+        talking('OK', 'Again in 10 min', 'Not today')
+        time.sleep(1)
+        p.shot('usual-talking')
+        p.tap('OK')
+        call_over()
+        check(p.locked(), 'the phone is still locked after the call')
+        say('the app is closed again' if p.close_app(must=False) else 'the app stays in memory')
+        deep_asleep()
+
+        due = own.start - 15 * 60
+        rang = own.hear('call', 'rang', due, 15)
+        on_time(rang, due, f'the call about "{own.name}"')
+        p.wait('Answer', timeout=10)
+        p.shot('usual-ringing-reminder')
+        check(p.sees(own.name), f'it says what for: {p.words(200)}')
+        gone = p.hear(own.log('call', 'missed'), rang.at, 75)
+        check(until(lambda: 'Missed call from DeepWork' in p.notes(), 5), f'nobody answered: {p.notes()}')
+        deep_asleep()
+        again = p.hear(own.log('call', 'rang'), gone.at + 20, 330)
+        check(285 < again.at - gone.at < 315, f'it calls a second time {again.at - gone.at:.0f} s later')
+        p.wait('Decline', timeout=10)
+        p.tap('Decline')
+        p.hear(own.log('call', 'declined'), again.at, 10)
+        deep_asleep()
+
+        for x in (item, own):
+            on_time(x.hear('start', 'shown', x.start), x.start, f'"It\'s time: {x.name}"')
+            check(f"It's time: {x.name}" in p.notes(), f'the notifications: {p.notes()}')
+        time.sleep(20)
+        check(len(item.rings()) == 1 and len(own.rings()) == 2, f'no call too many: {[x.text for x in [*item.rings(), *own.rings()]]}')
+    finally:
+        p.undoze()
+        p.wake('1234')
+        sh('locksettings clear --old 1234')
+        p.wake()
+        if alone:
+            p.internet(True)
+    p.home()
+    p.u2.open_notification()
+    time.sleep(1)
+    p.shot('usual-notes')
+    check(shade_button(f"It's time: {own.name}", 'Done'), 'the reminder has the button "Done"')
+    check(told('Marked as done', since), 'the phone confirms it')
+    close_shade()
+    p.open(f'deepwork://item/{item.key}')
+    check(finds('^What your phone did$'), 'the page of the class tells what the phone did')
+    p.shot('usual-what-it-did')
+    remove(own)
+    remove(item)
 
 
 @part('A session comes up: app closed, phone locked with a PIN and asleep', 'asleep')
@@ -422,8 +591,8 @@ def locked() -> None:
     sh('locksettings set-pin 1234')
     try:
         p.close_app()
-        say(f'Doze: {p.doze()}')
-        check(p.locked() and not p.awake(), 'the phone is locked and its screen is off')
+        deep_asleep()
+        check(p.locked(), 'the phone is locked')
         lead = item.hear('lead', 'shown', item.start - 180)
         on_time(lead, item.start - 180, 'the reminder')
         rang = item.hear('call', 'rang', item.start - 60)
@@ -437,7 +606,7 @@ def locked() -> None:
         p.shot('locked-talking')
         p.tap('10 min later')
         call_over()
-        item.hear('call', 'ended', p.now(), 5)
+        item.hear('call', 'ended', p.now(), more=5)
         check(p.locked(), 'the phone is still locked after the call')
         p.shot('locked-after')
     finally:
@@ -449,7 +618,7 @@ def locked() -> None:
     p.open('deepwork://today')
     check(finds(rf'^{item.name}, {hm(moved)}'), f'Today shows the new time {hm(moved)}')
     p.shot('moved-by-the-call')
-    check(abs(item.planned().get('start', 0) - moved) < 1, 'and the phone is set for the new time')
+    check(until(lambda: item.planned().get('start') == moved, 15), 'and the phone is set for the new time')
     remove(item)
 
 
@@ -473,6 +642,7 @@ def missed() -> None:
     p.sleep()
     again = p.hear(item.log('call', 'rang'), gone.at + 20, 330)
     check(285 < again.at - gone.at < 315, f'the second call comes {again.at - gone.at:.0f} s after the first one ended')
+    check(not p.heard(item.log('call', 'rang', 0), item.since), 'and none in between: the first one was the call about it')
     p.wait('Decline', timeout=10)
     p.shot('second-call')
     p.tap('Decline')
@@ -480,7 +650,7 @@ def missed() -> None:
     p.wake()
     p.u2.open_notification()
     p.tap(re.compile("^It's time: Gym"))
-    check(shows('^Gym$', 40) and finds('^This commitment$'), f'tapping a note opens the closed app on the right page: {p.words(200)}')
+    check(shows('^Gym$', 40) and finds('^On your schedule$'), f'tapping a note opens the closed app on the right page: {p.words(200)}')
     p.shot('opened-by-the-note')
     remove(item)
 
@@ -506,7 +676,7 @@ def buttons() -> None:
     check(note and hm(moved) in note, f'the phone confirms it: {note}')
     close_shade()
     # the app stays closed: a sync in the background works out the new times
-    there = until(lambda: f'start:{item.block}@{round(moved / 60)}' in [a['id'] for a in p.plan()], 60, 1)
+    there = until(lambda: item.planned().get('start') == moved, 60, 1)
     check(there, 'the new times are planned without opening the app')
     time.sleep(max(0, item.start + 15 - p.now()))
     old = p.heard(item.log('(call|start)', '(rang|shown)'), item.start - 90)
@@ -542,28 +712,51 @@ def restart() -> None:
     remove(item)
 
 
-@part('Calls that tell the schedule, and “call me at …”', 'calls')
+@part('Added at the last minute: it rings when it starts', 'calls')
+def late() -> None:
+    """Too late for 30 and 15 minutes before. Nothing on the schedule starts without a call."""
+    item = book('Doctor visit', 170, focus=False)
+    p.close_app()
+    p.sleep()
+    rang = item.hear('call', 'rang', item.start, 0)
+    on_time(rang, item.start, 'the call')
+    on_time(item.hear('start', 'shown', item.start), item.start, 'and "It\'s time"')
+    p.wait('Answer', timeout=10)
+    p.shot('late-call')
+    check(p.sees(item.name), f'it says what for: {p.words(200)}')
+    p.tap('Decline')
+    p.hear(item.log('call', 'declined'), rang.at, 10)
+    p.wake()
+    remove(item)
+
+
+@part('“Call me and tell me my schedule”, said to the assistant', 'calls')
+def call_me() -> None:
+    evening = book('Evening study', 3 * 3600)
+    ask('Call me and tell me my schedule')
+    since = p.now()
+    check(until(lambda: CALL_SCREEN in p.front(), 30), f'the phone rings by itself, {p.now() - since:.0f} s after the question')
+    p.hear(r'^daily_call now-\S+: rang', since - 5, 15)
+    p.shot('assistant-rings')
+    talking('OK')
+    check(shows(evening.name, 6), f'the call shows the plan it reads out: {p.words(400)}')
+    p.shot('assistant-call-talking')
+    p.tap('OK')
+    call_over()
+    remove(evening)
+
+
+@part('A daily call with the schedule, and “call me at …”', 'calls')
 def schedule_call() -> None:
     evening = book('Evening study', 3600, lead=0, call=0)
     p.open('deepwork://settings')
     p.press(re.compile('^Daily call'))
     p.wait('When should I call you?')
-    daily = next_minute(190)
+    daily = next_minute(210)
     set_time(daily)
     check(shows(rf'DeepWork calls you at {hm(daily)}', 8), 'the daily call is confirmed')
-    p.open('deepwork://reminder')
-    p.wait('New reminder', timeout=20)
-    p.fill('What', 'Call the dentist')
-    p.tap('Call me')
-    p.press(re.compile('^Time '))
-    p.wait('At what time?')
-    own = daily + 180
-    set_time(own)
-    p.shot('own-reminder')
-    push('Set reminder')
-    p.gone('Set reminder', timeout=25)
-    kinds = until(lambda: {a['kind']: a['at'] / 1000 for a in p.plan() if a['kind'] in ('daily_call', 'custom_call') and a['at'] / 1000 in (daily, own)}, 15) or {}
-    check(kinds == {'daily_call': daily, 'custom_call': own}, 'both calls are set on the phone: ' + ', '.join(f'{k} {stamp(v)}' for k, v in kinds.items()))
+    own = remind('Call the dentist', daily + 180, lead=0, call='At its time')
+    check(any(a['kind'] == 'daily_call' and a['at'] == daily * 1000 for a in p.plan()), f'the daily call is set on the phone: {stamp(daily)}')
     since = p.now()
     p.close_app()
     p.sleep()
@@ -579,16 +772,17 @@ def schedule_call() -> None:
     call_over()
 
     p.sleep()
-    rang = p.hear(r'^custom_call custom:\S+: rang', since, left(own))
-    on_time(rang, own, 'your own call')
+    rang = own.hear('call', 'rang', own.start, 0)
+    on_time(rang, own.start, 'your own call')
     p.wait('Answer', timeout=10)
-    check(p.sees('Call the dentist'), f'it says what for: {p.words(200)}')
+    check(p.sees(own.name), f'it says what for: {p.words(200)}')
     p.shot('own-call-ringing')
     talking('Done', 'Again in 10 min')
     p.shot('own-call-talking')
     p.tap('Done')
     call_over()
     p.wake()
+    remove(own)
     remove(evening)
 
 
@@ -623,14 +817,14 @@ def timer_end() -> None:
 
 
 SCREENS = {
-    'today': r'^(Deep work now|Your first goal starts here\.)$',
+    'today': r'^(Deep work now|What is on your schedule\?)$',
     'goals': r"What you're working toward",
     'insights': r'By goal',
-    'settings': r'Reminders and calls',
+    'settings': r'Notifications and calls',
     'schedule': r'.',
     'reminders': r'My reminders',
     'reminder': r'New reminder',
-    'commitment': r'Add a commitment',
+    'commitment': r'Add to your schedule',
     'new-goal': r'.',
     'setup': r'Phone setup',
     'privacy': r'Privacy policy',
@@ -643,7 +837,7 @@ def screens() -> None:
     for name, sign in SCREENS.items():
         since = p.now()
         p.open(f'deepwork://{name}')
-        found = until(lambda: p.sees(re.compile(sign), app=APP), 15)
+        found = until(lambda: p.sees(words(sign), app=APP), 15)
         time.sleep(1)
         p.shot(f'screen-{name}')
         bad = p.crashes(since)
@@ -651,6 +845,53 @@ def screens() -> None:
 
 
 GOAL = 'Learn to write unit tests'
+SLOT = re.compile(r'^\w{3} (\d+ \w{3} \d+:\d\d [AP]M), ')  # a free time: "Thu 24 Dec 8:00 PM, Evening is open"
+
+
+# What these parts put on the schedule must not ring in the middle of the next ones.
+
+
+def far_off(*hours: int) -> int:
+    """The first of these hours of the day that is over today, or still a while away."""
+    hour = local(p.now()).tm_hour
+    return next(h for h in hours if h < hour or h >= hour + 4)
+
+
+def set_hour(hour: int) -> None:
+    """The start in a form, typed the way people write it: 7 pm."""
+    half = 'AM' if hour < 12 else 'PM'
+    p.press(re.compile('^Starts '), down=False)
+    p.fill('Type it', f'{hour % 12 or 12} {half.lower()}')
+    p.tap(f'Use {hour % 12 or 12}:00 {half}')
+    p.gone('Type it')
+
+
+def not_yet_booked(seconds: float) -> float:
+    """So many seconds from now or later: an hour in which nothing is on the schedule."""
+    def utc(text: str) -> float:
+        return datetime.fromisoformat(text.replace('Z', '+00:00')).timestamp()
+
+    busy = [(utc(b['starts_at']), utc(b['ends_at'])) for b in p.saved('state')['state']['blocks'] if b['status'] not in ('cancelled', 'skipped', 'done')]
+    while any(a < p.now() + seconds + 3700 and b > p.now() + seconds for a, b in busy):
+        seconds += 1800
+    return seconds
+
+
+def take_the_latest() -> None:
+    """Taps the latest of the free times on the screen."""
+    p.wait('Free times', timeout=20)
+    p.wait(SLOT, timeout=25)
+    time.sleep(0.5)
+    free = [n for n in p.nodes() if n.clickable and n.says(SLOT)]
+    say('free times: ' + ' | '.join(str(n) for n in free))
+    today = local(p.now())
+
+    def when(node: Node) -> tuple:
+        t = time.strptime(SLOT.search(' '.join(str(node).split()))[1], '%d %b %I:%M %p')
+        return (t.tm_mon < today.tm_mon, *t[1:5])  # January comes after December
+
+    p.tap_at(*max(free, key=when).middle)
+    time.sleep(0.6)
 
 
 @part('A goal, from the first idea to its page', 'life')
@@ -673,6 +914,7 @@ def goal() -> None:
     p.shot('goal-3')
     push('Continue')
     p.wait('Set your rhythm')
+    set_hour(far_off(21, 12))
     time.sleep(1.5)
     p.shot('goal-4')
     push('Create goal')
@@ -680,52 +922,58 @@ def goal() -> None:
     time.sleep(1)
     p.shot('goal-page')
     starts = {a['starts_at'] for a in p.plan() if a['kind'] == 'start' and GOAL in a['title']}
-    calls = [a for a in p.plan() if a['kind'] == 'call' and a['title'] == GOAL]
-    check(len(starts) >= 5 and len(calls) == len(starts), f'{len(starts)} sessions with {len(calls)} calls are set on the phone for the next two weeks')
+    calls = {a['starts_at'] for a in p.plan() if a['kind'] == 'call' and a['title'] == GOAL}
+    check(len(starts) >= 5 and calls == starts, f'{len(starts)} sessions, {len(calls)} of them with a call, are set on the phone for the next two weeks')
+    booked = p.saved('state')['state']
+    p.open(f"deepwork://goal/session/{booked['goals'][0]['id']}")
+    take_the_latest()
+    p.shot('goal-session')
+    p.tap(re.compile(r'^Add \w{3} \d'))
+    check(until(lambda: len({a['starts_at'] for a in p.plan() if a['kind'] == 'start' and GOAL in a['title']}) == len(starts) + 1, 25), 'one more session can be added, and the phone follows')
+    p.shot('goal-session-added')
+    p.open(f"deepwork://goal/{booked['goals'][0]['id']}")
+    p.wait('Edit goal', timeout=20)
     p.tap('Edit goal')
     time.sleep(2)
     p.shot('goal-edit')
     p.back()
 
 
-@part('A commitment every week: a clash, a change, and its end', 'life')
+@part('Something every week: a clash, a change, and its end', 'life')
 def commitment() -> None:
     today, tomorrow = local(p.now()), local(p.now() + 86400)
     p.open('deepwork://commitment')
-    p.wait('Add a commitment', timeout=30)
+    p.wait('Add to your schedule', timeout=30)
     p.fill('Name', 'Evening class')
     p.press(time.strftime('%A', tomorrow))
     p.press(time.strftime('%A', today))
+    hour = far_off(18, 9)
+    set_hour(hour)
     check(finds('^No clash'), f'it is free: {p.words(300)}')
     p.shot('commitment-weekly')
-    push('Save commitment')
+    push('Add to schedule')
     check(shows('^Evening class added'), 'it is saved')
 
     p.open(f"deepwork://commitment?date={time.strftime('%Y-%m-%d', tomorrow)}")
-    p.wait('Add a commitment', timeout=30)
+    p.wait('Add to your schedule', timeout=30)
     p.fill('Name', 'Dinner with friends')
+    set_hour(hour)
     clash = finds('^That time is taken')
     check(clash and 'Evening class' in str(clash), f'the same time again: {clash}')
     check(p.sees('Pick a free time to save'), 'and it can not be saved')
     p.shot('commitment-clash')
-    p.press(re.compile('^Starts '), down=False)
-    p.fill('Type it', '7 pm')
-    p.tap('Use 7:00 PM')
-    p.gone('Type it')
+    set_hour(hour + 1)
     check(finds('^No clash'), 'an hour later is free')
-    push('Save commitment')
+    push('Add to schedule')
     check(shows('^Dinner with friends added'), 'and is saved')
 
     p.open(f"deepwork://item/{first_planned('Evening class')['block_id']}")
     p.press('Edit every week')
-    p.wait('Edit commitment')
-    p.press(re.compile('^Starts '))
-    p.fill('Type it', '17:00')
-    p.tap('Use 5:00 PM')
-    p.gone('Type it')
+    p.wait('Edit schedule')
+    set_hour(hour - 1)
     push('Save changes')
-    check(shows('^Commitment updated'), 'a new time is saved')
-    follows = until(lambda: local(first_planned('Evening class')['starts_at'] / 1000).tm_hour == 17, 15)
+    check(shows('^Evening class saved'), 'a new time is saved')
+    follows = until(lambda: local(first_planned('Evening class')['starts_at'] / 1000).tm_hour == hour - 1, 15)
     check(follows, 'and the phone follows it')
     p.open('deepwork://schedule')
     time.sleep(1.5)
@@ -741,34 +989,23 @@ def commitment() -> None:
 
 @part('Everything about one session', 'life')
 def session() -> None:
-    first = first_planned(GOAL)
-    block, start = first['block_id'], first['starts_at'] / 1000
-
-    def planned(kind: str) -> list[str]:
-        return [a['id'] for a in p.plan() if a['kind'] == kind and a.get('block_id') == block]
-
-    p.open(f'deepwork://item/{block}')
+    item = book('Read chapter three', not_yet_booked(4 * 3600))
+    p.open(f'deepwork://item/{item.key}')
     p.wait('Start now', timeout=20)
     p.shot('item-page')
     p.press('10 minutes later')
     check(shows('^Moved 10 minutes'), 'ten minutes later')
-    check(until(lambda: planned('start') == [f'start:{block}@{round(start / 60) + 10}'], 10), 'the phone follows it')
-    p.press(re.compile(r'^Reminder (\d|Off)'))
-    p.tap('15 min')
-    check(shows('^Changed for this one only'), 'a reminder time of its own')
-    check(until(lambda: planned('lead') and planned('lead')[0].endswith(':15'), 10), f'the phone reminds 15 minutes before: {planned("lead")}')
+    check(until(lambda: item.planned().get('start') == item.start + 600, 10), 'the phone follows it')
+    p.press(re.compile(r'^Notification (\d|Off)'))
+    p.tap('45 min')
+    check(shows('^Changed for this one only'), 'a time of its own for the notification')
+    check(until(lambda: item.planned().get('lead') == item.start + 600 - 45 * 60, 10), f"the phone notifies 45 minutes before: {[a['id'] for a in item.alarms()]}")
     p.scroll_to('Note for this one · optional')
     p.fill('Note for this one · optional', 'Start with chapter 3')
     p.press('Save note')
     check(shows('^Note saved'), 'a note')
     p.press('Move to another time', down=False)
-    p.wait('Free times')
-    slot = re.compile(r'^\w{3} \d+ \w{3} .*, ')
-    p.wait(slot, timeout=25)
-    time.sleep(0.5)
-    free = [n for n in p.nodes() if n.clickable and n.says(slot)]
-    say('free times: ' + ' | '.join(str(n) for n in free))
-    p.tap_at(*max(free, key=lambda n: n.box[1]).middle)
+    take_the_latest()
     p.shot('item-move')
     p.tap(re.compile(r'^Move to \w{3} \d'))
     check(shows(r'^Moved to \w{3} \d'), 'moved to a free time')
@@ -778,10 +1015,11 @@ def session() -> None:
     p.shot('item-skip')
     p.tap('Skip session')
     check(shows('^Session skipped'), 'skipped with a reason')
-    check(until(lambda: not planned('start'), 10), 'the phone stays quiet about it')
+    check(until(lambda: 'start' not in item.planned(), 10), 'the phone stays quiet about it')
     p.press('Put it back')
     check(shows('^Back on your schedule'), 'put back')
-    check(until(lambda: planned('start'), 10), 'and the phone reminds again')
+    check(until(lambda: 'start' in item.planned(), 10), 'and the phone notifies again')
+    remove(item)
 
 
 @part('Deep work now: the timer, a break, ten more minutes, the end', 'life')
@@ -816,7 +1054,8 @@ def focus() -> None:
     p.tap('Finish')
     p.wait('Nice work.')
     p.tap('Focused')
-    p.fill('What did you get done? · optional', 'Two chapters')
+    typed = p.write('What did you get done? · optional', 'Two chapters')
+    check(typed.lower() == 'two chapters', f'typed on the keyboard, letter by letter: "{typed}"')
     p.shot('finish')
     p.tap(re.compile('^Save'))
     check(shows('^Saved'), 'it is saved')
@@ -826,42 +1065,37 @@ def focus() -> None:
     p.shot('insights')
 
 
-@part('My own reminder, as a note', 'life')
+@part('My own reminder, only as a notification', 'life')
 def reminder() -> None:
-    p.open('deepwork://reminder')
-    p.wait('New reminder', timeout=20)
-    p.fill('What', 'Drink a glass of water')
-    p.tap('Send a note')
-    p.press(re.compile('^Time '))
-    at = next_minute(80)
-    set_time(at)
-    since = p.now()
-    push('Set reminder')
-    p.gone('Set reminder', timeout=25)
+    own = remind('Drink a glass of water', next_minute(110), lead=0, call='Off')
     p.open('deepwork://reminders')
-    check(shows('Drink a glass of water'), 'it is in the list')
+    check(shows(own.name), 'it is in the list')
     p.shot('reminders')
     p.home()
-    line = p.hear(r'^custom custom:\S+: shown', since, left(at))
-    on_time(line, at, 'the reminder')
+    line = own.hear('start', 'shown', own.start)
+    on_time(line, own.start, 'the reminder')
     time.sleep(1)
     p.shot('own-reminder-banner')
-    check(shade_button('Drink a glass of water', 'In 10 min'), 'it has the button "In 10 min"')
+    check(shade_button(own.name, 'In 10 min'), 'it has the button "In 10 min"')
     note = told("I'll remind you again at", line.at)
     check(note, f'the phone confirms it: {note}')
     close_shade()
+    check(not own.rings(), 'and no call')
+    remove(own)
 
 
-@part('The assistant, by typing', 'life', apis=(30,))
+def ask(text: str) -> None:
+    """Types something to the assistant."""
+    p.open('deepwork://today')
+    p.open('deepwork://assistant')
+    p.tap('Type instead')
+    p.wait('Check my week')
+    p.fill(None, text)
+    push('Check my week')
+
+
+@part('The assistant, by typing', 'life', apis=(30,))  # the free AI plan has little room: on one phone
 def assistant() -> None:
-    def ask(text: str) -> None:
-        p.open('deepwork://today')
-        p.open('deepwork://assistant')
-        p.tap('Type instead')
-        p.wait('Check my week')
-        p.fill(None, text)
-        push('Check my week')
-
     p.open('deepwork://assistant')
     time.sleep(2.5)
     p.shot('assistant-listening')
@@ -874,7 +1108,7 @@ def assistant() -> None:
     push('Apply 1 change')
     p.wait('Undo', timeout=30)
     p.shot('assistant-saved')
-    check(p.sees('Your phone rings'), f'it says when the phone rings: {p.words(400)}')
+    check(shows('^Your phone rings$'), f'it says when the phone rings: {p.words(400)}')
     check(first_planned('Dentist'), 'the phone is set for it')
     p.tap('Undo')
     check(shows('^Undone'), 'undo')
@@ -884,37 +1118,32 @@ def assistant() -> None:
     time.sleep(1)
     p.shot('assistant-day')
     check(finds('Dinner with friends', 5), f'it lists the day: {p.words(500)}')
-    ask('Call me and tell me my schedule')
-    since = p.now()
-    until(lambda: CALL_SCREEN in p.front() or p.sees('Call me now'), 60)
-    if CALL_SCREEN not in p.front():
-        p.shot('assistant-call')
-        p.tap('Call me now')
-    check(until(lambda: CALL_SCREEN in p.front(), 15), '"Call me" makes the phone ring')
-    p.hear(r'^daily_call now-\S+: rang', since, 15)
-    p.shot('assistant-rings')
-    talking('OK')
-    p.shot('assistant-call-talking')
-    p.tap('OK')
-    call_over()
+    ask('Remind me to call Ali at 6 pm tomorrow')
+    p.wait('Review changes', timeout=60)
+    push('Apply 1 change')
+    p.wait('Undo', timeout=30)
+    p.shot('assistant-reminder')
+    ali = until(lambda: {a['id'].split(':')[0]: a['starts_at'] / 1000 - a['at'] / 1000 for a in p.plan() if 'custom:' in a['id'] and not a.get('unless_called')}, 15) or {}
+    check(ali == {'lead': 1800, 'call': 900, 'start': 0}, f'a reminder by the assistant: notification 30 and call 15 minutes before ({ali})')
+    p.tap('Undo')
+    check(shows('^Undone'), 'undo')
 
 
 def waiting() -> list:
     """Changes the app keeps because the server has not got them yet."""
-    text = sh(f'su 0 cat /data/data/{APP}/files/outbox.json')
-    return json.loads(text) if text.startswith('[') else []
+    return p.saved('outbox') or []
 
 
 @part('Without internet: open, start, finish, and catch up later', 'life')
 def offline() -> None:
-    block = first_planned(GOAL)['block_id']
+    item = book('Tidy up my notes', not_yet_booked(5 * 3600))
     p.internet(False)
     try:
         p.close_app()
         p.launch()
         check(shows('^Deep work now$', 30), 'the app opens with the plan saved on the phone')
         p.shot('offline-today')
-        p.open(f'deepwork://item/{block}')
+        p.open(f'deepwork://item/{item.key}')
         p.press('Start now')
         p.wait('Pause', timeout=20)
         p.shot('offline-timer')
@@ -924,12 +1153,12 @@ def offline() -> None:
         check(shows('^Saved'), 'a session can be started and finished')
         check(len(waiting()) == 2, f'both changes wait on the phone: {[x["action"] for x in waiting()]}')
         p.open('deepwork://commitment')
-        p.wait('Add a commitment', timeout=20)
+        p.wait('Add to your schedule', timeout=20)
         p.fill('Name', 'Swimming')
         why = finds('^Your week could not be checked')
         check(why and 'connection' in str(why), f'the form says why: {why}')
         p.shot('offline-commitment')
-        push('Save commitment')
+        push('Add to schedule')
         check(shows("^Can't reach DeepWork", 25), 'and so does saving')
         p.open('deepwork://setup')
         p.press('Test reminder')
@@ -939,9 +1168,10 @@ def offline() -> None:
         p.internet(True)
     back = p.now()
     check(until(lambda: not waiting(), 75, 1), f'back online the open app sends them by itself, after {p.now() - back:.0f} s')
-    p.open(f'deepwork://item/{block}')
+    p.open(f'deepwork://item/{item.key}')
     check(finds('min of deep work$'), f'the session is done: {p.words(200)}')
     p.shot('caught-up')
+    MADE.remove(item)
 
 
 @part('In Roman Urdu', 'life')
@@ -1019,12 +1249,33 @@ def chosen(group: str, api: int, only: str) -> list[str]:
     ]
 
 
+def start_over() -> None:
+    """A part broke off half way: out of whatever is open, and nothing left that could ring in the next one."""
+    p.wake()
+    close_shade()
+    if CALL_SCREEN in p.front():
+        button = p.find(re.compile('^(End call|Decline|Call khatam|Kaat dein)$'))
+        if button:
+            p.tap_at(*button.middle)
+            time.sleep(2)
+    for _ in range(8):
+        if 'MainActivity' not in p.front():
+            break
+        p.back()
+    p.launch()
+    for item in list(MADE):
+        try:
+            remove(item)
+        except Failed as e:
+            say(f'"{item.name}" is still there: {e}')
+
+
 def main() -> int:
     global p
     args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     args.add_argument('--apk')
     args.add_argument('--out', default='out')
-    args.add_argument('--group', default='', help='calls, asleep or life (default: all of them on this phone)')
+    args.add_argument('--group', default='', help='usual, calls, asleep or life (default: all of them on this phone)')
     args.add_argument('--only', default='', help='parts to run between the first start and the clean-up, separated by commas')
     args.add_argument('--message', default='', help='a commit message: "[phone: missed, restart]" in it chooses parts too')
     args.add_argument('--matrix', default='', metavar='30,34', help='only prints which groups to run on these Androids, as JSON')
@@ -1061,6 +1312,11 @@ def main() -> int:
                 p.dump(f'{name}-failed')
             except Exception as again:
                 say(f'no picture of it: {again}')
+            if name not in ('start', 'tidy'):
+                try:
+                    start_over()
+                except Exception as again:
+                    say(f'could not start over: {again}')
         for bad in p.crashes(since):
             check(False, bad)
         RESULTS[-1]['seconds'] = round(time.monotonic() - t, 1)

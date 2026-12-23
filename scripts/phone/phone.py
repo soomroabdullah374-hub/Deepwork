@@ -265,6 +265,7 @@ class Phone:
 
     def swipe(self, up: float = 0.45) -> None:
         """Moves the page: up > 0 shows what is further down."""
+        self.hide_keyboard()  # a finger drawn over its keys would write words
         x, y = self.width // 2, self.height * (0.5 + up / 2)
         sh(f'input swipe {x} {int(y)} {x} {int(y - self.height * up)} 350')
         time.sleep(0.7)
@@ -299,12 +300,6 @@ class Phone:
         time.sleep(settle)
         return node
 
-    def type(self, text: str) -> None:
-        """Types on the keyboard into the field that has the focus."""
-        safe = re.sub(r'([^A-Za-z0-9])', r'\\\1', text).replace('\\ ', '%s')
-        sh(f'input text {safe}')
-        time.sleep(0.5)
-
     def field(self, label: Wanted | None = None, timeout: float = 10) -> Node:
         """The text field under this label, or the first one on the screen."""
 
@@ -324,30 +319,62 @@ class Phone:
             raise Failed(f'there is no text field "{label}". On screen: {self.words()}')
         return found
 
-    def fill(self, label: Wanted | None, text: str, clear: bool = False) -> None:
-        """Types into a field, looks whether every letter arrived, and puts the keyboard away."""
+    def _focus(self, label: Wanted | None) -> Node:
+        """Taps into a field and waits for the keyboard."""
         if label is not None and not self.height * 0.08 < self.field(label).middle[1] < self.height * 0.85:
             self.scroll_to(label)
-        for attempt in range(2):
-            field = self.field(label)
-            self.tap_at(*field.middle)
-            time.sleep(0.5)
-            if clear or attempt:
-                sh('input keyevent 123')  # to the end of the line
-                sh('input keyevent ' + ' '.join(['67'] * 60))
-            self.type(text)
-            # with the keyboard up it may have moved, so it is known by its words
-            if until(lambda: any(n.kind == 'EditText' and n.text == text for n in self.nodes()), 4, 0.4):
+        field = self.field(label)
+        self.tap_at(*field.middle)
+        until(self.keyboard, 4, 0.3)
+        return field
+
+    def holds(self, text: str, timeout: float = 4) -> bool:
+        """Whether one of the fields holds exactly this. With the keyboard up it may have moved."""
+        return bool(until(lambda: any(n.kind == 'EditText' and n.text == text for n in self.nodes()), timeout, 0.4))
+
+    def fill(self, label: Wanted | None, text: str) -> None:
+        """Puts text into a field in place of what is there, looks whether it arrived, and puts the keyboard away.
+
+        It goes in as one piece, the way a password manager does it: single key strokes from
+        outside get lost while the virtual phone is busy. `write` types like a person.
+        """
+        for _ in range(3):
+            field = self._focus(label)
+            try:
+                self.u2(className='android.widget.EditText', focused=True).set_text(text, timeout=5)
+            except Exception as e:
+                print(f'    (the field did not take the text yet: {type(e).__name__})', flush=True)
+                continue
+            if self.holds(text):
                 break
-            if attempt:
-                raise Failed(f'"{text}" did not get into the field at {field.box}. On screen: {self.words()}')
+        else:
+            raise Failed(f'"{text}" did not get into the field at {field.box}. On screen: {self.words()}')
         self.hide_keyboard()
 
+    def write(self, label: Wanted | None, text: str) -> str:
+        """Types letter by letter on the keyboard on the screen, the way a person does. What the field holds then."""
+        self._focus(label)
+        keys = {(n.label or n.text).strip().lower(): n.middle for n in self.nodes() if 'inputmethod' in n.app and n.area > 0}
+        for letter in text.lower():
+            key = 'space' if letter == ' ' else letter
+            if key not in keys:
+                raise Failed(f'the keyboard has no key "{key}": {sorted(keys)}')
+            self.tap_at(*keys[key])
+        self.holds(text)
+        arrived = next((n.text for n in self.nodes() if n.kind == 'EditText' and n.focused), '')
+        self.hide_keyboard()
+        return arrived
+
     def keyboard(self) -> bool:
-        return 'mInputShown=true' in sh('dumpsys input_method') or any('inputmethod' in n.app for n in self.nodes())
+        """Whether its keys are on the screen."""
+        if 'mInputShown=false' in sh('dumpsys input_method'):
+            return False  # quicker than looking
+        return any('inputmethod' in n.app and n.area > 0 for n in self.nodes())
 
     def hide_keyboard(self) -> None:
-        if self.keyboard():
+        for _ in range(3):
+            if not self.keyboard():
+                return
             self.back()
             until(lambda: not self.keyboard(), 4, 0.3)
 
@@ -430,19 +457,27 @@ class Phone:
     def alive(self) -> bool:
         return bool(sh(f'pidof {APP}').strip())
 
-    def close_app(self) -> None:
+    def close_app(self, must: bool = True) -> bool:
         """The system clears the app out of memory. Its alarms stay, as on a real phone."""
         self.home()
         time.sleep(2)
         for _ in range(6):
             sh(f'am kill {APP}')
             if until(lambda: not self.alive(), 3, 0.3):
-                return
+                return True
             time.sleep(2)
-        raise Failed('the app could not be closed')
+        if must:
+            raise Failed('the app could not be closed')
+        return False
 
     def doze(self) -> str:
-        """On battery, screen off, deep in Android's sleep."""
+        """On battery, screen off, deep in Android's sleep, as after hours on the table. What Android says to it.
+
+        It stays half awake by itself when an alarm clock is due within the hour. That is
+        switched off here, so that everything has to come through the deepest sleep.
+        """
+        sh('settings put global device_idle_constants min_time_to_alarm=1')  # up to Android 11
+        sh('device_config put device_idle min_time_to_alarm 1')  # from Android 12
         sh('dumpsys battery unplug')
         self.sleep()
         sh('dumpsys deviceidle enable')
@@ -495,6 +530,11 @@ class Phone:
         return [x.strip() for x in sh('dumpsys alarm').splitlines() if APP in x and re.search(r'RTC|Alarm\{', x)]
 
     # ----- what the app keeps ---------------------------------------------------------------
+
+    def saved(self, name: str):
+        """A file the app keeps for the time without internet: state, outbox."""
+        text = sh(f'su 0 cat /data/data/{APP}/files/{name}.json')
+        return json.loads(text) if text[:1] in ('[', '{') else None
 
     def memory(self, key: str):
         """What the ringing engine has saved: plan, extras, armed, fired, log, queue, settings."""
