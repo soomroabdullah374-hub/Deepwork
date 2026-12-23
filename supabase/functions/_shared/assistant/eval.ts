@@ -5,6 +5,7 @@
 // (plus weekly repeat days and rhythm fields where the case states them). A clarify
 // counts as correct when a clarify is expected. Titles are not compared.
 
+import { config } from '../env.ts';
 import { DAILY_CALL, planWithLlm, promptContext } from './planner.ts';
 import { SCHEDULE_TITLE } from './resolve.ts';
 import type { Plan, PlanAction } from './schema.ts';
@@ -267,14 +268,16 @@ export interface EvalResult {
 
 const compact = ({ summary: _summary, expect_free: _free, ...a }: PlanAction): Partial<PlanAction> => stripUndefined(a) as Partial<PlanAction>;
 
-export async function runEval(numbers?: number[]): Promise<{ results: EvalResult[]; passed: number; total: number }> {
+export async function runEval(numbers?: number[], smaller = false): Promise<{ results: EvalResult[]; passed: number; total: number }> {
   const cases = numbers?.length ? EVAL_CASES.filter((c) => numbers.includes(c.n)) : EVAL_CASES;
   const results: EvalResult[] = [];
   for (const c of cases) {
     const t0 = Date.now();
     try {
-      // nobody waits for the exam: it is about the main model, so no fallback
-      const { plan, attempts, model, tokens } = await planWithLlm(c.text, EVAL_CONTEXT, [], { fallbackModel: undefined, waitBudgetMs: 60_000 });
+      // nobody waits for the exam: it is about one model, the main one or the smaller one that stands in for it
+      const { plan, attempts, model, tokens } = await planWithLlm(c.text, EVAL_CONTEXT, [], {
+        model: smaller ? config.llm.fallbackModel : undefined, fallbackModel: undefined, waitBudgetMs: 60_000,
+      });
       results.push({
         n: c.n, text: c.text, pass: scorePlan(c, plan), expected: c.expect, got: plan.actions.map(compact),
         reply: plan.reply_text, attempts, model, tokens, ms: Date.now() - t0,

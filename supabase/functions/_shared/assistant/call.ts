@@ -27,7 +27,7 @@ import {
 } from '../time.ts';
 import { calendarLine, otherDay } from './days.ts';
 import { type ChatMessage, chatJson, type ChatOptions } from './llm.ts';
-import { planWithLlm, promptContext } from './planner.ts';
+import { fromFallback, planWithLlm, promptContext } from './planner.ts';
 import { plain } from './quick.ts';
 import { MUTATING_TYPES, type ResolvedAction, resolvePlan } from './resolve.ts';
 import { forVoice, URDU_SCRIPT } from './script.ts';
@@ -517,6 +517,10 @@ export interface Outcome {
   as?: 'plan' | 'start';
   /** Their reminder is settled: the phone says no more about it this time. */
   finished?: boolean;
+  /** The smaller model worked it out: what is saved now, to be said back to them. */
+  saved?: string;
+  /** Both models had no room this minute: nothing is wrong with what they asked. */
+  busy?: boolean;
 }
 
 interface ClashDetail {
@@ -652,7 +656,8 @@ export async function runCallAction(a: CallAction, input: ActionInput): Promise<
         return done(false);
     }
   } catch (err) {
-    return cannot(problemOf(err, tz, today));
+    const busy = err instanceof HttpError && (err.code === 'ai_busy' || err.code === 'ai_failed');
+    return { ...cannot(problemOf(err, tz, today)), ...(busy ? { busy } : {}) };
   }
 }
 
@@ -704,14 +709,14 @@ async function planChange(request: string, input: Pick<ActionInput, 'db' | 'stat
   const tz = state.profile.timezone;
   const romanUrdu = state.profile.language === 'ur-Latn';
   if (!request.trim()) return { ok: false, changed: false, problem: 'what to change was unclear' };
-  const { plan } = await planWithLlm(
+  const { plan, model } = await planWithLlm(
     request,
     promptContext(state, now),
     [],
-    // The agent already wrote the request as one plain sentence, so quick thinking is enough.
-    // Only the main model plans changes here (the fallback misreads some, and nobody reviews
-    // them on a call), even if it means a wait; a small cap leaves room in the same minute.
-    { reasoningEffort: 'low', maxTokens: 1200, moreTokens: 2500, fallbackModel: undefined, waitBudgetMs: 20_000 },
+    // The agent already wrote the request as one plain sentence, so quick thinking is enough; a
+    // small cap leaves room in the same minute. The main model is worth a short wait. After that
+    // the smaller one plans it: it misreads some, so what it saved is said back to them.
+    { reasoningEffort: 'low', maxTokens: 1200, moreTokens: 2500, patienceMs: 8000, waitBudgetMs: 12_000 },
   );
   const actions = await resolvePlan(plan, { state, now }, db);
   const run = await db.insert<{ id: string }>('assistant_runs', {
@@ -737,7 +742,8 @@ async function planChange(request: string, input: Pick<ActionInput, 'db' | 'stat
     return { ok: true, changed: false, say: { text: plan.reply_text, voice: plan.reply_tts || plan.reply_text } };
   }
   await db.rpc('assistant_apply', { p_run: run.id, p_indexes: changes.map((x) => x.index) });
-  return { ok: true, changed: true };
+  const saved = changes.map((x) => [x.done_label ?? x.summary, x.when].filter(Boolean).join(' ')).join('; ');
+  return { ok: true, changed: true, ...(fromFallback(model) ? { saved } : {}) };
 }
 
 /** "Let's start now": the planned session begins, or a new one for this long. */
@@ -764,6 +770,12 @@ export function fallbackLine(romanUrdu: boolean): { text: string; voice: string 
     ? { text: 'Maaf kijiye, abhi line theek nahi. Session app mein dekh lijiye. Allah Hafiz.', voice: 'معاف کیجیے، ابھی لائن ٹھیک نہیں۔ سیشن ایپ میں دیکھ لیجیے۔ اللہ حافظ۔' }
     : { text: "Sorry, the line isn't good right now. Please check the session in the app. Bye.", voice: "Sorry, the line isn't good right now. Please check the session in the app. Bye." };
 }
+
+/** Both models are out of room for this minute: true, and not the fault of what they asked. */
+const busyLine = (romanUrdu: boolean): Pick<CallReply, 'reply' | 'reply_voice'> =>
+  romanUrdu
+    ? { reply: 'Maaf kijiye, yeh abhi save nahi hua, system thora busy hai. Ek minute baad dobara boliye.', reply_voice: 'معاف کیجیے، یہ ابھی سیو نہیں ہوا، سسٹم تھوڑا بزی ہے۔ ایک منٹ بعد دوبارہ بولیے۔' }
+    : { reply: "Sorry, that isn't saved yet, I'm a little busy. Please say it again in a minute.", reply_voice: "Sorry, that isn't saved yet, I'm a little busy. Please say it again in a minute." };
 
 // ───────────────────────── one turn
 
@@ -865,7 +877,22 @@ export async function callTurn(input: TurnInput, ask: typeof callReply = callRep
       reply = { ...reply, reply: line, reply_voice: romanUrdu ? 'ٹھیک ہے، اس وقت کر دیا۔' : line };
     }
   }
-  if (!outcome.ok && outcome.problem) {
+  if (outcome.saved) {
+    try {
+      const again = await ask(
+        context,
+        history,
+        said,
+        `Note: it is done. In their plan now: ${outcome.saved}. Say exactly that back in one or two short sentences and ask if it is right (action none, end_call false).`,
+      );
+      reply = { ...again, action: reply.action, end_call: false };
+    } catch {
+      // what the agent said about it stands
+    }
+  }
+  if (outcome.busy) {
+    reply = { ...reply, ...busyLine(romanUrdu), action: { ...reply.action, type: 'none' }, end_call: false };
+  } else if (!outcome.ok && outcome.problem) {
     // Tell the agent what went wrong: it explains, or picks something that works.
     const failed = reply.action.type;
     try {

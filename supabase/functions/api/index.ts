@@ -911,11 +911,11 @@ route('POST', '/assistant/speak', async (ctx) => {
 // The eval runs real model calls, so only the project's own cron secret may start it.
 route('POST', '/assistant/eval', async (ctx) => {
   if (!(await hasCronSecret(ctx.req))) throw new HttpError(401, 'unauthorized', 'Not allowed.');
-  const body = await readJson<{ cases?: unknown }>(ctx.req);
+  const body = await readJson<{ cases?: unknown; smaller?: unknown }>(ctx.req);
   // each case costs a few thousand of the day's free tokens, so they are always named
   const cases = (Array.isArray(body.cases) ? body.cases.map(Number) : []).filter((n) => EVAL_CASES.some((c) => c.n === n));
   if (!cases.length) throw new HttpError(400, 'invalid', 'Which cases?');
-  const out = await runEval(cases);
+  const out = await runEval(cases, body.smaller === true);
   return json({ ...out, provider: config.llm.label, model: config.llm.model });
 });
 

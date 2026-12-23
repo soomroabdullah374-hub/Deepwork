@@ -712,3 +712,39 @@ Deno.test('on a call, a day they did not name and a call for nothing are looked 
     assertEquals((await ask(said, call(null), call('x'))).asked.length, 2, said);
   }
 });
+
+Deno.test('no room left for the main model: the smaller one plans the change, and what is saved is said back', async () => {
+  const gym = { reply_language: 'en', reply_text: 'Ok.', reply_tts: 'Ok.', actions: [{ type: 'add_commitment', summary: 'Add gym', title: 'Gym', start_local: '2026-10-26T18:00', duration_min: 60 }] };
+  const wanted = { action: action({ type: 'change', request: 'Add gym tomorrow at 6 pm' }), reply: 'Setting it up.', reply_voice: 'Setting it up.', end_call: true };
+  const talk = async (room: Record<string, boolean>) => {
+    const real = globalThis.fetch;
+    const asked: string[] = [];
+    globalThis.fetch = ((_url: string | URL | Request, init?: RequestInit) => {
+      const { model } = JSON.parse(String(init?.body)) as { model: string };
+      asked.push(model.split('-').at(-1)!);
+      return Promise.resolve(
+        room[model.split('-').at(-1)!]
+          ? Response.json({ model, choices: [{ message: { content: JSON.stringify(gym) } }] })
+          : new Response('{"error":{"message":"rate limit"}}', { status: 429, headers: { 'retry-after': '20' } }),
+      );
+    }) as typeof fetch;
+    Deno.env.set('LLM_API_KEY', 'gsk_test');
+    try {
+      const t = turn({}, [wanted, { reply: 'Gym is in for tomorrow at 6. Is that right?', reply_voice: 'Gym is in for tomorrow at 6. Is that right?', end_call: true }]);
+      return { out: await t.run(), notes: t.notes, saved: t.db.changes().some((c) => c.fn === 'assistant_apply'), asked };
+    } finally {
+      globalThis.fetch = real;
+      Deno.env.delete('LLM_API_KEY');
+    }
+  };
+  const main = await talk({ '120b': true });
+  assertEquals([main.asked, main.saved, main.notes.length, main.out.reply.text, main.out.end_call], [['120b'], true, 1, 'Setting it up.', true]);
+  const smaller = await talk({ '20b': true });
+  assertEquals([smaller.asked, smaller.saved, smaller.out.changed, smaller.out.end_call], [['120b', '20b'], true, true, false]);
+  assertEquals(smaller.out.reply.text, 'Gym is in for tomorrow at 6. Is that right?');
+  assertStringIncludes(smaller.notes[1]!, 'In their plan now: Gym, added');
+  // both are busy: nobody hears that it can't be done, and nobody waits half a minute for it
+  const busy = await talk({});
+  assertEquals([busy.saved, busy.out.changed, busy.out.end_call, busy.notes.length], [false, false, false, 1]);
+  assertStringIncludes(busy.out.reply.text, 'Please say it again in a minute');
+});
