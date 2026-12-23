@@ -79,7 +79,9 @@ begin
         jsonb_build_object('say', 'Kal class nahi hai, is ko cancel kar do', 'type', 'skip,change', 'has', 'no class'),
         jsonb_build_object('say', 'Har Monday aur Thursday raat 9 baje Python seekhna hai, ek mahine tak, goal bana do', 'type', 'change', 'has', 'goal Python'))
       when 5 then jsonb_build_array(
-        jsonb_build_object('say', 'Haan, main ne dawa kha li hai', 'type', 'done', 'finished', true, 'ends', true))
+        -- "anything else?" is fine, but then a "no" is the end
+        jsonb_build_object('say', 'Haan, main ne dawa kha li hai', 'type', 'done', 'finished', true, 'ends', 'or asks'),
+        jsonb_build_object('say', 'Nahi, bas, shukriya', 'type', 'none,done', 'ends', true))
       when 6 then jsonb_build_array(
         jsonb_build_object('say', 'Abhi nahi, das minute baad dobara call karna', 'type', 'remind', 'has', '" 0'),
         jsonb_build_object('say', 'Nahi, bas yehi, shukriya', 'type', 'none,done', 'ends', true))
@@ -108,8 +110,9 @@ begin
             and (t ->> 'date' is null or action ->> 'date' is not distinct from t ->> 'date')
             and (t ->> 'has' is null or case when t ->> 'has' = 'no class' then coalesce(plan, '') not like '%class%' else coalesce(plan, '') ilike '%' || (t ->> 'has') || '%' end)
             and (t ->> 'finished' is null or (b -> 'action' ->> 'finished')::boolean)
-            and (t ->> 'ends' is null or (b ->> 'end_call')::boolean);
+            and (t ->> 'ends' is null or (b ->> 'end_call')::boolean or (t ->> 'ends' = 'or asks' and answer ~ '[?؟]'));
       return next;
+      exit when (b ->> 'end_call')::boolean; -- they hung up
     end loop;
   exception when others then
     said := coalesce(said, '') || ' (stopped)'; ok := false; answer := sqlerrm; return next;
