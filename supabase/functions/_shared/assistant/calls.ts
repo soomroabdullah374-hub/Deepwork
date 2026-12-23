@@ -28,10 +28,28 @@ const NO_CALL = [
 export const wantsNoCall = (said: string): boolean =>
   said.split(/[,.;:!?،۔؟\n]+/).some((part) => NO_CALL.some((form) => form.test(` ${plain(part)} `)));
 
+/**
+ * "Remind me in 20 minutes", "aadhe ghante baad yaad dilana": the phone rings in 20 minutes, not the
+ * usual quarter of an hour before that. "The exam is in two hours, remind me" is the time of the exam.
+ */
+const FROM_NOW = [
+  / (?:remind|call|ring|phone)(?: me)?(?: again| back)? in (?:about )?(?:[0-9]+|an?|one|two|three|five|ten|fifteen|twenty|thirty|half)(?: [a-z0-9]+){0,2} (?:minutes?|mins?|hours?|hrs?) /,
+  / in (?:about )?(?:[0-9]+|an?|one|two|three|five|ten|fifteen|twenty|thirty|half)(?: [a-z0-9]+){0,2} (?:minutes?|mins?|hours?|hrs?) (?:please )?(?:remind|call|ring|phone) /,
+  / (?:minutes?|minat|mint|mins?|ghant[aeiy]+|hours?) (?:(?:ke |k |kay )?(?:baa?d)|mein|main|me|mai)(?: (?!hai |hain |he |hy |h |hoga |hogi )[a-z0-9]+){0,7} (?:yaad|yad|remind|call|kall|phone) /,
+  / (?:منٹ|گھنٹے|گھنٹہ|گھنٹوں) (?:(?:کے )?بعد|میں)(?: (?!ہے |ہیں |ہوگا |ہوگی )[^ ]+){0,7} (?:یاد|کال|فون) /,
+];
+
 /** The plan with the calls that were left out without being asked. `said`: everything they said in this conversation. */
 export function withCalls(plan: Plan, said: string): Plan {
   if (wantsNoCall(said)) return plan;
+  const only = plan.actions.filter((a) => a.type === 'add_reminder').length === 1;
+  // "In 20 minutes, remind me": that comma parts nothing
+  const parts = said.replace(/((?:^|[.!?\n])\s*in [^,.!?\n]{1,24}(?:minute|min|hour|hr)s?),/gi, '$1').split(/[,.;:!?،۔؟\n]+/);
+  const fromNow = only && parts.some((part) => FROM_NOW.some((form) => form.test(` ${plain(part)} `)));
   const withCall = (a: PlanAction): PlanAction => {
+    if (fromNow && a.type === 'add_reminder' && a.start_local && !a.mode && !a.repeat_weekdays?.length && !a.lead_min && !a.call_lead_min) {
+      return { ...a, mode: 'call' };
+    }
     const off = a.call_lead_min === 0;
     if (a.type === 'set_alerts' && off) return { ...a, call_lead_min: undefined };
     // "call me at 5" rings at 5: no minutes before is right there

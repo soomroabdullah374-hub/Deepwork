@@ -443,6 +443,8 @@ def by_itself() -> bool:
     time.sleep(1)
     p.shot('update-allowed')
     p.back()
+    # Android may have closed the app over this
+    p.open('deepwork://setup')
     check(finds('^Updates by themselves, done'), 'the phone setup has the step for updates, and it is done')
     p.open('deepwork://update')
     check(finds('^You can also just wait'), f'the page of the update says that it comes by itself: {p.words(400)}')

@@ -90,3 +90,39 @@ Deno.test('calls are only switched off when they ask for it', () => {
   const gym = plan({ type: 'add_commitment', title: 'Gym', start_local: '2026-10-29T19:00' });
   assertEquals(withCalls(gym, 'Add gym at 7'), gym);
 });
+
+Deno.test('"remind me in 20 minutes" rings in 20 minutes, not a quarter of an hour before that', () => {
+  const bare = { type: 'add_reminder', title: 'Drink water', start_local: '2026-10-25T17:35' };
+  const mode = (said: string, more: Record<string, unknown> = {}) => withCalls(plan({ ...bare, ...more }), said).actions[0].mode;
+  for (
+    const said of [
+      'Remind me in 20 minutes to drink water',
+      'remind me again in half an hour',
+      'In 20 minutes, please remind me to drink water',
+      'in an hour remind me to drink water',
+      '20 minute baad yaad dilana ke pani peena hai',
+      'mujhe 20 minute baad pani peene ka yaad dila dena',
+      'aadhe ghante mein yaad dilana',
+      'ek ghante ke baad mujhe pani yaad dilana',
+      '20 mint bad yad dilana',
+      'بیس منٹ بعد پانی پینا یاد دلانا',
+      'مجھے ایک گھنٹے میں یاد دلا دیں',
+    ]
+  ) assertEquals(mode(said), 'call', said);
+  for (
+    const said of [
+      'Remind me at 5:35 to drink water',
+      'The exam is in 2 hours, remind me',
+      'My exam is in 2 hours remind me',
+      'meeting 2 ghante mein hai yaad dila dena',
+      '2 ghante baad meeting hai, yaad dilana',
+      'Remind me 20 minutes before 6 to drink water',
+      'meeting se 20 minute pehle yaad dilana',
+      'دو گھنٹے بعد میٹنگ ہے، یاد دلانا',
+    ]
+  ) assertEquals(mode(said), undefined, said);
+  // times they gave themselves stay, and so does "only a notification"
+  assertEquals(mode('Remind me in 20 minutes', { call_lead_min: 5 }), undefined);
+  assertEquals(mode('20 minute baad yaad dilana, call mat karna', { mode: 'notify' }), 'notify');
+  assertEquals(mode('Remind me every day in 20 minutes', { repeat_weekdays: ['Mon'] }), undefined);
+});
