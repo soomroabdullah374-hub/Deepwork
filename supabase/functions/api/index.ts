@@ -907,8 +907,7 @@ route('POST', '/assistant/answer', async (ctx) => {
   ].slice(0, 8);
   const plan: Plan = {
     ...original,
-    reply_text: answerPlan.reply_text || original.reply_text,
-    reply_tts: answerPlan.reply_tts || original.reply_tts,
+    ...(answerPlan.reply_text ? { reply_text: answerPlan.reply_text, reply_tts: answerPlan.reply_tts } : {}),
     actions: actionsIn,
   };
   const actions = await resolvePlan(plan, { state, now }, db);

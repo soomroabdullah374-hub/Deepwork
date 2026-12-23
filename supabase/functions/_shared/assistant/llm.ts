@@ -21,6 +21,8 @@ export class LlmNotConfigured extends HttpError {
 }
 
 export interface ChatOptions {
+  /** Another model than the main one, for a small job. */
+  model?: string;
   /** Less thinking for quick turns (a phone call); defaults to LLM_REASONING_EFFORT. */
   reasoningEffort?: 'low' | 'medium' | 'high';
   /**
@@ -115,7 +117,7 @@ export async function chatJson(
   const llm = config.llm;
   if (!llm.apiKey) throw new LlmNotConfigured();
   const modes = preferredMode ? [preferredMode, ...MODES.filter((m) => m !== preferredMode)] : MODES;
-  let model = llm.model;
+  let model = opts.model ?? llm.model;
   let fallback = opts.fallbackModel && opts.fallbackModel !== llm.model ? opts.fallbackModel : null;
   let mainWait = 0; // what the main model asked us to wait, when we went to the fallback instead
   let fallbackFails = 0;

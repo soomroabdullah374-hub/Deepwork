@@ -6,12 +6,12 @@ import { config } from '../env.ts';
 import { type ChatMessage, chatJson, type ChatOptions } from './llm.ts';
 import { buildSystemPrompt, type PromptContext } from './prompt.ts';
 import { describeIssues, type Plan, PLAN_JSON_SCHEMA, type PlanAction, PlanSchema } from './schema.ts';
+import { forVoice, URDU_SCRIPT } from './script.ts';
 import type { AppState } from '../state.ts';
 import { addDays, hhmm, localDate, localStamp, localTime, longDayLabel, weekdayOf, WEEKDAYS_LONG, WEEKDAYS_SHORT } from '../time.ts';
 
 export const LOW_CONFIDENCE = 0.6;
 
-const URDU_SCRIPT = /[؀-ۿ]/;
 const ROMAN_URDU_HINTS =
   /\b(kal|aaj|parson|subah|shaam|sham|raat|dopahar|baje|kar do|kardo|rakh do|daal do|hata do|badal do|shift kar|har|itwaar|peer|mangal|budh|jumeraat|juma|ghanta|mere|mera|wala|wale|ko|ka|ki|hai)\b/i;
 
@@ -237,7 +237,11 @@ export async function planWithLlm(
     model = out.model;
     tokens = out.tokens;
     const parsed = PlanSchema.safeParse(out.data);
-    if (parsed.success) return { plan: withRealIds(parsed.data, ctx.ids), model, attempts: attempt, raw, tokens };
+    if (parsed.success) {
+      const plan = withRealIds(parsed.data, ctx.ids);
+      if (plan.reply_language !== 'en') plan.reply_tts = await forVoice(plan.reply_tts, plan.reply_text);
+      return { plan, model, attempts: attempt, raw, tokens };
+    }
     messages = [
       ...messages,
       { role: 'assistant', content: JSON.stringify(out.data) },

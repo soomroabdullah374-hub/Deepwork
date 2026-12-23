@@ -28,6 +28,7 @@ import {
 import { type ChatMessage, chatJson, type ChatOptions } from './llm.ts';
 import { planWithLlm, promptContext } from './planner.ts';
 import { MUTATING_TYPES, type ResolvedAction, resolvePlan } from './resolve.ts';
+import { forVoice, URDU_SCRIPT } from './script.ts';
 
 export const CALL_ACTIONS = ['none', 'start', 'snooze', 'move', 'skip', 'done', 'add', 'remind', 'plan', 'change'] as const;
 export type CallActionType = (typeof CALL_ACTIONS)[number];
@@ -764,14 +765,13 @@ export interface TurnAnswer {
   end_call: boolean;
 }
 
-const URDU_SCRIPT = /[\u0600-\u06FF]/;
 const ROMAN_URDU = /\b(hai|hain|aap|kar|baje|theek|kya|nahi|mein|ji)\b/i;
 
 /** Which voice reads a line: they may switch language in the middle of a call. */
 export const languageOf = (voice: string): 'en' | 'ur-Latn' => (URDU_SCRIPT.test(voice) || ROMAN_URDU.test(voice) ? 'ur-Latn' : 'en');
 
 /** What they said → the agent's words, and what was changed. */
-export async function callTurn(input: TurnInput, ask: typeof callReply = callReply): Promise<TurnAnswer> {
+export async function callTurn(input: TurnInput, ask: typeof callReply = callReply, script: typeof forVoice = forVoice): Promise<TurnAnswer> {
   const { db, state, now, subject, history, said, pending, readsPlan } = input;
   const { block } = subject;
   const romanUrdu = state.profile.language === 'ur-Latn';
@@ -869,9 +869,11 @@ export async function callTurn(input: TurnInput, ask: typeof callReply = callRep
   const doneNow = outcome.changed ? actionKey(action, scope) : null;
   const nextDone = doneNow ? [...done, doneNow] : done;
   const nextOffered = outcome.changed ? [] : offeredNext;
+  const language = languageOf(line.voice);
+  const finished = outcome.ok && (outcome.finished === true || (instead && outcome.changed));
   return {
     heard: reply.heard || (said ?? ''),
-    reply: { ...line, language: languageOf(line.voice) },
+    reply: { text: line.text, voice: language === 'en' ? line.voice : await script(line.voice, line.text), language },
     action: {
       type: action.type,
       ok: outcome.ok,
@@ -879,11 +881,11 @@ export async function callTurn(input: TurnInput, ask: typeof callReply = callRep
       minutes: action.minutes ?? null,
       date: outcome.date ?? action.date ?? null,
       time: action.time ?? null,
-      finished: outcome.ok && (outcome.finished === true || (instead && outcome.changed)),
+      finished,
     },
     changed: outcome.changed,
     pending: nextOffered.length || nextDone.length ? { run_id: '', summary: '', offered: nextOffered, done: nextDone } : null,
-    // the plan is read out next: they get to answer
-    end_call: reply.end_call && action.type !== 'plan',
+    // the plan is read out next: they get to answer; what the call was for is settled: nothing more to say
+    end_call: (reply.end_call || (finished && !line.text.includes('?'))) && action.type !== 'plan',
   };
 }

@@ -22,6 +22,7 @@ import {
   runCallAction,
   type TurnInput,
 } from '../_shared/assistant/call.ts';
+import { forVoice } from '../_shared/assistant/script.ts';
 import { HttpError } from '../_shared/http.ts';
 import type { AppState, Block } from '../_shared/state.ts';
 import { G_AI, G_CLOUD, makeState, NOW, S_MON26, S_SUN25 } from './fixtures.ts';
@@ -361,6 +362,13 @@ Deno.test('on a call about their own reminder, "I took it" and "later" are about
     assertEquals([out.action?.type, out.action?.ok, out.action?.block_id, out.changed, out.end_call], [type, true, null, false, true]);
     assertEquals([out.action?.finished, changes], [true, []]);
   }
+  // it is settled, so the call is over without another "anything else?"; a question gets its answer
+  const settled = async (text: string) =>
+    (await callTurn(
+      { db: fakeCallDb(), state, now: NOW, subject: MEDICINE.subject, history: [], said: 'x', pending: null, readsPlan: true },
+      () => Promise.resolve(reply({ action: action({ type: 'done' }), reply: text, reply_voice: text, end_call: false })),
+    )).end_call;
+  assertEquals([await settled('Great, all done.'), await settled('Great. Anything else?')], [true, false]);
   // "das minute baad" and "7 baje kar do": it calls again then
   const later = await turn({ type: 'snooze', minutes: 10 });
   assertEquals([later.out.action?.type, later.out.action?.ok, later.out.changed, later.out.action?.finished], ['remind', true, true, false]);
@@ -373,6 +381,26 @@ Deno.test('on a call about their own reminder, "I took it" and "later" are about
   // something on their plan, named by its number, is still that thing
   const item = await turn({ type: 'done', item: 1 });
   assertEquals([item.out.action?.block_id, item.out.action?.finished, item.changes[0]?.fn], [S_SUN25, false, 'block_action']);
+});
+
+Deno.test('an Urdu reply in English letters is written again for the voice', async () => {
+  const { state, day } = setup();
+  state.profile.language = 'ur-Latn';
+  const asked: string[] = [];
+  const turn = (text: string, voice: string) =>
+    callTurn(
+      { db: fakeCallDb(), state, now: NOW, subject: day.subject, history: [], said: 'x', pending: null, readsPlan: true },
+      () => Promise.resolve(reply({ reply: text, reply_voice: voice })),
+      (voice, words) =>
+        forVoice(voice, words, () => {
+          asked.push(words);
+          return Promise.resolve({ data: { urdu: 'ٹھیک ہے۔' }, model: 'm', mode: 'plain' });
+        }),
+    );
+  assertEquals((await turn('Theek hai.', 'Theek hai.')).reply, { text: 'Theek hai.', voice: 'ٹھیک ہے۔', language: 'ur-Latn' });
+  assertEquals((await turn('Ji.', 'جی۔')).reply.voice, 'جی۔');
+  assertEquals((await turn('Okay, done.', 'Okay, done.')).reply, { text: 'Okay, done.', voice: 'Okay, done.', language: 'en' });
+  assertEquals(asked, ['Theek hai.']);
 });
 
 Deno.test('asked for the plan, the app gets the day to read out', async () => {
