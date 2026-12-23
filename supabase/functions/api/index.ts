@@ -81,7 +81,7 @@ import {
 import { isAutoApplicable, MUTATING_TYPES, type ResolvedAction, resolvePlan } from '../_shared/assistant/resolve.ts';
 import { type Plan, PlanSchema } from '../_shared/assistant/schema.ts';
 import { draftPlan } from '../_shared/assistant/draft.ts';
-import { runEval, runVoiceCheck, type VoicePhrase } from '../_shared/assistant/eval.ts';
+import { EVAL_CASES, runEval, runVoiceCheck, type VoicePhrase } from '../_shared/assistant/eval.ts';
 import { hasCronSecret } from '../_shared/cron.ts';
 
 type Params = Record<string, string>;
@@ -1037,7 +1037,9 @@ route('POST', '/assistant/speak', async (ctx) => {
 route('POST', '/assistant/eval', async (ctx) => {
   if (!(await hasCronSecret(ctx.req))) throw new HttpError(401, 'unauthorized', 'Not allowed.');
   const body = await readJson<{ cases?: unknown }>(ctx.req);
-  const cases = Array.isArray(body.cases) ? body.cases.map(Number).filter((n) => n >= 1 && n <= 40) : undefined;
+  // each case costs a few thousand of the day's free tokens, so they are always named
+  const cases = (Array.isArray(body.cases) ? body.cases.map(Number) : []).filter((n) => EVAL_CASES.some((c) => c.n === n));
+  if (!cases.length) throw new HttpError(400, 'invalid', 'Which cases?');
   const out = await runEval(cases);
   return json({ ...out, provider: config.llm.label, model: config.llm.model });
 });

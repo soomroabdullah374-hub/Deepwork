@@ -1,11 +1,13 @@
--- The 40-utterance assistant eval (02_Prompts/ASSISTANT_SYSTEM_PROMPT.md), run against the
--- deployed API. Paste the whole file into the Supabase SQL editor once LLM_API_KEY is in the
--- Edge Function secrets. It answers with one row: how many cases passed, and the failures.
+-- The assistant's exam (EVAL_CASES in supabase/functions/_shared/assistant/eval.ts; the first
+-- 40 come from 02_Prompts/ASSISTANT_SYSTEM_PROMPT.md), run against the deployed API. Paste the
+-- whole file into the Supabase SQL editor. It answers with one row: how many cases passed, and
+-- the failures.
 --
 -- The eval makes real model calls, so the API accepts it only with this project's cron
 -- secret, read from Vault here (it never leaves the database). Cases go in small batches so
 -- each request stays inside the Edge Function time limit, also when a free LLM key has to
--- wait out its per-minute limit. To run part of it, change the range in the last select.
+-- wait out its per-minute limit. To run part of it, change the range in the last select: a
+-- case costs about 4,000 tokens, and a free Groq key has 200,000 a day for everything.
 
 create or replace function pg_temp.j(p text) returns jsonb
 language plpgsql immutable as $$
@@ -15,7 +17,7 @@ exception when others then
   return null;
 end $$;
 
-create or replace function pg_temp.assistant_eval(p_first int default 1, p_last int default 40, p_batch int default 4)
+create or replace function pg_temp.assistant_eval(p_first int default 1, p_last int default 58, p_batch int default 4)
 returns table (n int, pass boolean, utterance text, expected jsonb, got jsonb, note text)
 language plpgsql as $$
 declare
@@ -29,8 +31,8 @@ declare
   x        jsonb;
 begin
   perform extensions.http_set_curlopt('CURLOPT_TIMEOUT_MS', '150000');
-  while v_from <= least(p_last, 40) loop
-    v_to := least(v_from + p_batch - 1, p_last, 40);
+  while v_from <= p_last loop
+    v_to := least(v_from + p_batch - 1, p_last);
     begin
       select status, content into v_status, v_body
         from extensions.http(('POST', v_url,
@@ -63,4 +65,4 @@ select count(*) filter (where pass) as passed,
        count(*) as total,
        jsonb_agg(jsonb_build_object('n', n, 'said', utterance, 'expected', expected, 'got', got, 'note', note)
                  order by n) filter (where not pass) as failures
-  from pg_temp.assistant_eval(1, 40);
+  from pg_temp.assistant_eval(1, 58);
