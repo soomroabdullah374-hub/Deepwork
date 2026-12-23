@@ -665,7 +665,7 @@ Deno.test('a bigger request is saved at once when it is clear, and explained whe
   assertStringIncludes(open.out.problem ?? '', 'By when do you want to finish Spanish?');
 });
 
-Deno.test('on a call, a day they did not name is looked at again before anything is saved', async () => {
+Deno.test('on a call, a day they did not name and a call for nothing are looked at again before anything is saved', async () => {
   const gym = (date: string) => ({
     heard: 'kal shaam 7 baje gym', asked_date: null, asked_time: null, reply: 'Theek hai, kal shaam 7 baje gym add kar diya.', reply_voice: 'ٹھیک ہے',
     action: action({ type: 'add', title: 'Gym', date, time: '19:00', minutes: 60 }), end_call: false,
@@ -684,7 +684,8 @@ Deno.test('on a call, a day they did not name is looked at again before anything
     }) as typeof fetch;
     Deno.env.set('LLM_API_KEY', 'gsk_test');
     try {
-      return { date: (await callReply(context, [], said)).action.date, asked };
+      const { action: a } = await callReply(context, [], said);
+      return { date: a.date, title: a.title, asked };
     } finally {
       globalThis.fetch = real;
       Deno.env.delete('LLM_API_KEY');
@@ -696,4 +697,18 @@ Deno.test('on a call, a day they did not name is looked at again before anything
   assertEquals((await ask('kal shaam saat baje gym add kar do', gym('2026-10-26'))).asked.length, 1);
   // no second answer: the first one stands, nobody waits on the phone for nothing
   assertEquals((await ask('kal shaam saat baje gym add kar do', gym('2026-10-27'), null, null, null)).date, '2026-10-27');
+
+  // "call me at ten, I have to phone mum": without its title that call would only read out the plan
+  const call = (title: string | null) => ({
+    heard: 'raat das baje call karna', asked_date: null, asked_time: null, reply: 'Theek hai, raat das baje call karunga.', reply_voice: 'ٹھیک ہے',
+    action: action({ type: 'remind', title, time: '22:00' }), end_call: false,
+  });
+  const mum = await ask('Aur mujhe raat das baje call karna, ammi ko phone karna hai', call(null), call('Ammi ko phone karna'));
+  assertEquals([mum.asked.length, mum.title], [2, 'Ammi ko phone karna']);
+  for (const said of ['raat das baje call karna', 'raat das baje call karke batana ke kal kya karna hai', 'Call me at ten and tell me my plan']) {
+    assertEquals((await ask(said, call(null))).asked.length, 1, said);
+  }
+  for (const said of ['Call me at ten, I have to take my medicine', 'مجھے رات دس بجے کال کرنا، دوائی لینی ہے']) {
+    assertEquals((await ask(said, call(null), call('x'))).asked.length, 2, said);
+  }
 });

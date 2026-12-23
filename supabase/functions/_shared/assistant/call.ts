@@ -28,6 +28,7 @@ import {
 import { calendarLine, otherDay } from './days.ts';
 import { type ChatMessage, chatJson, type ChatOptions } from './llm.ts';
 import { planWithLlm, promptContext } from './planner.ts';
+import { plain } from './quick.ts';
 import { MUTATING_TYPES, type ResolvedAction, resolvePlan } from './resolve.ts';
 import { forVoice, URDU_SCRIPT } from './script.ts';
 
@@ -305,7 +306,7 @@ Put exactly one action in "action". Whenever you talk about something on their p
 - skip: not this time; if they said why, a few English words in "request" ("Not feeling well").
 - done: they already did it.
 - add: something new on their calendar once (gym, a class, an errand, study): "title" (short, e.g. "Gym"; for a session of one of their goals the goal's exact name), "date", "time", "minutes" (how long; 60 if they didn't say), "focus" true for study or deep work (it gets a timer). It is checked and saved at once.
-- remind: they want a call or a reminder at a time (${ex('"5 baje call karna", "20 minute baad phir yaad dilana"', '"call me at 5", "remind me again in 20 minutes"')}): "title" is what for (null: you will tell them their plan then), and "date" and "time", or "minutes" from now. It takes no time on the calendar. You will call them then, so say so.
+- remind: they want a call or a reminder at a time (${ex('"5 baje call karna", "20 minute baad phir yaad dilana"', '"call me at 5", "remind me again in 20 minutes"')}): "title" is what for, in a few words (${ex('"mujhe 6 baje call karna, dawai leni hai": "Dawai leni hai"', '"call me at 6, I have to take my medicine": "Take my medicine"')}; null only when they gave nothing: you will tell them their plan then), and "date" and "time", or "minutes" from now. It takes no time on the calendar. You will call them then, so say so.
 - ${c.readsPlan ? `plan: they ask what is on their plan or schedule: "date" is the day they mean. The app reads that day out right after your words, so only say something like ${ex('"Ji, suniye."', '"Sure, here it is."')} and never list it yourself.` : 'For a question about their plan: none, and tell them in short, each thing with its time.'}
 - change: any other change, or several at once (their weekly rhythm, removing something from every week, a call or reminder every day, how early calls come): write the whole request in plain English in "request", with the names, days and times, e.g. "Move Friday's gym to Saturday 6 pm". It is checked and saved at once.
 - none: just talking, or you need to ask something.${c.about === 'note' ? `
@@ -468,7 +469,7 @@ export async function callReply(c: CallContext, history: CallLine[], said: strin
     return parsed.data;
   };
   const first = await answer(15_000);
-  const off = note ? null : wrongDate(first, said, c.today);
+  const off = note ? null : wrongDate(first, said, c.today) ?? (c.about === 'note' ? null : forNothing(first, said));
   if (!off) return holdOffer(first);
   messages.push({ role: 'assistant', content: JSON.stringify(first) }, { role: 'user', content: `${off} Return the whole JSON object again.` });
   // they are waiting on the phone: without a second answer the first one stands
@@ -479,6 +480,21 @@ export async function callReply(c: CallContext, history: CallLine[], said: strin
 export function wrongDate({ action: a, asked_date }: CallReply, said: string | null, today: string): string | null {
   const dates = [...new Set([a.date, asked_date].filter((d): d is string => !!d))];
   return said ? otherDay(said, dates.map((date) => ({ date, night: !!a.time && a.time < '05:00' })), today) : null;
+}
+
+// "ammi ko phone karna hai", "I have to take my medicine": they said what the call is for
+const WHAT_FOR = [
+  / [a-z]{2,}n(?:a|i|e|ay|ey) (?:hai|hain|he|hy|h|hoga|hogi) /,
+  / (?:i (?:have|need|want) to|i must|ive got to|i gotta|because|about) /,
+  / [^ ]+(?:نا|نی|نے) (?:ہے|ہیں|ہوگا|ہوگی) /,
+];
+const THEIR_PLAN = / (?:schedule|plans?|kya|kia|what|شیڈول|پلان|کیا) /;
+
+/** A call that would only read out their plan, though they said what it is for: what to tell the agent, or null. */
+export function forNothing({ action: a }: CallReply, said: string | null): string | null {
+  const words = ` ${plain(said ?? '')} `;
+  if (a.type !== 'remind' || a.title || THEIR_PLAN.test(words) || !WHAT_FOR.some((form) => form.test(words))) return null;
+  return 'If they said what you should call them for, put it in "title" in a few words and say it back; if they only said why not now, answer the same again.';
 }
 
 // ───────────────────────── carrying out what they decided
@@ -533,11 +549,11 @@ const LIVE = new Set<Block['status']>(['planned', 'snoozed', 'missed']);
 
 /** "AI Agent project" is a session of that goal, not something new. */
 function goalNamed(state: AppState, title: string, focus: boolean): AppState['goals'][number] | undefined {
-  const plain = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-  const name = plain(title);
+  const bare = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const name = bare(title);
   const active = state.goals.filter((g) => g.status === 'active');
-  const near = focus && name.length >= 4 ? active.filter((g) => plain(g.title).includes(name) || name.includes(plain(g.title))) : [];
-  return active.find((g) => plain(g.title) === name) ?? (near.length === 1 ? near[0] : undefined);
+  const near = focus && name.length >= 4 ? active.filter((g) => bare(g.title).includes(name) || name.includes(bare(g.title))) : [];
+  return active.find((g) => bare(g.title) === name) ?? (near.length === 1 ? near[0] : undefined);
 }
 
 /** When to call again: "at 5" is the next time the clock shows it, "in 20 minutes" is from now. */

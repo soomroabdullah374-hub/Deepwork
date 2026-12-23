@@ -70,7 +70,7 @@ begin
       when 1 then jsonb_build_array(
         jsonb_build_object('say', 'Kal ka schedule bata do', 'type', 'plan', 'date', (v_today + 1)::text),
         jsonb_build_object('say', 'Kal ki class chaar baje kar do', 'type', 'move', 'has', 'class 16:00'),
-        jsonb_build_object('say', 'Aur mujhe raat das baje call karna, ammi ko phone karna hai', 'type', 'remind', 'has', 'reminder 22:00 call'))
+        jsonb_build_object('say', 'Aur mujhe raat das baje call karna, ammi ko phone karna hai', 'type', 'remind', 'has', 'reminder 22:00 call "%ammi'))
       when 2 then jsonb_build_array(
         jsonb_build_object('say', 'Okay, what do I have today?', 'type', 'plan', 'date', v_today::text),
         jsonb_build_object('say', 'Good. Remind me about the medicine again in 15 minutes', 'type', 'remind,snooze', 'has', 'reminder'),
