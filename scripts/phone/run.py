@@ -37,6 +37,7 @@ KARACHI = 5 * 3600  # the time zone of the virtual phone
 KILN = (184, 83, 47)  # the colour behind the logo
 BOTH = (30, 34)  # Android 11, what a Vivo Y51 runs, and Android 14
 EVERY = ()
+GYM = re.compile('gym|جم|جیم|جام', re.I)  # as it is heard through the microphone of a virtual phone
 
 
 @dataclass
@@ -568,8 +569,7 @@ def usual() -> None:
     finally:
         p.undoze()
         p.wake('1234')
-        sh('locksettings clear --old 1234')
-        p.wake()
+        p.forget_pin('1234')
         if alone:
             p.internet(True)
     p.home()
@@ -614,8 +614,7 @@ def locked() -> None:
     finally:
         p.undoze()
         p.wake('1234')
-        sh('locksettings clear --old 1234')
-        p.wake()
+        p.forget_pin('1234')
     moved = item.start + 600
     p.open('deepwork://today')
     check(finds(rf'^{item.name}, {hm(moved)}'), f'Today shows the new time {hm(moved)}')
@@ -626,11 +625,11 @@ def locked() -> None:
 
 @part('Nobody answers: a missed call, and a second one after five minutes', 'calls')
 def missed() -> None:
-    item = book('Gym', 170, lead=0, call=1, focus=False)
+    item = book('Gym', 230, lead=0, call=2, focus=False)  # the note about the missed call stays up a minute
     p.close_app()
     p.sleep()
-    rang = item.hear('call', 'rang', item.start - 60)
-    on_time(rang, item.start - 60, 'the call')
+    rang = item.hear('call', 'rang', item.start - 120)
+    on_time(rang, item.start - 120, 'the call')
     gone = p.hear(item.log('call', 'missed'), rang.at, 75)
     check(45 < gone.at - rang.at < 60, f'it rings for {gone.at - rang.at:.0f} s')
     p.wake()
@@ -967,6 +966,47 @@ def take_the_latest() -> None:
     time.sleep(0.6)
 
 
+@part('It opens where you want it: from the icon, from a note, after Back, and with larger text', 'life')
+def opened() -> None:
+    item = book('Read chapter one', not_yet_booked(6 * 3600), focus=False)
+    page, today = f'deepwork://item/{item.key}', re.compile('^Good (morning|afternoon|evening)')
+
+    def buttons_work(when: str) -> None:
+        p.wait(today, timeout=20)
+        p.press('Set a reminder')
+        check(shows('^New reminder$', 10), f'{when}: the buttons open their pages')
+        p.back()
+
+    p.open(page)
+    check(shows(f'^{item.name}$', 20), 'a link opens its page')
+    p.close_app()
+    p.launch()
+    check(shows(today, 20), f'cleared out of memory and opened from its icon, it starts on the page of today: {p.words(160)}')
+    p.close_app()
+    p.open('deepwork://insights')
+    check(shows(SCREENS['insights'], 20), f'and with another link on that page: {p.words(160)}')
+    p.open('deepwork://today')
+    p.leave()
+    check(p.alive(), 'left with Back, the app stays in memory')
+    p.open(page)
+    check(shows(f'^{item.name}$', 20), f'a note then opens its page: {p.words(160)}')
+    p.leave()
+    p.launch()
+    buttons_work('left with Back and opened again')
+    try:
+        sh('settings put system font_scale 1.15')
+        time.sleep(4)
+        p.open('deepwork://today')
+        buttons_work('with larger text, changed while it is open')
+        p.shot('larger-text')
+    finally:
+        sh('settings put system font_scale 1.0')
+        time.sleep(4)
+    p.open('deepwork://today')
+    buttons_work('and back to the usual size')
+    remove(item)
+
+
 @part('A goal, from the first idea to its page', 'life')
 def goal() -> None:
     p.open('deepwork://new-goal')
@@ -1238,13 +1278,18 @@ def dictate() -> None:
     p.wait(re.compile('^Listening$', re.I), timeout=20)
     time.sleep(1)
     speak('gym_ur.m4a')
-    p.wait('Review changes', timeout=60)
+    if 'question' in str(p.wait(re.compile('^(Review changes|One question first)$', re.I), timeout=60)).lower():
+        # not sure about the hour it heard: it asks, with the likely ones as buttons
+        p.shot('dictated-question')
+        say(f'it asks: {p.words(400)}')
+        p.tap(re.compile(r'^\D*7(:00)?\D*$'))
+        p.wait('Review changes', timeout=60)
     p.shot('dictated')
-    check(finds(re.compile('gym|جم', re.I), 5), f'it understood the voice: {p.words(500)}')
+    check(finds(GYM, 5), f'it understood the voice: {p.words(500)}')
     push('Apply 1 change')
     p.wait('Undo', timeout=30)
     p.shot('dictated-saved')
-    gym = until(lambda: next((a for a in p.plan() if a['id'].startswith('start:') and re.search('gym|جم', a['title'], re.I)), None), 15)
+    gym = until(lambda: next((a for a in p.plan() if a['id'].startswith('start:') and GYM.search(a['title'])), None), 15)
     check(gym and hm(gym['at'] / 1000) == '7:00', f'the phone is set for tomorrow at 7: {gym and time.strftime("%a %H:%M", local(gym["at"] / 1000))}')
     p.tap('Undo')
     check(shows('^Undone'), 'undo')

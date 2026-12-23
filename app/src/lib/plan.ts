@@ -7,8 +7,8 @@
 // else from its goal or series, else from Settings. They always come; quiet hours only hold
 // back follow-ups and deadline notes until they are over.
 
-import { alertTimes, callsFor, dayToTell, type DayToTell, inOrder, remindsOn, reminderTimes, shownReminder, shownTitle, wholeDay } from './agenda';
-import { addDays, clockLabel, lengthLabel, localDate, localMinutes, localTime, localToUtc, rangeLabel, timeToMinutes } from './time';
+import { alertTimes, callsFor, dayOfCall, dayToTell, type DayToTell, inOrder, remindsOn, reminderTimes, shownReminder, shownTitle, wholeDay } from './agenda';
+import { addDays, clockLabel, dayLabel, lengthLabel, localDate, localMinutes, localTime, localToUtc, rangeLabel, timeToMinutes } from './time';
 import type { AppState, Block, Profile } from './types';
 
 export { alertTimes, reminderTimes } from './agenda';
@@ -44,6 +44,9 @@ export interface PhoneAlarm {
   buttons: AlarmButton[];
   /** What `{in}` in the texts counts down to. */
   starts_at?: number;
+  /** The words when it comes after that: put off, or a call that was missed before. */
+  title_now?: string;
+  body_now?: string;
   /** Set as an alarm clock, which Android never holds back. */
   strong?: boolean;
   /** Silent when something of its group was already answered. */
@@ -124,9 +127,11 @@ const TEXTS = {
     goOn: 'Continue',
     customSoon: (time: string) => `At ${time}.`,
     customBody: (time: string) => `You asked to be reminded at ${time}.`,
-    dayTitle: 'Your plan for today', tomorrowTitle: 'Your plan for tomorrow',
-    count: (n: number, today: boolean, first: string) => `${n} thing${n === 1 ? '' : 's'} ${today ? 'today' : 'tomorrow'}, first at ${first}`,
-    empty: (today: boolean) => `Nothing planned for ${today ? 'the rest of today' : 'tomorrow'}.`,
+    day: { today: 'today', tomorrow: 'tomorrow' }, onDay: (date: string) => `on ${date}`,
+    dayTitle: (day: string) => `Your plan for ${day}`,
+    count: (n: number, day: string, first: string) => `${n} thing${n === 1 ? '' : 's'} ${day}, first at ${first}`,
+    emptyToday: 'Nothing planned for the rest of today.',
+    empty: (day: string) => `Nothing planned for ${day}.`,
     more: (n: number) => `and ${n} more`,
     morning: (name: string) => (name ? `Good morning, ${name}` : 'Good morning'),
     eveningTitle: (done: number, of: number) => `${done} of ${of} session${of === 1 ? '' : 's'} done today`,
@@ -160,9 +165,11 @@ const TEXTS = {
     goOn: 'Jari rakhein',
     customSoon: (time: string) => `${time} par.`,
     customBody: (time: string) => `Aap ne ${time} par yaad dilane ko kaha tha.`,
-    dayTitle: 'Aaj ka plan', tomorrowTitle: 'Kal ka plan',
-    count: (n: number, today: boolean, first: string) => `${today ? 'Aaj' : 'Kal'} ${n} kaam, pehla ${first} par`,
-    empty: (today: boolean) => (today ? 'Aaj ab kuch nahi hai.' : 'Kal ke liye kuch nahi hai.'),
+    day: { today: 'Aaj', tomorrow: 'Kal' }, onDay: (date: string) => `${date} ko`,
+    dayTitle: (day: string) => `${day} ka plan`,
+    count: (n: number, day: string, first: string) => `${day} ${n} kaam, pehla ${first} par`,
+    emptyToday: 'Aaj ab kuch nahi hai.',
+    empty: (day: string) => `${day} ke liye kuch nahi hai.`,
     more: (n: number) => `aur ${n} mazeed`,
     morning: (name: string) => (name ? `Subah bakhair, ${name}` : 'Subah bakhair'),
     eveningTitle: (done: number, of: number) => `Aaj ${of} mein se ${done} session mukammal`,
@@ -197,6 +204,31 @@ export function quietLeft(at: number, tz: string, quietStart: string, quietEnd: 
   const m = localMinutes(at, tz);
   const inside = from === to ? false : from < to ? m >= from && m < to : m >= from || m < to;
   return inside ? (to - m + 1440) % 1440 : 0;
+}
+
+/** What a call says it is about when it tells a day; `at` is when it comes. */
+function dayWords(state: AppState, day: DayToTell, at: Date | number, h24: boolean): Pick<PhoneAlarm, 'title' | 'body'> {
+  const { profile } = state;
+  const t = TEXTS[profile.language] ?? TEXTS.en;
+  const date = dayLabel(day.date);
+  const near = day.today ? t.day.today : day.date === addDays(localDate(at, profile.timezone), 1) ? t.day.tomorrow : null;
+  const things = inOrder(day, profile);
+  return {
+    title: t.dayTitle(near ?? date),
+    body: things.length
+      ? t.count(things.length, near ?? t.onDay(date), clockLabel(localTime(things[0].at, profile.timezone), h24))
+      : day.today ? t.emptyToday : t.empty(near ?? date),
+  };
+}
+
+/** The call for "Call me": it tells what is left of today, or `date`. */
+export function callForDay(state: AppState, now: Date, h24: boolean, date?: string): PhoneAlarm {
+  const at = now.getTime();
+  const day = dayOfCall(state, date, now);
+  return {
+    id: `now-${at}`, kind: 'daily_call', mode: 'call', at, until: at + 10 * MIN, group: '', buttons: [], strong: true, url: 'deepwork://today',
+    about: 'day', date: day.date, ...dayWords(state, day, now, h24),
+  };
 }
 
 export function planPhone(state: AppState, now: Date, options: PhoneOptions): PhonePlan {
@@ -281,7 +313,7 @@ export function planPhone(state: AppState, now: Date, options: PhoneOptions): Ph
       const hint = p.hide_titles ? t.getReady : b.note || (step ? t.nextStep(step) : note || t.getReady);
       add({
         ...about, id: `lead:${group}:${lead}`, kind: 'lead', at: start - lead * MIN, until: start, strong: true, url,
-        title: t.leadTitle(name), body: `${range} · ${hint}`,
+        title: t.leadTitle(name), title_now: t.startTitle(name), body: `${range} · ${hint}`,
         buttons: [
           button('ok', session ? t.ready : t.ok),
           // with a quarter of an hour or less, "again in 10 minutes" would come too late
@@ -292,7 +324,7 @@ export function planPhone(state: AppState, now: Date, options: PhoneOptions): Ph
     }
     if (call > 0 && callsFor(p, b)) {
       const ring = { ...about, kind: 'call', mode: 'call', about: 'block', strong: true, unless_answered: p.call_mode !== 'always', url, title: name } as const;
-      add({ ...ring, id: `call:${group}:${call}`, at: start - call * MIN, until: start, body: t.callBody(clock(start)) });
+      add({ ...ring, id: `call:${group}:${call}`, at: start - call * MIN, until: start, body: t.callBody(clock(start)), body_now: t.callNow(range) });
       // added or moved too late for that one, or the phone was off: no item starts without a call
       add({ ...ring, id: `call:${group}:0`, at: start, until: Math.min(end, start + 30 * MIN), unless_called: true, body: t.callNow(range) });
     }
@@ -315,11 +347,7 @@ export function planPhone(state: AppState, now: Date, options: PhoneOptions): Ph
   };
   const dayCall = (time: number) => {
     const day = dayToTell(state, time);
-    const things = inOrder(day, p);
-    return {
-      about: 'day' as const, date: day.date, title: day.today ? t.dayTitle : t.tomorrowTitle,
-      body: things.length ? t.count(things.length, day.today, clock(things[0].at)) : t.empty(day.today),
-    };
+    return { about: 'day' as const, date: day.date, ...dayWords(state, day, time, options.h24) };
   };
 
   for (let i = -1; i <= DAYS; i++) {
@@ -339,9 +367,10 @@ export function planPhone(state: AppState, now: Date, options: PhoneOptions): Ph
       if (r.about === 'schedule') {
         if (call === null) {
           const day = dayToTell(state, time);
+          const { title: heading, body } = dayWords(state, day, time, options.h24);
           add({
             ...about, id: `start:${group}`, kind: 'custom', at: time, until: time + 12 * HOUR, buttons: [button('ok', t.ok), button('again', t.again)],
-            title: day.today ? t.dayTitle : t.tomorrowTitle, body: list(day, '\n') || t.empty(day.today),
+            title: heading, body: list(day, '\n') || body,
           });
         } else {
           add({ ...ring, id: `call:${group}:0`, at: time, until: time + 2 * HOUR, unless_answered: false, ...dayCall(time) });
@@ -351,11 +380,17 @@ export function planPhone(state: AppState, now: Date, options: PhoneOptions): Ph
 
       if (lead > 0) {
         add({
-          ...about, id: `lead:${group}:${lead}`, kind: 'custom', at: time - lead * MIN, until: time, title: t.leadTitle(title), body: t.customSoon(clock(time)),
+          ...about, id: `lead:${group}:${lead}`, kind: 'custom', at: time - lead * MIN, until: time,
+          title: t.leadTitle(title), title_now: t.startTitle(title), body: t.customSoon(clock(time)), body_now: t.customBody(clock(time)),
           buttons: [button('ok', t.ok), ...(lead > 15 ? [button('again', t.again)] : []), button('done', t.done)],
         });
       }
-      if (call) add({ ...ring, id: `call:${group}:${call}`, at: time - call * MIN, until: time, about: 'note', title, body: t.callBody(clock(time)) });
+      if (call) {
+        add({
+          ...ring, id: `call:${group}:${call}`, at: time - call * MIN, until: time, about: 'note',
+          title, body: t.callBody(clock(time)), body_now: t.customBody(clock(time)),
+        });
+      }
       if (call !== null) {
         add({
           ...ring, id: `call:${group}:0`, at: time, until: time + 2 * HOUR, about: 'note', title, body: t.customBody(clock(time)),

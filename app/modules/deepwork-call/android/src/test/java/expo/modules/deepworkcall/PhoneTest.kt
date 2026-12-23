@@ -9,6 +9,8 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
+import android.net.Uri
+import android.os.Bundle
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
@@ -311,6 +313,43 @@ class PhoneTest {
     assertEquals(4, history.size)
     assertEquals(0, alarms.scheduledAlarms.size)
   }
+
+  @Test
+  fun `called again after the start, it no longer says in how many minutes`() {
+    plan(alarm("c", 25, "call") { put("starts_at", evening + 26 * MINUTE).put("body_now", "It's time, 8:00–9:00 PM") })
+    pass(25, 5)
+    assertEquals("Starts in 1 min", RingService.ringing!!.body(now, Store.words(app)))
+    pass(6)
+    assertEquals("It's time, 8:00–9:00 PM", RingService.ringing!!.body(now, Store.words(app)))
+  }
+
+  @Test
+  fun `asked for in the app, a call rings at once and only once`() {
+    screen(on = true)
+    val open = Robolectric.buildActivity(Activity::class.java).get()
+    App.onActivityStarted(open)
+    RingService.askedFor(app, askedFor("now-1"))
+    RingService.askedFor(app, askedFor("now-2")) // tapped twice
+    startServices()
+    App.onActivityStopped(open)
+    assertEquals("now-1", RingService.ringing?.id)
+    assertEquals(CallActivity::class.java.name, shadowOf(app).nextStartedActivity.component?.className)
+    RingService.decline(app, RingService.ringing!!)
+    pass(5)
+    assertEquals(listOf("now-1 rang", "now-1 declined"), history)
+  }
+
+  @Test
+  fun `asked for and the app left meanwhile, the phone rings all the same`() {
+    RingService.askedFor(app, askedFor("now-1"))
+    // from behind other apps Android only lets an alarm start a call
+    assertNull(RingService.ringing)
+    assertNotNull(alarms.scheduledAlarms.single().alarmClockInfo)
+    pass(0, 5)
+    assertEquals("now-1", RingService.ringing?.id)
+  }
+
+  private fun askedFor(id: String) = Alarm(alarm(id, 0, "call") { put("kind", "daily_call").put("group", "") })
 
   @Test
   fun `answering stops the ringing and there is no second call`() {
@@ -668,6 +707,31 @@ class PhoneTest {
   }
 
   @Test
+  fun `put off for longer than was left, a reminder says that it's time`() {
+    plan(seenButton(alarm("a", 10) { put("starts_at", evening + 15 * MINUTE).put("title", "Gym in {in}").put("title_now", "It's time: Gym") }))
+    pass(10)
+    assertEquals("Gym in 5 min", shown.single().title())
+    shown.single().press("In 10 min")
+    pass(10)
+    assertEquals("It's time: Gym", shown.single().title())
+  }
+
+  @Test
+  fun `moved from the note before it, a session comes back with its new time`() {
+    plan(
+      alarm("lead", 10) {
+        put("title", "Exam prep in {in}").put("title_now", "It's time: Exam prep").put("body", "8:00–9:00 PM · Chapter 3")
+        put("buttons", JSONArray().put(JSONObject().put("id", "snooze").put("label", "10 min later")))
+      },
+    )
+    pass(10)
+    shown.single().press("10 min later")
+    pass(40)
+    assertEquals("It's time: Exam prep", shown.single().title())
+    assertEquals(Notes.clock(app, evening + 50 * MINUTE), shown.single().text())
+  }
+
+  @Test
   fun `the app's next plan replaces what the phone added for a moved session`() {
     plan(alarm("start", 40) { put("until", evening + 100 * MINUTE); put("buttons", JSONArray().put(JSONObject().put("id", "snooze").put("label", "Later"))) })
     pass(40)
@@ -765,7 +829,7 @@ class PhoneTest {
     shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10 * MINUTE + 400))
     plan(alarm("later", 30))
     assertNotNull(Store.find(app, "a"))
-    AlarmReceiver().onReceive(app, Intent(AlarmReceiver.DUE).setData(android.net.Uri.fromParts("deepwork-alarm", "a", null)))
+    AlarmReceiver().onReceive(app, Intent(AlarmReceiver.DUE).setData(Uri.fromParts("deepwork-alarm", "a", null)))
     assertEquals(1, shown.size)
   }
 
@@ -785,6 +849,54 @@ class PhoneTest {
     Store.clear(app)
     assertEquals(0, alarms.scheduledAlarms.size)
     assertEquals(emptyList<Alarm>(), Store.plan(app))
+  }
+
+  // ----- which page the app opens on ------------------------------------------------------------------
+
+  private val fromIcon get() = Intent(Intent.ACTION_MAIN)
+  private fun link(page: String) = Intent(Intent.ACTION_VIEW, Uri.parse("deepwork://$page"))
+
+  /** What the app is told once its window is in front. `then`: what Android hands over after building the window. */
+  private fun openedAt(first: Intent, saved: Bundle? = null, then: Intent? = null): String? {
+    val window = Robolectric.buildActivity(Activity::class.java, first).get()
+    val opened = OpenedFromNote(app)
+    var page: String? = "not known yet"
+    opened.onCreate(window, saved)
+    Opening.whenKnown { page = it }
+    if (then != null) opened.onNewIntent(then)
+    assertEquals("not known yet", page)
+    opened.onResume(window)
+    opened.onPause(window)
+    return page
+  }
+
+  @Test
+  fun `a tapped note opens its page, the app's icon the app`() {
+    assertEquals("deepwork://item/1", openedAt(link("item/1")))
+    assertEquals("deepwork://item/2?start=1", openedAt(link("item/2?start=1")))
+    assertNull(openedAt(fromIcon))
+  }
+
+  @Test
+  fun `a window that is built again forgets the page it was first opened for`() {
+    // Android cleared the app out of memory, or the text size changed: it hands over the first link once more
+    assertNull(openedAt(link("item/1"), saved = Bundle()))
+    assertNull(openedAt(link("item/1"), saved = Bundle(), then = fromIcon))
+    assertEquals("deepwork://item/2", openedAt(link("item/1"), saved = Bundle(), then = link("item/2")))
+    // closed with "back" and opened from the recent apps
+    assertNull(openedAt(link("item/1").addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)))
+  }
+
+  @Test
+  fun `asked while the window is in front, the page is known at once`() {
+    val window = Robolectric.buildActivity(Activity::class.java, link("item/1")).get()
+    val opened = OpenedFromNote(app)
+    opened.onCreate(window, null)
+    opened.onResume(window)
+    var page: String? = null
+    Opening.whenKnown { page = it }
+    opened.onPause(window)
+    assertEquals("deepwork://item/1", page)
   }
 
   @Test

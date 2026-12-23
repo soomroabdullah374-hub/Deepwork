@@ -77,9 +77,13 @@ internal class Alarm(val json: JSONObject) {
   val second = json.optBoolean("second")
   val buttons = json.optJSONArray("buttons").objects().map(::Button).filter { it.id.isNotEmpty() }.take(3)
 
-  fun title(now: Long, words: Words) = fill(json.text("title").ifEmpty { "DeepWork" }, now, words)
+  fun title(now: Long, words: Words) = fill(text("title", now).ifEmpty { "DeepWork" }, now, words)
 
-  fun body(now: Long, words: Words) = fill(json.text("body"), now, words)
+  fun body(now: Long, words: Words) = fill(text("body", now), now, words)
+
+  /** Put off or called again, it can come after the start: `title_now` and `body_now` are for then. */
+  private fun text(name: String, now: Long): String =
+    (if (startsAt in 1..now) json.text("${name}_now") else "").ifEmpty { json.text(name) }
 
   /** `{in}` is worked out when the text is shown, so a late or repeated reminder is still right. */
   private fun fill(text: String, now: Long, words: Words): String {

@@ -3,6 +3,8 @@ package expo.modules.deepworkcall
 import android.Manifest
 import android.content.Context
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import com.google.firebase.messaging.FirebaseMessaging
 import expo.modules.interfaces.permissions.Permissions
 import expo.modules.kotlin.Promise
@@ -49,10 +51,13 @@ class DeepworkCallModule : Module() {
       Alarms.arm(context)
     }
 
-    // A conversation without ringing first.
     Function("callNow") { json: String ->
-      context.startActivity(CallActivity.intent(context, Alarm.parse(json), answer = true))
+      val alarm = Alarm.parse(json)
+      Handler(Looper.getMainLooper()).post { safely("the call you asked for") { RingService.askedFor(context, alarm) } }
     }
+
+    // Answers once the app's window is in front.
+    AsyncFunction("openedAt") { promise: Promise -> Opening.whenKnown { promise.resolve(it) } }
 
     Function("currentCall") { CallActivity.state() }
     Function("callReady") { CallActivity.ready() }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
-import { alertTimes, heard, PHONE_WORDS, planPhone, type PhoneAlarm, type PhoneOptions, reminderTimes, willRing } from '../plan';
+import { alertTimes, callForDay, heard, PHONE_WORDS, planPhone, type PhoneAlarm, type PhoneOptions, reminderTimes, willRing } from '../plan';
 import { localDate, localTime, localToUtc } from '../time';
 import type { AppState, Block } from '../types';
 import { block, commitment, makeState, NOW, reminder, TZ } from './fixtures';
@@ -55,6 +55,17 @@ describe('what the phone does by itself: sessions and commitments', () => {
     expect(when({ at: before.until })).toBe('2026-10-26 14:00');
     expect(at.unless_called).toBe(true);
     expect(when({ at: at.until })).toBe('2026-10-26 14:30');
+  });
+
+  it('has other words for a reminder or call that comes after the start', () => {
+    // called again after five minutes, or "In 10 min" pressed late: "in 1 min" would be wrong by then
+    const [lead, call] = about(plan(makeState()).alarms, 'c_mon26');
+    expect(lead).toMatchObject({ title: 'Training class in {in}', title_now: "It's time: Training class" });
+    expect(call).toMatchObject({ body: '2:00 PM, in {in}', body_now: "It's time, 2:00–5:00 PM" });
+    const state = makeState({ reminders: [reminder('r1', 'Take medicine', '18:00', { on_date: '2026-10-25', weekdays: [] })] });
+    const [note, ring] = plan(state).alarms.filter((a) => a.reminder_id === 'r1');
+    expect(note).toMatchObject({ title: 'Take medicine in {in}', title_now: "It's time: Take medicine", body: 'At 6:00 PM.', body_now: 'You asked to be reminded at 6:00 PM.' });
+    expect(ring).toMatchObject({ mode: 'call', body: '6:00 PM, in {in}', body_now: 'You asked to be reminded at 6:00 PM.' });
   });
 
   it('tells the screens which calls really come', () => {
@@ -294,6 +305,25 @@ describe('what the phone does by itself: the day', () => {
     const off = makeState();
     off.profile.daily_call_at = null;
     expect(plan(off).alarms.some((a) => a.kind === 'daily_call')).toBe(false);
+  });
+
+  it('calls when you ask for it, and tells the day you asked about', () => {
+    const state = makeState();
+    const call = callForDay(state, NOW, false);
+    expect(call).toMatchObject({
+      id: `now-${NOW.getTime()}`, kind: 'daily_call', mode: 'call', at: NOW.getTime(), until: NOW.getTime() + 10 * 60_000, about: 'day', date: '2026-10-25', group: '',
+      title: 'Your plan for today', body: '1 thing today, first at 6:00 PM',
+    });
+    expect(callForDay(state, NOW, false, '2026-10-26')).toMatchObject({ date: '2026-10-26', title: 'Your plan for tomorrow', body: '2 things tomorrow, first at 2:00 PM' });
+    // nothing left today, late in the day: tomorrow is worth telling
+    expect(callForDay(state, new Date(utc('2026-10-25T22:00')), false)).toMatchObject({ date: '2026-10-26', title: 'Your plan for tomorrow' });
+    // any other day by its date
+    state.blocks.push(block('dentist', 'commitment', 'Dentist', '2026-10-29T10:00', '2026-10-29T11:00'));
+    expect(callForDay(state, NOW, false, '2026-10-29')).toMatchObject({ date: '2026-10-29', title: 'Your plan for Thu 29 Oct', body: '1 thing on Thu 29 Oct, first at 10:00 AM' });
+    expect(callForDay(state, NOW, false, '2026-10-30')).toMatchObject({ title: 'Your plan for Fri 30 Oct', body: 'Nothing planned for Fri 30 Oct.' });
+    state.profile.language = 'ur-Latn';
+    expect(callForDay(state, NOW, false)).toMatchObject({ title: 'Aaj ka plan', body: 'Aaj 1 kaam, pehla 6:00 PM par' });
+    expect(callForDay(state, NOW, false, '2026-10-29')).toMatchObject({ title: 'Thu 29 Oct ka plan', body: 'Thu 29 Oct ko 1 kaam, pehla 10:00 AM par' });
   });
 
   it('tells your own reminders with the day', () => {

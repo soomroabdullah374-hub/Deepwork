@@ -80,6 +80,7 @@ interface NativePhone {
   goOffIn(seconds: number, alarm: string): void;
   finish(alarm: string): void;
   callNow(alarm: string): void;
+  openedAt(): Promise<string | null>;
   currentCall(): string | null;
   callReady(): void;
   endCall(url: string | null): void;
@@ -118,8 +119,11 @@ export const goOffIn = (seconds: number, alarm: PhoneAlarm): void => native?.goO
 /** You are done with this one of your own reminders: nothing more comes about it. */
 export const finishReminder = (alarm: PhoneAlarm): void => native?.finish(JSON.stringify(alarm));
 
-/** Talk now, without ringing first. */
+/** Rings now. Does nothing while another call is on. */
 export const callNow = (alarm: PhoneAlarm): void => native?.callNow(JSON.stringify(alarm));
+
+/** The page this window of the app was opened for ("deepwork://item/…"), or null for the app itself. */
+export const openedAt = async (): Promise<string | null> => (await native?.openedAt()) ?? null;
 
 export const currentCall = (): CurrentCall | null => read<CurrentCall | null>(native?.currentCall(), null);
 

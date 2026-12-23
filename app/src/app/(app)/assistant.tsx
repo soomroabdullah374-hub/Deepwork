@@ -57,6 +57,8 @@ export default function Assistant() {
   // The step the current recording belongs to, and what its words are for.
   const listening = useRef<number | null>(null);
   const listenFor = useRef<Listen>({ kind: 'request' });
+  // A call was asked for: this page is done as soon as the phone rings.
+  const called = useRef(false);
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
   const planRef = useRef(plan);
@@ -111,7 +113,14 @@ export default function Assistant() {
     if (!focused) rest.current();
   }, [focused]);
   useEffect(() => {
-    const sub = AppStatus.addEventListener('change', (s) => s !== 'active' && rest.current());
+    const sub = AppStatus.addEventListener('change', (s) => {
+      if (s === 'active') return;
+      rest.current();
+      if (called.current) {
+        called.current = false;
+        goBack();
+      }
+    });
     return () => sub.remove();
   }, []);
 
@@ -207,13 +216,13 @@ export default function Assistant() {
     void ask(text, meta);
   };
 
-  /** "Call me now", "start now": said, and then it happens. */
+  /** "Call me now", "start now". */
   const happen = async (a: AssistantAction) => {
     interrupt();
     setLive(false);
     if (a.type === 'call_now') {
       if (!phoneAvailable) return showBanner('Calls need the installed app.', 'danger');
-      goBack();
+      called.current = true;
       return callMeNow(a.local_date ?? undefined);
     }
     const start = startNow(latest(), a, new Date());
@@ -250,7 +259,8 @@ export default function Assistant() {
     setPhase(applied ? 'saved' : 'review');
     const now = doNow(p, applied !== null);
     if (now) {
-      if (await say(replyLine(p), p.reply_language)) await happen(now);
+      // a call answers for itself: at once, and also when the app was left meanwhile
+      if (now.type === 'call_now' || (await say(replyLine(p), p.reply_language))) await happen(now);
       return;
     }
     const next = nextTurn(p, live.current ? tellAsked(p, latest(), new Date()) : null);
@@ -316,7 +326,7 @@ export default function Assistant() {
       const language = current.reply_language;
       const now = doNow(current, true);
       if (now) {
-        if (await say(line('done', language), language)) await happen(now);
+        if (now.type === 'call_now' || (await say(line('done', language), language))) await happen(now);
       } else if (live.current) void converse(joinLines(line('done', language), line('more', language)), language, { kind: 'more' });
       else setTurn('idle');
     } catch (err) {

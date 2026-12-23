@@ -12,6 +12,8 @@ android {
     versionCode 2
     versionName "2.0.0"
   }
+  // the engine's tests run on what is shipped (by default only debug builds have test tasks)
+  testBuildType "release"
   testOptions {
     unitTests {
       includeAndroidResources = true

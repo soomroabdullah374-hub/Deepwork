@@ -3,10 +3,15 @@ import { ExpoRoot, router, Stack, usePathname } from 'expo-router';
 import { act } from 'react';
 import { Text } from 'react-native';
 import { createRoot, type Root } from 'test-renderer';
+import * as nativeIntent from '../../app/+native-intent';
 import { goBack, useWindow } from '../nav';
 
 // the router lets go in the same phase as on a phone
 jest.mock('expo-router/build/react-navigation/core/useClientLayoutEffect', () => ({ useClientLayoutEffect: jest.requireActual<typeof import('react')>('react').useLayoutEffect }));
+
+// which page the phone was asked for last (Opening in DeepworkPackage.kt)
+const mockOpenedAt = jest.fn(async (): Promise<string | null> => null);
+jest.mock('../../../modules/deepwork-call', () => ({ phoneAvailable: true, openedAt: () => mockOpenedAt() }));
 
 // Android can open a new window of the app before the old one is all gone: leaving with "back" and
 // coming straight back, or another text size chosen in the phone's settings.
@@ -20,20 +25,23 @@ function Layout() {
   return <Stack />;
 }
 
-const pages: Record<string, { default: () => React.ReactNode }> = {
+const pages: Record<string, unknown> = {
   './_layout.tsx': { default: Layout },
   './index.tsx': { default: Page },
   './today.tsx': { default: Page },
   './item/[id].tsx': { default: Page },
+  './+native-intent.tsx': nativeIntent,
 };
 const context = Object.assign((id: string) => pages[id], { keys: () => Object.keys(pages), resolve: (id: string) => id, id: '0' });
 
 const open: Root[] = [];
 
-async function openWindow(at = '/today'): Promise<Root> {
+/** `first`: the link this window was built with, which is all that Android itself still tells. */
+async function openWindow(asked: Promise<string | null> = Promise.resolve('deepwork://today'), first = '/today'): Promise<Root> {
+  mockOpenedAt.mockReturnValueOnce(asked);
   const window = createRoot();
   open.push(window);
-  await act(async () => window.render(<ExpoRoot context={context} location={at} />));
+  await act(async () => window.render(<ExpoRoot context={context} location={first} />));
   return window;
 }
 
@@ -86,5 +94,30 @@ describe('opening pages', () => {
     const now = await openWindow();
     await act(async () => router.push('/item/3'));
     expect(page(now)).toBe('/item/3');
+  });
+});
+
+describe('the page the app opens on', () => {
+  const asked = (link: string | null) => openWindow(Promise.resolve(link), '/item/old');
+
+  it('is the one of the note that was tapped, not the first one this window ever showed', async () => {
+    expect(page(await asked('deepwork://item/new'))).toBe('/item/new');
+    expect(page(await asked('deepwork://item/new?start=1'))).toBe('/item/new');
+  });
+
+  it('is the start for the icon and the recent apps', async () => {
+    expect(page(await asked(null))).toBe('/');
+  });
+
+  it('waits until the phone knows', async () => {
+    let tell = (_link: string | null): void => undefined;
+    const window = await openWindow(new Promise((resolve) => (tell = resolve)), '/item/old');
+    expect(page(window)).toBeUndefined();
+    await act(async () => tell('deepwork://item/new'));
+    expect(page(window)).toBe('/item/new');
+  });
+
+  it('is what Android says when the phone cannot tell', async () => {
+    expect(page(await openWindow(Promise.reject(new Error('gone')), '/item/old'))).toBe('/item/old');
   });
 });

@@ -3,7 +3,7 @@
 
 import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { View } from 'react-native';
+import { KeyboardAvoidingView, View } from 'react-native';
 import { ringHistory } from '../../../../modules/deepwork-call';
 import { AlertTiles } from '@/features/pickers';
 import { RingList, StoryList } from '@/features/rings';
@@ -111,191 +111,193 @@ function Details({ block, now, week }: { block: Block; now: Date; week?: string 
   const timer = (start: boolean) => router.push({ pathname: '/focus/[id]', params: start ? { id: block.id, start: '1' } : { id: block.id } });
 
   return (
-    <Screen>
-      <TopBar />
-      <View style={{ gap: 6 }}>
-        <T variant="eyebrow" tone={s.tone}>
-          {s.text}
-        </T>
-        <T variant="h1">{title}</T>
-        <T tone="secondary">
-          {`${dayLabel(day)} · `}
-          <T tone="secondary" style={{ fontFamily: fonts.mono, fontSize: 14 }}>
-            {clockRange(block.starts_at, block.ends_at, tz)}
-          </T>
-          {` · ${lengthLabel(minutes)}`}
-        </T>
-        {series?.note && !profile.hide_titles ? <T tone="secondary">{series.note}</T> : null}
-      </View>
-
-      {goal ? (
-        <Card onPress={() => router.push({ pathname: '/goal/[id]', params: { id: goal.id } })} accessibilityLabel={`Goal: ${goal.title}`}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-            <Icon name="target" size={20} color={c.mark} />
-            <View style={{ flex: 1 }}>
-              <T variant="caption" tone="secondary">
-                {step ? 'Next step' : 'Goal'}
-              </T>
-              <T variant="label">{step?.title ?? goal.title}</T>
-            </View>
-            <Icon name="chevronRight" size={18} color={c.textSecondary} />
-          </View>
-        </Card>
-      ) : null}
-
-      {block.status === 'done' ? (
-        <Card style={{ gap: 8 }}>
-          <T variant="h2">{`${block.minutes_done ?? minutes} min of deep work`}</T>
-          {block.started_at && block.finished_at ? (
-            <T variant="bodySm" tone="secondary">{`From ${clockAt(block.started_at, tz)} to ${clockAt(block.finished_at, tz)}`}</T>
-          ) : null}
-          {block.rating ? <T variant="bodySm">{`${RATINGS[block.rating - 1]} (${block.rating} of 5)`}</T> : null}
-          {block.note ? <T variant="bodySm">{block.note}</T> : null}
-        </Card>
-      ) : null}
-      {block.status === 'skipped' && block.note ? (
-        <Card>
-          <T variant="caption" tone="secondary">
-            Why
-          </T>
-          <T>{block.note}</T>
-        </Card>
-      ) : null}
-
-      {session && block.status === 'in_progress' ? (
-        <>
-          <Button label="Open the timer" icon="play" onPress={() => timer(false)} />
-          <Button label="Finish" icon="check" variant="secondary" onPress={() => setSheet('finish')} />
-        </>
-      ) : null}
-      {session && open && !over ? (
+    <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
+      <Screen>
+        <TopBar />
         <View style={{ gap: 6 }}>
-          <Button label="Start now" icon="play" onPress={() => timer(true)} />
-          {start.getTime() - now.getTime() > 60 * 60_000 ? (
-            <T variant="caption" tone="secondary" align="center">{`It then runs now for ${lengthLabel(minutes)}, not ${relativeIn(now, start)}.`}</T>
-          ) : null}
+          <T variant="eyebrow" tone={s.tone}>
+            {s.text}
+          </T>
+          <T variant="h1">{title}</T>
+          <T tone="secondary">
+            {`${dayLabel(day)} · `}
+            <T tone="secondary" style={{ fontFamily: fonts.mono, fontSize: 14 }}>
+              {clockRange(block.starts_at, block.ends_at, tz)}
+            </T>
+            {` · ${lengthLabel(minutes)}`}
+          </T>
+          {series?.note && !profile.hide_titles ? <T tone="secondary">{series.note}</T> : null}
         </View>
-      ) : null}
-      {session && late ? (
-        <>
-          <Button label="Move it to a free time" icon="retry" onPress={move} />
-          <Button label="Start it now" icon="play" variant="secondary" onPress={() => timer(true)} />
-        </>
-      ) : null}
 
-      <Rows>
-        {open && !over ? <Row icon="alarm" label="10 minutes later" onPress={() => change('snooze', { minutes: 10 }, 'Moved 10 minutes.')} /> : null}
-        {open && !over ? <Row icon="calendar" label="Move to another time" caption={weekly ? 'Just this one' : undefined} onPress={move} /> : null}
-        {session && late ? <Row icon="check" label="I did it" caption="Save it as done" onPress={() => setSheet('finish')} /> : null}
-        {session && (open || late) ? <Row icon="arrowRight" label="Skip it" caption="With a reason, if you like" onPress={() => setSheet('skip')} /> : null}
-        {block.status === 'done' ? <Row icon="pencil" label="Change minutes, focus or note" onPress={() => setSheet('finish')} /> : null}
-        {block.status === 'done' ? <Row icon="retry" label="Not done after all" onPress={putBack} /> : null}
-        {block.status === 'skipped' || block.status === 'cancelled' ? <Row icon="retry" label="Put it back" onPress={putBack} /> : null}
-        {open || block.status === 'missed' ? (
-          <Row
-            icon="x"
-            label={weekly ? 'Remove just this one' : 'Remove it'}
-            caption={session ? 'It counts neither as done nor as skipped' : undefined}
-            onPress={() => change('cancel', {}, 'Removed from your schedule.', true)}
-          />
-        ) : null}
-      </Rows>
-
-      {open && start > now ? (
-        <>
-          <SectionTitle>Notification and call</SectionTitle>
-          <AlertTiles
-            lead={block.lead_min}
-            call={block.call_lead_min}
-            usual={times}
-            callMode={profile.call_mode}
-            onChange={(t) => change('alerts', t, 'Changed for this one only.')}
-          />
-          {!profile.notifications_enabled ? (
-            <T tone="danger">Notifications and calls are off in Settings, so nothing comes for this.</T>
-          ) : rings.length ? (
-            <Card style={{ gap: 12 }}>
-              <T variant="label">What your phone will do</T>
-              <RingList rings={rings} tz={tz} today={day} />
-              {!callsFor(profile, block) ? (
-                <T variant="caption" tone="secondary">{profile.call_for === 'off' ? 'Calls are off in Settings.' : 'Calls only ring for focus sessions (Settings).'}</T>
-              ) : null}
-            </Card>
-          ) : null}
-        </>
-      ) : null}
-      {open || block.status === 'in_progress' ? (
-        <Note key={block.id} block={block} onSave={(note) => change('note', { note }, note ? 'Note saved.' : 'Note removed.')} />
-      ) : null}
-
-      {past.length ? (
-        <>
-          <SectionTitle>What your phone did</SectionTitle>
-          <Card>
-            <StoryList stories={past} tz={tz} />
+        {goal ? (
+          <Card onPress={() => router.push({ pathname: '/goal/[id]', params: { id: goal.id } })} accessibilityLabel={`Goal: ${goal.title}`}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+              <Icon name="target" size={20} color={c.mark} />
+              <View style={{ flex: 1 }}>
+                <T variant="caption" tone="secondary">
+                  {step ? 'Next step' : 'Goal'}
+                </T>
+                <T variant="label">{step?.title ?? goal.title}</T>
+              </View>
+              <Icon name="chevronRight" size={18} color={c.textSecondary} />
+            </View>
           </Card>
-        </>
-      ) : null}
+        ) : null}
 
-      {series && (weekly || !over) ? (
-        <>
-          <SectionTitle>{weekly ? daysPhrase(series.weekdays) : 'On your schedule'}</SectionTitle>
-          <Rows>
+        {block.status === 'done' ? (
+          <Card style={{ gap: 8 }}>
+            <T variant="h2">{`${block.minutes_done ?? minutes} min of deep work`}</T>
+            {block.started_at && block.finished_at ? (
+              <T variant="bodySm" tone="secondary">{`From ${clockAt(block.started_at, tz)} to ${clockAt(block.finished_at, tz)}`}</T>
+            ) : null}
+            {block.rating ? <T variant="bodySm">{`${RATINGS[block.rating - 1]} (${block.rating} of 5)`}</T> : null}
+            {block.note ? <T variant="bodySm">{block.note}</T> : null}
+          </Card>
+        ) : null}
+        {block.status === 'skipped' && block.note ? (
+          <Card>
+            <T variant="caption" tone="secondary">
+              Why
+            </T>
+            <T>{block.note}</T>
+          </Card>
+        ) : null}
+
+        {session && block.status === 'in_progress' ? (
+          <>
+            <Button label="Open the timer" icon="play" onPress={() => timer(false)} />
+            <Button label="Finish" icon="check" variant="secondary" onPress={() => setSheet('finish')} />
+          </>
+        ) : null}
+        {session && open && !over ? (
+          <View style={{ gap: 6 }}>
+            <Button label="Start now" icon="play" onPress={() => timer(true)} />
+            {start.getTime() - now.getTime() > 60 * 60_000 ? (
+              <T variant="caption" tone="secondary" align="center">{`It then runs now for ${lengthLabel(minutes)}, not ${relativeIn(now, start)}.`}</T>
+            ) : null}
+          </View>
+        ) : null}
+        {session && late ? (
+          <>
+            <Button label="Move it to a free time" icon="retry" onPress={move} />
+            <Button label="Start it now" icon="play" variant="secondary" onPress={() => timer(true)} />
+          </>
+        ) : null}
+
+        <Rows>
+          {open && !over ? <Row icon="alarm" label="10 minutes later" onPress={() => change('snooze', { minutes: 10 }, 'Moved 10 minutes.')} /> : null}
+          {open && !over ? <Row icon="calendar" label="Move to another time" caption={weekly ? 'Just this one' : undefined} onPress={move} /> : null}
+          {session && late ? <Row icon="check" label="I did it" caption="Save it as done" onPress={() => setSheet('finish')} /> : null}
+          {session && (open || late) ? <Row icon="arrowRight" label="Skip it" caption="With a reason, if you like" onPress={() => setSheet('skip')} /> : null}
+          {block.status === 'done' ? <Row icon="pencil" label="Change minutes, focus or note" onPress={() => setSheet('finish')} /> : null}
+          {block.status === 'done' ? <Row icon="retry" label="Not done after all" onPress={putBack} /> : null}
+          {block.status === 'skipped' || block.status === 'cancelled' ? <Row icon="retry" label="Put it back" onPress={putBack} /> : null}
+          {open || block.status === 'missed' ? (
             <Row
-              icon="pencil"
-              label={weekly ? 'Edit every week' : 'Edit it'}
-              caption={weekly ? 'Name, days, times, notification and call' : 'Name, day, times, notification and call'}
-              onPress={() => router.replace({ pathname: '/commitment', params: { id: series.id } })}
+              icon="x"
+              label={weekly ? 'Remove just this one' : 'Remove it'}
+              caption={session ? 'It counts neither as done nor as skipped' : undefined}
+              onPress={() => change('cancel', {}, 'Removed from your schedule.', true)}
             />
-            <Row icon="trash" danger label={weekly ? 'Delete every week' : 'Delete it'} onPress={() => setSheet('delete')} />
-          </Rows>
-        </>
-      ) : null}
+          ) : null}
+        </Rows>
 
-      <FinishSheet
-        block={block}
-        visible={sheet === 'finish'}
-        title={block.status === 'done' ? 'How did it go?' : undefined}
-        onClose={() => setSheet(null)}
-        onDone={(message) => {
-          setSheet(null);
-          showBanner(message);
-        }}
-      />
-      <SkipSheet
-        block={block}
-        visible={sheet === 'skip'}
-        onClose={() => setSheet(null)}
-        onDone={(message) => {
-          setSheet(null);
-          showBanner(message);
-        }}
-      />
-      <Sheet visible={sheet === 'delete'} onClose={() => setSheet(null)}>
-        <T variant="h2">{weekly ? `Delete ${title} from every week?` : `Delete ${title}?`}</T>
-        <T tone="secondary">{weekly ? 'All its coming times go. What is over stays as it is.' : 'It leaves your schedule, and your phone no longer rings for it.'}</T>
-        <Button
-          label="Delete"
-          variant="danger"
-          loading={removeSeries.isPending}
-          onPress={() =>
-            series &&
-            removeSeries.mutate(series.id, {
-              onSuccess: () => {
-                setSheet(null);
-                showBanner(`${title} deleted.`);
-                goBack();
-              },
-              onError: (e) => {
-                setSheet(null);
-                showBanner(errorMessage(e), 'danger');
-              },
-            })
-          }
+        {open && start > now ? (
+          <>
+            <SectionTitle>Notification and call</SectionTitle>
+            <AlertTiles
+              lead={block.lead_min}
+              call={block.call_lead_min}
+              usual={times}
+              callMode={profile.call_mode}
+              onChange={(t) => change('alerts', t, 'Changed for this one only.')}
+            />
+            {!profile.notifications_enabled ? (
+              <T tone="danger">Notifications and calls are off in Settings, so nothing comes for this.</T>
+            ) : rings.length ? (
+              <Card style={{ gap: 12 }}>
+                <T variant="label">What your phone will do</T>
+                <RingList rings={rings} tz={tz} today={day} />
+                {!callsFor(profile, block) ? (
+                  <T variant="caption" tone="secondary">{profile.call_for === 'off' ? 'Calls are off in Settings.' : 'Calls only ring for focus sessions (Settings).'}</T>
+                ) : null}
+              </Card>
+            ) : null}
+          </>
+        ) : null}
+        {open || block.status === 'in_progress' ? (
+          <Note key={block.id} block={block} onSave={(note) => change('note', { note }, note ? 'Note saved.' : 'Note removed.')} />
+        ) : null}
+
+        {past.length ? (
+          <>
+            <SectionTitle>What your phone did</SectionTitle>
+            <Card>
+              <StoryList stories={past} tz={tz} />
+            </Card>
+          </>
+        ) : null}
+
+        {series && (weekly || !over) ? (
+          <>
+            <SectionTitle>{weekly ? daysPhrase(series.weekdays) : 'On your schedule'}</SectionTitle>
+            <Rows>
+              <Row
+                icon="pencil"
+                label={weekly ? 'Edit every week' : 'Edit it'}
+                caption={weekly ? 'Name, days, times, notification and call' : 'Name, day, times, notification and call'}
+                onPress={() => router.replace({ pathname: '/commitment', params: { id: series.id } })}
+              />
+              <Row icon="trash" danger label={weekly ? 'Delete every week' : 'Delete it'} onPress={() => setSheet('delete')} />
+            </Rows>
+          </>
+        ) : null}
+
+        <FinishSheet
+          block={block}
+          visible={sheet === 'finish'}
+          title={block.status === 'done' ? 'How did it go?' : undefined}
+          onClose={() => setSheet(null)}
+          onDone={(message) => {
+            setSheet(null);
+            showBanner(message);
+          }}
         />
-        <Button label="Keep it" variant="secondary" onPress={() => setSheet(null)} />
-      </Sheet>
-    </Screen>
+        <SkipSheet
+          block={block}
+          visible={sheet === 'skip'}
+          onClose={() => setSheet(null)}
+          onDone={(message) => {
+            setSheet(null);
+            showBanner(message);
+          }}
+        />
+        <Sheet visible={sheet === 'delete'} onClose={() => setSheet(null)}>
+          <T variant="h2">{weekly ? `Delete ${title} from every week?` : `Delete ${title}?`}</T>
+          <T tone="secondary">{weekly ? 'All its coming times go. What is over stays as it is.' : 'It leaves your schedule, and your phone no longer rings for it.'}</T>
+          <Button
+            label="Delete"
+            variant="danger"
+            loading={removeSeries.isPending}
+            onPress={() =>
+              series &&
+              removeSeries.mutate(series.id, {
+                onSuccess: () => {
+                  setSheet(null);
+                  showBanner(`${title} deleted.`);
+                  goBack();
+                },
+                onError: (e) => {
+                  setSheet(null);
+                  showBanner(errorMessage(e), 'danger');
+                },
+              })
+            }
+          />
+          <Button label="Keep it" variant="secondary" onPress={() => setSheet(null)} />
+        </Sheet>
+      </Screen>
+    </KeyboardAvoidingView>
   );
 }
 

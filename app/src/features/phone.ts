@@ -3,10 +3,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AppState as AppStatus } from 'react-native';
 import { callNow, goOffIn, onPhoneChange, phoneChecks, type RingEntry, ringHistory } from '../../modules/deepwork-call';
-import type { PhoneAlarm } from '@/lib/plan';
+import { queryClient, STATE_KEY } from '@/lib/cache';
+import { clock24 } from '@/lib/clock';
+import { callForDay, type PhoneAlarm } from '@/lib/plan';
 import { usePhonePrefs } from '@/lib/prefs';
 import { useLoadedState } from '@/lib/queries';
 import { setupSteps } from '@/lib/setup';
+import type { AppState } from '@/lib/types';
 import { hasUrduVoice } from '@/lib/voiceReply';
 
 /** Read again every time the app comes back to the front, for example from the phone's settings. */
@@ -68,8 +71,8 @@ export function testIn(seconds: number, mode: 'notify' | 'call', urdu: boolean):
   goOffIn(seconds, alarm);
 }
 
-/** Talk to DeepWork about the day, right now: this one, or `date`. */
+/** The phone rings now, and the call tells the day: this one, or `date`. */
 export function callMeNow(date?: string): void {
-  const at = Date.now();
-  callNow({ id: `now-${at}`, kind: 'daily_call', mode: 'call', at, until: at + 10 * MIN, title: 'DeepWork', body: '', url: 'deepwork://today', group: '', buttons: [], about: 'day', date });
+  const state = queryClient.getQueryData<AppState>(STATE_KEY);
+  if (state) callNow(callForDay(state, new Date(), clock24(), date));
 }

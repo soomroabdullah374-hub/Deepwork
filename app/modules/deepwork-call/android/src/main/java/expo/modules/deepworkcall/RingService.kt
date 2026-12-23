@@ -293,6 +293,16 @@ class RingService : Service() {
       }
     }
 
+    /** "Call me": it rings at once, or within seconds when the app was left meanwhile. */
+    fun askedFor(context: Context, alarm: Alarm) {
+      // tapped twice
+      if (CallActivity.talking || ringing != null) return
+      if (App.inFront) return ring(context, alarm, "asked for")
+      // from behind other apps Android only lets an alarm start a call
+      Store.add(context, alarm)
+      Alarms.arm(context)
+    }
+
     /** The backup: a notification that rings by itself. */
     private fun ringByNote(context: Context, alarm: Alarm, source: String) {
       val shown = Notes.postLoudCall(context, alarm)

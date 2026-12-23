@@ -92,6 +92,9 @@ internal object Buttons {
           alarm.again(start, "s") {
             put("starts_at", start)
             put("group", "moved:${alarm.blockId}")
+            // the text still names the old time
+            put("body", Notes.clock(context, start))
+            remove("body_now")
           },
         )
         Notes.confirm(context, words["snoozed"].replace("{time}", Notes.clock(context, start)))

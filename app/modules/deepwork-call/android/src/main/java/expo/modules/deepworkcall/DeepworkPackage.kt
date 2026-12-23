@@ -63,21 +63,58 @@ internal object App : Application.ActivityLifecycleCallbacks {
   override fun onActivityDestroyed(activity: Activity) = Unit
 }
 
-/** Notices when the app is opened from a reminder: that one has been seen. */
+/**
+ * The page the app was asked to open last: a note's, the end of a call, or none for the app's icon.
+ * Android keeps the first link of a window and hands it over again whenever it builds that window
+ * anew (after it had cleared the app out of memory, or for another text size). What was really
+ * asked for follows, so it is known for sure only once the window is in front.
+ */
+internal object Opening {
+  private var page: String? = null
+  private var inFront = false
+  private val waiting = mutableListOf<(String?) -> Unit>()
+
+  @Synchronized
+  fun asked(intent: Intent?) {
+    page = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.dataString
+  }
+
+  @Synchronized
+  fun front(on: Boolean) {
+    inFront = on
+    if (!on) return
+    waiting.forEach { it(page) }
+    waiting.clear()
+  }
+
+  /** The page's link, or null for the app itself: at once, or as soon as it is known. */
+  @Synchronized
+  fun whenKnown(tell: (String?) -> Unit) {
+    if (inFront) tell(page) else waiting += tell
+  }
+}
+
+/** Watches how the app is opened. A reminder it was opened from has been seen. */
 internal class OpenedFromNote(private val context: Context?) : ReactActivityLifecycleListener {
   override fun onCreate(activity: Activity?, savedInstanceState: Bundle?) {
-    if (savedInstanceState == null) seen(activity?.intent)
+    // built again, or opened from the recent apps: that intent is an old one
+    val intent = activity?.intent?.takeIf { savedInstanceState == null && it.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0 }
+    Opening.asked(intent)
+    seen(intent)
   }
 
   override fun onNewIntent(intent: Intent?): Boolean {
+    Opening.asked(intent)
     seen(intent)
     return false
   }
 
+  override fun onResume(activity: Activity?) = Opening.front(true)
+
+  override fun onPause(activity: Activity?) = Opening.front(false)
+
   private fun seen(intent: Intent?) {
-    // opened again from the recent apps with the same intent
-    if (intent == null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
-    val id = intent.getStringExtra(ALARM) ?: return
+    val id = intent?.getStringExtra(ALARM) ?: return
     Buttons.opened(context ?: return, id, intent.getStringExtra(GROUP) ?: "", intent.getStringExtra(BUTTON) ?: "open")
   }
 

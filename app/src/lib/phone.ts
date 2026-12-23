@@ -26,13 +26,17 @@ import type { AppState } from './types';
 
 let set: PhonePlan | null = null;
 
-/** Time passing takes alarms off the list; that alone is no reason to set them all again. */
+/**
+ * Time passing takes alarms off the list; that alone is no reason to set them all again. Something
+ * that was deleted is, though its own times are past: the phone may be about to repeat it.
+ */
 function same(before: PhonePlan | null, next: PhonePlan, now: number): boolean {
   if (!before) return false;
   const ahead = before.alarms.filter((a) => a.at > now);
   return (
     ahead.length === next.alarms.length &&
     JSON.stringify([ahead, before.settings]) === JSON.stringify([next.alarms, next.settings]) &&
+    next.groups.length === before.groups.length &&
     next.groups.every((g) => before.groups.includes(g))
   );
 }

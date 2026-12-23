@@ -488,7 +488,31 @@ class Phone:
         if pin and self.locked():
             sh(f'input text {pin}')
             sh('input keyevent 66')
-            time.sleep(1.2)
+            if not until(lambda: not self.locked(), 3, 0.4):
+                # from Android 13 its page only takes the numbers on the screen
+                for number in pin:
+                    self.tap(re.compile(f'^{number}$'), timeout=5)
+                sh('input keyevent 66')
+                until(lambda: not self.locked(), 4, 0.4)
+
+    def forget_pin(self, pin: str) -> None:
+        """No lock on the phone any more, and nothing of it left on the screen."""
+        sh(f'locksettings clear --old {pin}')
+        self.wake()
+        if self.locked():
+            # the page that asks for the PIN does not notice that there is none now
+            self.sleep()
+            self.wake()
+        if not until(lambda: not self.locked(), 6):
+            raise Failed('the phone stays locked')
+
+    def leave(self) -> None:
+        """Back out of the app: its window closes, the app itself stays in memory."""
+        for _ in range(8):
+            if APP not in self.front():
+                return
+            self.back()
+        raise Failed(f'the app does not close with Back. On screen: {self.words()}')
 
     def alive(self) -> bool:
         return bool(sh(f'pidof {APP}').strip())

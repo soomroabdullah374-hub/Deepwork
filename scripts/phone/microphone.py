@@ -72,6 +72,13 @@ class Microphone:
                 yield self.kinds.AudioPacket(format=shape, timestamp=int(time.time() * 1e6), audio=pcm[i : i + CHUNK])
                 time.sleep(max(0.0, began + (i + CHUNK) / 2 / RATE - 0.1 - time.monotonic()))
 
+        import grpc
+
         seconds = len(pcm) / 2 / RATE
-        self.emulator.injectAudio(packets(), timeout=seconds + 20)
+        try:
+            self.emulator.injectAudio(packets(), timeout=seconds + 2)
+        except grpc.RpcError as err:
+            # the app has heard enough and closed its microphone: nobody takes the rest of the clip
+            if err.code() != grpc.StatusCode.DEADLINE_EXCEEDED:
+                raise
         return seconds

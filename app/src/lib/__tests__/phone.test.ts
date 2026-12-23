@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type { AppState } from '../types';
-import { block, makeState, NOW } from './fixtures';
+import type { PhonePlan } from '../plan';
+import { block, makeState, NOW, reminder } from './fixtures';
 import { localToUtc } from '../time';
 
 const mockNative = {
@@ -54,6 +55,15 @@ describe('handing the plan to the phone', () => {
     state.blocks.push(block('new', 'commitment', 'Dentist', '2026-10-27T10:00', '2026-10-27T11:00'));
     await phone.setPhone({ ...state }, new Date(NOW.getTime() + 120_000));
     expect(mockNative.setPlan).toHaveBeenCalledTimes(2);
+  });
+
+  it('tells the phone when something is gone, also when all its times are past', async () => {
+    // "In 10 min" was pressed on its note, or its call was missed: more of it is still to come
+    const state = makeState({ reminders: [reminder('r1', 'Take medicine', '17:20', { on_date: '2026-10-25', weekdays: [] })] });
+    await phone.setPhone(state, at('2026-10-25T17:25'));
+    await phone.setPhone({ ...state, reminders: [] }, at('2026-10-25T17:26'));
+    const plans = mockNative.setPlan.mock.calls.map(([plan]) => (plan as PhonePlan).groups.some((g) => g.startsWith('custom:r1')));
+    expect(plans).toEqual([true, false]);
   });
 
   it('tries again when the phone refused', async () => {

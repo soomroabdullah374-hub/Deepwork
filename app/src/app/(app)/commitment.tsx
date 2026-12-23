@@ -203,9 +203,9 @@ export default function CommitmentScreen() {
             Time
             <T variant="label" tone="secondary" style={{ fontFamily: fonts.ui }}>{` · ${clock(start)} to ${endText} · ${lengthLabel(length)}`}</T>
           </T>
-          <View style={{ flexDirection: 'row', gap: 6 }}>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
             {chips.map((t) => (
-              <Chip key={t} label={clock(t).replace(':00', '')} selected={t === start} onPress={() => setStart(t)} style={{ flex: 1, paddingHorizontal: 2 }} />
+              <Chip key={t} label={clock(t).replace(':00', '')} selected={t === start} onPress={() => setStart(t)} style={{ flexGrow: 1, paddingHorizontal: 4 }} />
             ))}
           </View>
           <View style={{ flexDirection: 'row', gap: 10 }}>
