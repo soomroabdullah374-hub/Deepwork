@@ -136,6 +136,17 @@ describe("this phone's account", () => {
     expect(auth.getAuth().status).toBe('signed_in');
   });
 
+  it('carries on with a new account when the phone has lost the password and the session ran out', async () => {
+    const { auth, call, http, storage, paths } = load();
+    storage.store.set('deepwork.session', 'session-1');
+    call.mockRejectedValueOnce(new http.ApiError(401, 'signed_out', 'Your session has ended.')).mockResolvedValueOnce(result(4));
+    await auth.bootstrap();
+    await auth.getToken();
+    expect(paths()).toEqual(['/auth/token', '/auth/sign-up']);
+    expect(auth.getAuth().user?.id).toBe('u4');
+    expect(storage.store.has('deepwork.device')).toBe(true);
+  });
+
   it('keeps the account and the cached user when launched offline', async () => {
     const { auth, call, http, storage } = load();
     storage.store.set('deepwork.session', 'session-1');
@@ -183,5 +194,84 @@ describe("this phone's account", () => {
     await auth.startAccount();
     expect(paths()).toEqual(['/auth/token', '/auth/sign-up']);
     expect(JSON.parse(storage.store.get('deepwork.device')!).email).not.toBe(CREDS.email);
+  });
+
+  describe('while "Delete all my data" is under way, and after it', () => {
+    async function signedIn() {
+      const m = load();
+      m.storage.store.set('deepwork.session', 'session-1');
+      m.storage.store.set('deepwork.device', JSON.stringify(CREDS));
+      m.call.mockResolvedValueOnce(result(7));
+      await m.auth.bootstrap();
+      await m.auth.getToken();
+      m.call.mockReset();
+      const gone = () => new m.http.ApiError(401, 'unauthorized', 'Please sign in.');
+      return { ...m, gone };
+    }
+
+    it('a request whose answer comes late makes no new account', async () => {
+      const { auth, call, storage, paths, gone } = await signedIn();
+      call.mockImplementation((async (_method: string, path: string) => {
+        if (path === '/auth/sign-up') return result(8);
+        throw gone();
+      }) as never);
+      await auth.forgetAccount();
+      await expect(auth.getToken(true)).rejects.toThrow();
+      await expect(auth.getToken()).rejects.toThrow();
+      expect(paths()).toEqual([]);
+      expect(auth.getAuth()).toEqual({ status: 'signed_out', user: null });
+      expect(storage.store.size).toBe(0);
+    });
+
+    it('a sign-in that is on its way does not bring the account back', async () => {
+      const { auth, call, storage, gone } = await signedIn();
+      for (const path of ['/auth/token', '/auth/sign-in']) {
+        storage.store.set('deepwork.device', JSON.stringify(CREDS));
+        let arrive = (_: unknown): void => undefined;
+        call.mockReset();
+        call.mockImplementation((async (_method: string, to: string) => {
+          if (to === path) return await new Promise((resolve) => (arrive = resolve));
+          if (to === '/auth/sign-up') return result(9);
+          throw gone();
+        }) as never);
+        const late = expect(auth.getToken(true)).rejects.toThrow();
+        for (let i = 0; i < 10; i += 1) await Promise.resolve();
+        await auth.forgetAccount();
+        arrive(result(7));
+        await late;
+        expect(auth.getAuth()).toEqual({ status: 'signed_out', user: null });
+        expect(storage.store.size).toBe(0);
+      }
+    });
+
+    it('nothing signs in again before the server has answered', async () => {
+      const { auth, call, storage, paths, gone } = await signedIn();
+      call.mockImplementation((async (_method: string, path: string) => {
+        if (path === '/auth/sign-in') return result(7); // it would make the account again
+        throw gone();
+      }) as never);
+      await auth.deleteAccount(async () => {
+        await expect(auth.getToken(true)).rejects.toThrow();
+      });
+      expect(paths()).toEqual(['/auth/token']);
+      expect(auth.getAuth()).toEqual({ status: 'signed_out', user: null });
+      expect(storage.store.size).toBe(0);
+
+      call.mockReset();
+      call.mockResolvedValueOnce(result(8));
+      await Promise.all([auth.getToken().catch(() => undefined), auth.startAccount()]);
+      expect(paths()).toEqual(['/auth/sign-up']);
+      expect(auth.getAuth().status).toBe('signed_in');
+    });
+
+    it('keeps the account when the server could not delete it', async () => {
+      const { auth, call, storage, http } = await signedIn();
+      const offline = new http.ApiError(0, 'offline', "Can't reach DeepWork.");
+      await expect(auth.deleteAccount(() => Promise.reject(offline))).rejects.toBe(offline);
+      expect(auth.getAuth().status).toBe('signed_in');
+      call.mockRejectedValueOnce(new http.ApiError(401, 'signed_out', 'Your session has ended.')).mockResolvedValueOnce(result(7));
+      await auth.getToken(true);
+      expect(storage.store.get('deepwork.device')).toBe(JSON.stringify(CREDS));
+    });
   });
 });

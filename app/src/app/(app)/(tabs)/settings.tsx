@@ -12,7 +12,7 @@ import { installedVersion } from '../../../../modules/deepwork-call';
 import { usePhoneSetup } from '@/features/phone';
 import { DurationSheet, durationLabel, MinutesSheet, TimeSheet, TimeTile } from '@/features/pickers';
 import { api } from '@/lib/api';
-import { forgetAccount } from '@/lib/auth';
+import { deleteAccount } from '@/lib/auth';
 import { showBanner } from '@/lib/banner';
 import { clock } from '@/lib/clock';
 import { errorMessage } from '@/lib/http';
@@ -98,11 +98,10 @@ export default function Settings() {
     }
   };
 
-  const deleteAccount = async () => {
+  const deleteAll = async () => {
     setBusy('delete');
     try {
-      await api.deleteAccount();
-      await forgetAccount();
+      await deleteAccount(api.deleteAccount);
       router.replace('/onboarding');
     } catch (err) {
       showBanner(errorMessage(err), 'danger');
@@ -368,7 +367,7 @@ export default function Settings() {
           This removes your schedule, goals, sessions, reminders and assistant history from DeepWork, right away, and the app starts fresh. It can&apos;t be undone. Export first if you want a copy.
         </T>
         <Field label="Type DELETE to confirm" value={confirm} onChangeText={setConfirm} autoCapitalize="characters" />
-        <Button label="Delete everything" variant="danger" disabled={confirm.trim() !== 'DELETE'} loading={busy === 'delete'} onPress={deleteAccount} />
+        <Button label="Delete everything" variant="danger" disabled={confirm.trim() !== 'DELETE'} loading={busy === 'delete'} onPress={deleteAll} />
       </Sheet>
     </View>
   );

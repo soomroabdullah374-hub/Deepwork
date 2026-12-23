@@ -30,6 +30,10 @@ interface DeviceCredentials {
 let session: string | null = null;
 let jwt: { token: string; exp: number } | null = null;
 let snapshot: AuthSnapshot = { status: 'loading', user: null };
+/** How often the account was forgotten: what set out before that does not bring it back. */
+let forgotten = 0;
+/** It is being deleted: a sign-in now would make it again on the server. */
+let ending = false;
 const listeners = new Set<() => void>();
 const resetHandlers = new Set<() => void | Promise<void>>();
 
@@ -72,15 +76,30 @@ const reset = async () => {
   for (const h of resetHandlers) await Promise.resolve(h()).catch(() => undefined);
 };
 
-async function save(result: AuthResult) {
-  const replaced = snapshot.user !== null && snapshot.user.id !== result.user.id;
-  // A phone that can't write these down signs in again next time; that is no reason to stop now.
-  await setItem(SESSION_KEY, result.session).catch(() => undefined);
-  await setItem(USER_KEY, JSON.stringify(result.user)).catch(() => undefined);
-  session = result.session;
-  jwt = { token: result.jwt, exp: decodeExp(result.jwt) };
-  if (replaced) await reset();
-  set({ status: 'signed_in', user: result.user });
+const noAccount = () => new ApiError(401, 'signed_out', 'There is no account on this phone yet.');
+
+/** Stops what set out for an account that was forgotten meanwhile. */
+function stillFor(since: number) {
+  if (since !== forgotten) throw noAccount();
+}
+
+let saving: Promise<void> = Promise.resolve();
+
+function save(result: AuthResult, since: number): Promise<void> {
+  saving = (async () => {
+    stillFor(since);
+    const replaced = snapshot.user !== null && snapshot.user.id !== result.user.id;
+    // A phone that can't write these down signs in again next time; that is no reason to stop now.
+    await setItem(SESSION_KEY, result.session).catch(() => undefined);
+    await setItem(USER_KEY, JSON.stringify(result.user)).catch(() => undefined);
+    stillFor(since);
+    session = result.session;
+    jwt = { token: result.jwt, exp: decodeExp(result.jwt) };
+    if (replaced) await reset();
+    stillFor(since);
+    set({ status: 'signed_in', user: result.user });
+  })();
+  return saving;
 }
 
 const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
@@ -96,19 +115,28 @@ async function loadCredentials(): Promise<DeviceCredentials | null> {
   }
 }
 
-/** Sign in with this phone's account, creating it the first time. */
-async function signInDevice(): Promise<string> {
+/** What the server gives for these, or null when it does not know them (any more). */
+async function signInWith(path: string, body: unknown): Promise<AuthResult | null> {
+  try {
+    return await call<AuthResult>('POST', path, { body });
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) return null;
+    throw err; // offline or a busy server: keep what there is and try again later
+  }
+}
+
+/** Sign in with this phone's account. Only `create` makes the first one; one that has lost its password is replaced. */
+async function signInDevice(create: boolean, since: number): Promise<string> {
   const existing = await loadCredentials();
+  stillFor(since);
+  if (ending || (!existing && !create && snapshot.status !== 'signed_in')) throw noAccount();
   if (existing) {
-    try {
-      const result = await call<AuthResult>('POST', '/auth/sign-in', { body: existing });
-      await save(result);
+    const result = await signInWith('/auth/sign-in', existing);
+    if (result) {
+      await save(result, since);
       return result.jwt;
-    } catch (err) {
-      // Offline or a busy server: keep the credentials and try again later. Only an
-      // account that no longer exists is replaced.
-      if (!(err instanceof ApiError && err.status === 401)) throw err;
     }
+    stillFor(since); // an account that no longer exists is replaced, one that was deleted here is not
   }
   // `.invalid` is reserved: the address can never receive mail.
   const fresh: DeviceCredentials = {
@@ -117,30 +145,28 @@ async function signInDevice(): Promise<string> {
   };
   await setItem(DEVICE_KEY, JSON.stringify(fresh));
   const result = await call<AuthResult>('POST', '/auth/sign-up', { body: { ...fresh, name: '' } });
-  await save(result);
+  await save(result, since);
   return result.jwt;
 }
 
 let refreshing: Promise<string> | null = null;
 
-async function refresh(): Promise<string> {
+async function refresh(create = false): Promise<string> {
   if (!refreshing) {
     const current = session;
-    refreshing = (async () => {
-      if (current) {
-        try {
-          const result = await call<AuthResult>('POST', '/auth/token', { body: { session: current } });
-          await save(result);
-          return result.jwt;
-        } catch (err) {
-          if (!(err instanceof ApiError && err.status === 401)) throw err;
-          // The session ran out: sign in again below.
-        }
+    const since = forgotten;
+    const mine: Promise<string> = (async () => {
+      const result = current && (await signInWith('/auth/token', { session: current }));
+      if (result) {
+        await save(result, since);
+        return result.jwt;
       }
-      return await signInDevice();
+      stillFor(since);
+      return await signInDevice(create, since); // the session ran out
     })().finally(() => {
-      refreshing = null;
+      if (refreshing === mine) refreshing = null;
     });
+    refreshing = mine;
   }
   return refreshing;
 }
@@ -175,14 +201,30 @@ export function bootstrap(): Promise<void> {
 
 /** First run (or after deleting everything): create this phone's account and sign in. */
 export async function startAccount(): Promise<void> {
+  await refreshing?.catch(() => undefined); // one that may not make an account
   if (snapshot.status === 'signed_in' && session) return;
-  await refresh();
+  await refresh(true);
+}
+
+/** Deletes everything on the server with `send`, then forgets this phone's account. */
+export async function deleteAccount(send: () => Promise<unknown>): Promise<void> {
+  await getToken(); // the request needs one, and from now on there is no signing in again
+  ending = true;
+  try {
+    await send();
+    await forgetAccount();
+  } finally {
+    ending = false;
+  }
 }
 
 /** After everything was deleted on the server: forget this phone's account too. */
 export async function forgetAccount() {
+  forgotten += 1;
   session = null;
   jwt = null;
+  refreshing = null;
+  await saving.catch(() => undefined);
   await removeItem(DEVICE_KEY).catch(() => undefined);
   await removeItem(SESSION_KEY).catch(() => undefined);
   await removeItem(USER_KEY).catch(() => undefined);
