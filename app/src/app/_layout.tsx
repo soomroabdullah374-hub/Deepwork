@@ -10,6 +10,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Launch } from '@/features/launch';
 import { useBanner } from '@/lib/banner';
+import { useWindow } from '@/lib/nav';
 import { useThemePreference } from '@/lib/prefs';
 import { queryClient } from '@/lib/queries';
 import { start } from '@/lib/start';
@@ -71,6 +72,7 @@ function Shell() {
 export default function RootLayout() {
   const [fontsLoaded, fontError] = useFonts(fontFiles);
   const preference = useThemePreference();
+  useWindow();
   if (!fontsLoaded && !fontError) return <View style={{ flex: 1, backgroundColor: palette.light.button }} />;
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
