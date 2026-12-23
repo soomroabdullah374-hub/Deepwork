@@ -1,17 +1,17 @@
 // Pure functions that turn the app state into what the screens show. No React here,
 // so they are unit-tested directly.
 
-import type { AppState, Block, Goal, Rule } from './types';
+import type { AppState, Block, Goal, Profile, Rule } from './types';
 import {
   addDays,
   daysBetween,
-  hhmm,
   localDate,
   localMinutes,
-  localTime,
   MONDAY_FIRST,
   minutesBetween,
+  minutesToTime,
   partOfDay,
+  timeToMinutes,
   WEEKDAY_LETTERS,
   WEEKDAYS_LONG,
   WEEKDAYS_SHORT,
@@ -138,11 +138,14 @@ export function sessionNumber(goal: Goal, tz: string): { n: number; of: number }
   return { n, of: Math.max(total, n) };
 }
 
-/** Lead reminder time, e.g. "19:50" for 20:00 with a 10-minute nudge. */
-export function nudgeTime(rule: Pick<Rule, 'start_time' | 'lead_min'>): string {
-  const [h, m] = hhmm(rule.start_time).split(':').map(Number);
-  const t = (h * 60 + m - rule.lead_min + 1440) % 1440;
-  return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
+/** "19:50" for 20:00 with a reminder 10 minutes before. */
+export function timeBefore(time: string, minutes: number): string {
+  return minutesToTime(timeToMinutes(time) - minutes);
+}
+
+/** The minutes that count for a goal or a series: its own, or the usual ones (0: off). */
+export function usualTimes(of: Pick<Rule, 'lead_min' | 'call_lead_min'>, profile: Pick<Profile, 'default_lead_min' | 'default_call_min'>) {
+  return { lead: of.lead_min ?? profile.default_lead_min, call: of.call_lead_min ?? profile.default_call_min };
 }
 
 /** Pairs of blocks that overlap (should always be zero; the database forbids it). */
@@ -238,17 +241,18 @@ export function hoursLabel(h: number): string {
   return h.toFixed(1);
 }
 
-/** The local "now" line position and labels for the Your day ribbon (06–24). */
-export function dayRibbon(blocks: Block[], now: Date, tz: string, from = 6 * 60, to = 24 * 60) {
-  const span = to - from;
-  const pos = (minutes: number) => Math.min(1, Math.max(0, (minutes - from) / span));
+/** Where things sit on the Your day ribbon: 06–24, or the whole day when something is earlier. */
+export function dayRibbon(blocks: Block[], now: Date, tz: string) {
   const nowMin = localMinutes(now, tz);
   const today = localDate(now, tz);
+  const mine = blocks.filter((b) => holdsTime(b) && localDate(b.starts_at, tz) === today);
+  const early = nowMin < 360 || mine.some((b) => localMinutes(b.starts_at, tz) < 360);
+  const [from, to] = [early ? 0 : 360, 1440];
+  const pos = (minutes: number) => Math.min(1, Math.max(0, (minutes - from) / (to - from)));
   return {
     now: pos(nowMin),
-    nowLabel: localTime(now, tz),
-    items: blocks
-      .filter((b) => holdsTime(b) && localDate(b.starts_at, tz) === today)
+    hours: early ? [0, 4, 8, 12, 16, 20, 24] : [6, 9, 12, 15, 18, 21, 24],
+    items: mine
       .map((b) => {
         const start = localMinutes(b.starts_at, tz);
         const end = localDate(b.ends_at, tz) === today ? localMinutes(b.ends_at, tz) : 24 * 60;
@@ -256,6 +260,22 @@ export function dayRibbon(blocks: Block[], now: Date, tz: string, from = 6 * 60,
       })
       .filter((i) => i.right > i.left),
   };
+}
+
+/** The hours a week drawing has to show: 8 to 22, wider when something is earlier or later. */
+export function hourSpan(times: { startMin: number; endMin: number }[]): [number, number] {
+  let [from, to] = [8, 22];
+  for (const { startMin, endMin } of times) {
+    from = Math.min(from, Math.floor(startMin / 120) * 2);
+    to = Math.max(to, Math.min(24, Math.ceil(endMin / 120) * 2));
+  }
+  return [from, to];
+}
+
+/** Minutes from midnight; what runs into the next day ends at 24:00. */
+export function daySpan(b: Pick<Block, 'starts_at' | 'ends_at'>, tz: string): { startMin: number; endMin: number } {
+  const sameDay = localDate(b.ends_at, tz) === localDate(b.starts_at, tz);
+  return { startMin: localMinutes(b.starts_at, tz), endMin: sameDay ? localMinutes(b.ends_at, tz) : 1440 };
 }
 
 export function weekdayName(date: string): string {

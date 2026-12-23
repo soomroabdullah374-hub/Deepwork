@@ -1,22 +1,26 @@
 // [17] Add (or edit) a commitment, checked for clashes on every selected day as you pick.
 
 import * as Haptics from 'expo-haptics';
-import { router, useLocalSearchParams } from 'expo-router';
+import { useLocalSearchParams } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import { KeyboardAvoidingView, Platform, View } from 'react-native';
 import Animated from 'react-native-reanimated';
-import { DateTile, DurationTile, durationLabel, TimeTile } from '@/features/pickers';
+import { AlertTiles, DateTile, DurationTile, TimeTile } from '@/features/pickers';
 import { api } from '@/lib/api';
 import { showBanner } from '@/lib/banner';
+import { clock, hourTick } from '@/lib/clock';
 import { errorMessage } from '@/lib/http';
-import { daysPhrase, holdsTime } from '@/lib/model';
+import { daysPhrase, holdsTime, usualTimes } from '@/lib/model';
 import { useShake } from '@/lib/motion';
+import { goBack } from '@/lib/nav';
 import { useChange, useLoadedState } from '@/lib/queries';
+import { alertLine } from '@/lib/rings';
 import { fonts, radius, useTheme } from '@/lib/theme';
 import {
   addDays,
   dayLabel,
   hhmm,
+  lengthLabel,
   lengthUntil,
   localDate,
   localMinutes,
@@ -26,27 +30,30 @@ import {
   weekdayOf,
 } from '@/lib/time';
 import type { CommitmentCheck } from '@/lib/types';
-import { Button, Card, Chip, DayPills, Field, Icon, Screen, Segmented, T, TopBar } from '@/ui';
+import { Button, Card, Chip, DayPills, Field, Icon, Screen, Segmented, Switch, T, TopBar } from '@/ui';
 
 const LENGTHS = [15, 30, 45, 60, 90, 120, 180, 240, 480];
 
 export default function CommitmentScreen() {
   const { c } = useTheme();
-  const { id } = useLocalSearchParams<{ id?: string }>();
+  const { id, date } = useLocalSearchParams<{ id?: string; date?: string }>();
   const state = useLoadedState();
   const tz = state.profile.timezone;
   const existing = id ? state.commitments.find((x) => x.id === id) : undefined;
   const today = localDate(new Date(), tz);
 
   const [title, setTitle] = useState(existing?.title ?? '');
-  const [weekly, setWeekly] = useState<'weekly' | 'once'>(existing?.one_off_date ? 'once' : 'weekly');
+  const [note, setNote] = useState(existing?.note ?? '');
+  const [focus, setFocus] = useState(existing?.focus ?? false);
+  const [alerts, setAlerts] = useState({ lead_min: existing?.lead_min ?? null, call_lead_min: existing?.call_lead_min ?? null });
+  const [weekly, setWeekly] = useState<'weekly' | 'once'>(existing ? (existing.one_off_date ? 'once' : 'weekly') : date ? 'once' : 'weekly');
   const [days, setDays] = useState<number[]>(
-    existing ? (existing.one_off_date ? [weekdayOf(existing.one_off_date)] : existing.weekdays) : [weekdayOf(today)],
+    existing ? (existing.one_off_date ? [weekdayOf(existing.one_off_date)] : existing.weekdays) : [weekdayOf(date ?? today)],
   );
   const [start, setStart] = useState(existing ? hhmm(existing.start_time) : '18:00');
   const [length, setLength] = useState(existing?.duration_min ?? 60);
   // a one-time commitment's date; the first default is the next time `start` comes round
-  const [onceDate, setOnceDate] = useState<string | null>(existing?.one_off_date ?? null);
+  const [onceDate, setOnceDate] = useState<string | null>(existing?.one_off_date ?? date ?? null);
   const [check, setCheck] = useState<CommitmentCheck | null>(null);
   const [checking, setChecking] = useState(false);
   const { style: shakeStyle, shake } = useShake();
@@ -54,6 +61,9 @@ export default function CommitmentScreen() {
     api.saveCommitment(
       {
         title: title.trim(),
+        note: note.trim() || null,
+        focus,
+        ...alerts,
         weekdays: weekly === 'weekly' ? days : [],
         start_time: start,
         duration_min: length,
@@ -62,7 +72,6 @@ export default function CommitmentScreen() {
       existing?.id,
     ),
   );
-  const remove = useChange(() => api.deleteCommitment(existing!.id));
 
   const oneOffDate = useMemo(
     () => onceDate ?? (timeToMinutes(start) > localMinutes(new Date(), tz) ? today : addDays(today, 1)),
@@ -121,13 +130,14 @@ export default function CommitmentScreen() {
   const clash = (check?.clashes.length ?? 0) > 0;
   const canSave = title.trim().length > 0 && hasDays && !clash && !checking && Boolean(check);
   const nextDay = startMin + length >= 24 * 60;
-  const endText = `${minutesToTime(startMin + length)}${nextDay ? ' (next day)' : ''}`;
+  const endText = `${clock(minutesToTime(startMin + length))}${nextDay ? ' (next day)' : ''}`;
+  const { profile } = state;
+  const rings = profile.call_for === 'all' || (profile.call_for === 'focus' && focus);
 
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <Screen
         footer={
-          <>
             <Button
               label={clash ? 'Pick a free time to save' : existing ? 'Save changes' : 'Save commitment'}
               disabled={!canSave}
@@ -136,30 +146,12 @@ export default function CommitmentScreen() {
                 save.mutate(undefined, {
                   onSuccess: () => {
                     showBanner(existing ? 'Commitment updated.' : `${title.trim()} added. Sessions will work around it.`);
-                    router.back();
+                    goBack();
                   },
                   onError: (e) => showBanner(errorMessage(e), 'danger'),
                 })
               }
             />
-            {existing ? (
-              <Button
-                label="Delete commitment"
-                variant="link"
-                style={{ alignSelf: 'center' }}
-                loading={remove.isPending}
-                onPress={() =>
-                  remove.mutate(undefined, {
-                    onSuccess: () => {
-                      showBanner(`${existing.title} removed.`);
-                      router.back();
-                    },
-                    onError: (e) => showBanner(errorMessage(e), 'danger'),
-                  })
-                }
-              />
-            ) : null}
-          </>
         }
       >
         <TopBar close />
@@ -168,6 +160,15 @@ export default function CommitmentScreen() {
           <T tone="secondary">Something fixed in your week. Nothing can be booked on top of it.</T>
         </View>
         <Field label="Name" value={title} onChangeText={(t) => setTitle(t.slice(0, 80))} placeholder="Gym, class, work…" autoFocus={!existing} />
+        <Card style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+          <View style={{ flex: 1 }}>
+            <T variant="label">Deep work</T>
+            <T variant="caption" tone="secondary">
+              A focus session with a timer that counts in your insights.
+            </T>
+          </View>
+          <Switch value={focus} onChange={setFocus} label="Deep work with a timer" />
+        </Card>
         <View style={{ gap: 8 }}>
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
             <T variant="label">Day</T>
@@ -190,11 +191,11 @@ export default function CommitmentScreen() {
         <View style={{ gap: 8 }}>
           <T variant="label">
             Time
-            <T variant="label" tone="secondary" style={{ fontFamily: fonts.ui }}>{` · ${start} to ${endText} · ${durationLabel(length)}`}</T>
+            <T variant="label" tone="secondary" style={{ fontFamily: fonts.ui }}>{` · ${clock(start)} to ${endText} · ${lengthLabel(length)}`}</T>
           </T>
           <View style={{ flexDirection: 'row', gap: 6 }}>
             {chips.map((t) => (
-              <Chip key={t} label={t} mono selected={t === start} onPress={() => setStart(t)} style={{ flex: 1, paddingHorizontal: 4 }} />
+              <Chip key={t} label={clock(t).replace(':00', '')} selected={t === start} onPress={() => setStart(t)} style={{ flex: 1, paddingHorizontal: 2 }} />
             ))}
           </View>
           <View style={{ flexDirection: 'row', gap: 10 }}>
@@ -206,9 +207,31 @@ export default function CommitmentScreen() {
               note={nextDay ? 'next day' : undefined}
               onChange={(end) => setLength(Math.max(5, lengthUntil(start, end)))}
             />
+          </View>
+          <View style={{ flexDirection: 'row' }}>
             <DurationTile label="Lasts" title="How long?" value={length} presets={LENGTHS} min={5} max={24 * 60} onChange={setLength} />
           </View>
         </View>
+        <View style={{ gap: 8 }}>
+          <AlertTiles
+            lead={alerts.lead_min}
+            call={alerts.call_lead_min}
+            usual={{ lead: profile.default_lead_min, call: profile.default_call_min }}
+            callMode={profile.call_mode}
+            onChange={(times) => setAlerts({ ...alerts, ...times })}
+          />
+          <T variant="bodySm" tone="secondary">
+            {alertLine(start, usualTimes(alerts, profile), profile, rings)}
+          </T>
+        </View>
+        <Field
+          label="Note · optional"
+          value={note}
+          onChangeText={(t) => setNote(t.slice(0, 280))}
+          placeholder="Room 204, bring the laptop…"
+          hint="Your reminder and your call tell it."
+          multiline
+        />
 
         <Card style={{ gap: 10 }}>
           <T variant="label">{`Your ${WEEKDAYS_LONG[weekdayOf(previewDate)]}`}</T>
@@ -255,7 +278,7 @@ export default function CommitmentScreen() {
           <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
             {Array.from({ length: (winTo - winFrom) / 60 + 1 }, (_, i) => winFrom / 60 + i).map((h) => (
               <T key={h} variant="caption" tone="secondary" style={{ fontFamily: fonts.mono, fontSize: 10 }}>
-                {String(h).padStart(2, '0')}
+                {hourTick(h)}
               </T>
             ))}
           </View>
@@ -287,7 +310,7 @@ export default function CommitmentScreen() {
               <T variant="bodySm" style={{ fontFamily: fonts.uiBold }}>
                 No clash.
               </T>
-              {` ${weekly === 'weekly' ? daysPhrase(days) : dayLabel(oneOffDate)}, ${start}–${endText}`}
+              {` ${weekly === 'weekly' ? daysPhrase(days) : dayLabel(oneOffDate)}, ${clock(start)} to ${endText}`}
             </T>
           </View>
         ) : null}

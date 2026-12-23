@@ -12,16 +12,15 @@ import { dayToTell, shownTitle } from '../lib/agenda';
 import { api, clipBase64 } from '../lib/api';
 import { getAuth } from '../lib/auth';
 import { queryClient, STATE_KEY } from '../lib/cache';
+import { clockRange } from '../lib/clock';
 import { ApiError } from '../lib/http';
 import { usePulse } from '../lib/motion';
-import { clock24 } from '../lib/phone';
 import type { PhoneAlarm } from '../lib/plan';
 import { useAppState } from '../lib/queries';
 import { opening } from '../lib/say';
 import { start } from '../lib/start';
 import { refresh } from '../lib/sync';
 import { fonts, palette, screenPadding } from '../lib/theme';
-import { localTime, rangeLabel } from '../lib/time';
 import type { AppState, Block } from '../lib/types';
 import { useVoice } from '../lib/voice';
 import { speakReply, stopReply } from '../lib/voiceReply';
@@ -131,7 +130,7 @@ function DayList({ state, now, here }: { state: AppState; now: Date; here: strin
             {shownTitle(b, state.profile)}
           </T>
           <T variant="caption" color={dk.textSecondary} style={{ fontFamily: fonts.mono }}>
-            {`${running ? `${here} · ` : ''}${rangeLabel(localTime(b.starts_at, tz), localTime(b.ends_at, tz), clock24())}`}
+            {`${running ? `${here} · ` : ''}${clockRange(b.starts_at, b.ends_at, tz)}`}
           </T>
         </View>
       </View>

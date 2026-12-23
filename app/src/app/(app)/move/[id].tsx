@@ -1,82 +1,130 @@
-// [18] Move missed session: free slots only (at least the session length, next 7 days),
-// each with a one-line reason; the usual time shows struck through when it's taken.
+// [18] Move something: free times of the next 7 days, each with a one-line reason, or any day
+// and time picked by hand. The usual time shows struck through when it's taken. The free
+// times come from the server; a time picked by hand also works without internet.
 
 import { useQuery } from '@tanstack/react-query';
-import { router, useLocalSearchParams } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useLocalSearchParams } from 'expo-router';
+import { useState } from 'react';
 import { ActivityIndicator, Pressable, View } from 'react-native';
+import { DateTile, TimeTile } from '@/features/pickers';
+import { shownTitle } from '@/lib/agenda';
 import { api } from '@/lib/api';
 import { showBanner } from '@/lib/banner';
+import { clock, clockAt } from '@/lib/clock';
 import { errorMessage } from '@/lib/http';
-import { useChange, useLoadedState } from '@/lib/queries';
+import { goBack } from '@/lib/nav';
+import { useLoadedState } from '@/lib/queries';
+import { whyNot } from '@/lib/session';
+import { act } from '@/lib/sync';
 import { fonts, radius, useTheme } from '@/lib/theme';
-import { dayLabel, localDate, localTime, minutesBetween, WEEKDAYS_LONG, WEEKDAYS_SHORT, weekdayOf } from '@/lib/time';
-import { Button, Icon, Sheet, T } from '@/ui';
+import { addDays, dayLabel, hhmm, lengthLabel, localDate, localTime, localToUtc, minutesBetween } from '@/lib/time';
+import type { Block } from '@/lib/types';
+import { Button, Icon, Segmented, Sheet, T } from '@/ui';
 
-export default function MoveSession() {
-  const { c } = useTheme();
+export default function Move() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const state = useLoadedState();
-  const tz = state.profile.timezone;
   const block = state.blocks.find((b) => b.id === id);
-  const [visible, setVisible] = useState(true);
-  const slots = useQuery({ queryKey: ['free-slots', id], queryFn: () => api.freeSlotsFor(id, 7), enabled: Boolean(block) });
-  const free = (slots.data?.slots ?? []).filter((s) => !s.taken);
-  const [picked, setPicked] = useState<string | null>(null);
-  const move = useChange((starts_at: string) => api.blockAction(id, 'move', { starts_at }));
+  return (
+    <Sheet visible onClose={goBack}>
+      {block ? (
+        <MoveForm block={block} />
+      ) : (
+        <>
+          <T variant="h2">This is not on your schedule any more.</T>
+          <Button label="Close" variant="secondary" onPress={goBack} />
+        </>
+      )}
+    </Sheet>
+  );
+}
 
-  useEffect(() => {
-    if (!picked && free[0]) setPicked(free[0].starts_at);
-  }, [free, picked]);
-
-  const close = () => {
-    setVisible(false);
-    setTimeout(() => router.back(), 280);
-  };
-
-  if (!block) {
-    return (
-      <Sheet visible={visible} onClose={close}>
-        <T variant="h2">That session is gone.</T>
-        <Button label="Close" variant="secondary" onPress={close} />
-      </Sheet>
-    );
-  }
+function MoveForm({ block }: { block: Block }) {
+  const { c } = useTheme();
+  const { profile } = useLoadedState();
+  const tz = profile.timezone;
+  const today = localDate(new Date(), tz);
   const day = localDate(block.starts_at, tz);
   const minutes = minutesBetween(block.starts_at, block.ends_at);
-  const chosen = free.find((s) => s.starts_at === picked);
-  const chosenLabel = chosen ? `${WEEKDAYS_SHORT[weekdayOf(localDate(chosen.starts_at, tz))]} ${localTime(chosen.starts_at, tz)}` : '';
+  const [by, setBy] = useState<'free' | 'hand'>('free');
+  const found = useQuery({ queryKey: ['free-slots', block.id], queryFn: () => api.freeSlotsFor(block.id, 7) });
+  const slots = found.data?.slots ?? [];
+  const [chosen, setChosen] = useState<string | null>(null);
+  const pick = chosen ?? slots.find((s) => !s.taken)?.starts_at ?? null;
+  const [date, setDate] = useState(day > today ? day : today);
+  const [time, setTime] = useState(hhmm(localTime(block.starts_at, tz)));
+  const [why, setWhy] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const target = by === 'free' ? pick : localToUtc(`${date}T${time}`, tz).toISOString();
+  const label = target ? `${dayLabel(localDate(target, tz))}, ${clockAt(target, tz)}` : '';
+
+  const move = async () => {
+    if (!target) return;
+    if (new Date(target).getTime() + minutes * 60_000 <= Date.now()) return setWhy('Pick a time that has not passed yet.');
+    setBusy(true);
+    try {
+      await act(block.id, 'move', { starts_at: target });
+      showBanner(`Moved to ${label}.`);
+      goBack();
+    } catch (err) {
+      setBusy(false);
+      setWhy(whyNot(err, profile));
+    }
+  };
 
   return (
-    <Sheet visible={visible} onClose={close}>
+    <>
       <View style={{ flexDirection: 'row', gap: 14, alignItems: 'center' }}>
         <View style={{ width: 48, height: 48, borderRadius: 14, backgroundColor: c.inverseSurface, alignItems: 'center', justifyContent: 'center' }}>
           <Icon name="retry" size={22} color={c.inverseSurface === '#141413' ? '#FAF9F5' : '#141413'} />
         </View>
         <View style={{ flex: 1 }}>
-          <T variant="h2">{`Move ${WEEKDAYS_LONG[weekdayOf(day)]}'s session`}</T>
-          <T variant="caption" tone="secondary">{`${state.profile.hide_titles ? 'Focus session' : block.title} · ${minutes} min · free slots only`}</T>
+          <T variant="h2" numberOfLines={2}>{`Move ${shownTitle(block, profile)}`}</T>
+          <T variant="caption" tone="secondary">{`${lengthLabel(minutes)} · was ${dayLabel(day)}, ${clockAt(block.starts_at, tz)}`}</T>
         </View>
       </View>
-      {slots.isLoading ? (
+      <Segmented
+        value={by}
+        onChange={(v) => {
+          setBy(v);
+          setWhy(null);
+        }}
+        options={[
+          { value: 'free', label: 'Free times' },
+          { value: 'hand', label: 'Pick a time' },
+        ]}
+      />
+      {by === 'hand' ? (
+        <View style={{ flexDirection: 'row', gap: 10 }}>
+          <DateTile label="Day" value={date} minimum={today} maximum={addDays(today, 60)} onChange={(d) => { setDate(d); setWhy(null); }} />
+          <TimeTile label="Starts" title="When does it start?" value={time} note={`until ${clock(localTime(new Date(localToUtc(`${date}T${time}`, tz).getTime() + minutes * 60_000), tz))}`} onChange={(t) => { setTime(t); setWhy(null); }} />
+        </View>
+      ) : found.isLoading ? (
         <ActivityIndicator color={c.mark} style={{ marginVertical: 24 }} />
-      ) : slots.error ? (
-        <T tone="danger">{errorMessage(slots.error)}</T>
-      ) : (slots.data?.slots ?? []).length === 0 ? (
-        <T tone="secondary">No free slot of {minutes} minutes in the next 7 days. Try freeing up an evening.</T>
+      ) : found.error ? (
+        <View style={{ gap: 4 }}>
+          <T tone="danger">{errorMessage(found.error)}</T>
+          <T tone="secondary">You can still pick a time by hand.</T>
+        </View>
+      ) : slots.length === 0 ? (
+        <T tone="secondary">{`Nothing is free for ${lengthLabel(minutes)} in the next 7 days. Pick a later day by hand.`}</T>
       ) : (
         <View style={{ gap: 8 }}>
-          {(slots.data?.slots ?? []).map((s) => {
+          {slots.map((s) => {
             const date = localDate(s.starts_at, tz);
-            const on = s.starts_at === picked && !s.taken;
+            const on = s.starts_at === pick && !s.taken;
             return (
               <Pressable
                 key={s.starts_at}
                 disabled={Boolean(s.taken)}
-                onPress={() => setPicked(s.starts_at)}
+                onPress={() => {
+                  setChosen(s.starts_at);
+                  setWhy(null);
+                }}
                 accessibilityRole="radio"
                 accessibilityState={{ checked: on, disabled: Boolean(s.taken) }}
-                accessibilityLabel={`${dayLabel(date)} ${localTime(s.starts_at, tz)}, ${s.reason}`}
+                accessibilityLabel={`${dayLabel(date)} ${clockAt(s.starts_at, tz)}, ${s.reason}`}
                 style={{
                   flexDirection: 'row',
                   alignItems: 'center',
@@ -106,29 +154,16 @@ export default function MoveSession() {
                   </T>
                 </View>
                 <T variant="time" tone={s.taken ? 'secondary' : 'text'} style={{ fontFamily: fonts.monoMedium }}>
-                  {localTime(s.starts_at, tz)}
+                  {clockAt(s.starts_at, tz)}
                 </T>
               </Pressable>
             );
           })}
         </View>
       )}
-      <Button
-        label={chosen ? `Move to ${chosenLabel}` : 'Pick a free slot'}
-        disabled={!chosen}
-        loading={move.isPending}
-        onPress={() =>
-          chosen &&
-          move.mutate(chosen.starts_at, {
-            onSuccess: () => {
-              showBanner(`Moved to ${chosenLabel}.`);
-              close();
-            },
-            onError: (e) => showBanner(errorMessage(e), 'danger'),
-          })
-        }
-      />
-      <Button label="Not now" variant="link" style={{ alignSelf: 'center' }} onPress={close} />
-    </Sheet>
+      {why ? <T tone="danger">{why}</T> : null}
+      <Button label={target ? `Move to ${label}` : 'Pick a free time'} disabled={!target} loading={busy} onPress={move} />
+      <Button label="Not now" variant="link" style={{ alignSelf: 'center' }} onPress={goBack} />
+    </>
   );
 }

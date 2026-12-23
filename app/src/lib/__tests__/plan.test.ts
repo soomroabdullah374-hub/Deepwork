@@ -18,7 +18,7 @@ describe('what the phone does by itself: sessions and commitments', () => {
     const alarms = about(plan(makeState()).alarms, 's_sun25');
     expect(kinds(alarms)).toEqual(['lead 10-25 17:50', 'call 10-25 17:55', 'start 10-25 18:00', 'missed 10-25 18:30']);
     const [lead, call, start, missed] = alarms;
-    expect(lead).toMatchObject({ mode: 'notify', strong: true, url: 'deepwork://focus/s_sun25', starts_at: utc('2026-10-25T18:00'), title: 'Cloud Data Engineering labs in {in}' });
+    expect(lead).toMatchObject({ mode: 'notify', strong: true, url: 'deepwork://item/s_sun25', starts_at: utc('2026-10-25T18:00'), title: 'Cloud Data Engineering labs in {in}' });
     expect(lead.body).toContain('6:00–7:00 PM');
     expect(lead.buttons.map((b) => b.id)).toEqual(['ok', 'snooze', 'skip']);
     expect(call).toMatchObject({ mode: 'call', strong: true, unless_answered: true });
@@ -95,6 +95,15 @@ describe('what the phone does by itself: sessions and commitments', () => {
     expect(mine[0].url).toBe('deepwork://focus/run?finish=1');
     // the reminders from before it started go away
     expect(groups.filter((g) => g.startsWith('run@'))).toEqual([mine[0].group]);
+  });
+
+  it('waits with the end while the session is on a break, and asks once about a long one', () => {
+    const running = block('run', 'session', 'Cloud labs', '2026-10-25T17:00', '2026-10-25T17:20', { status: 'in_progress', started_at: new Date(utc('2026-10-25T17:00')).toISOString() });
+    const { alarms } = planPhone(only(makeState(), [running]), NOW, { h24: false, ringOnSilent: false, callTwice: true, paused: { block_id: 'run', since: utc('2026-10-25T17:10') } });
+    const mine = about(alarms, 'run');
+    expect(kinds(mine)).toEqual(['paused 10-25 17:25']);
+    expect(mine[0]).toMatchObject({ title: 'Still on a break? Cloud labs', body: 'Paused since 5:10 PM. The time left is waiting for you.', url: 'deepwork://focus/run' });
+    expect(mine[0].buttons.map((b) => [b.id, b.url])).toEqual([['go', 'deepwork://focus/run?go=1'], ['done', undefined]]);
   });
 
   it('gives a moved session new alarms', () => {

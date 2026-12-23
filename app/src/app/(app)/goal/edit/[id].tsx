@@ -47,7 +47,7 @@ export default function EditGoal() {
         start_time: hhmm(goal.rule.start_time),
         duration_min: goal.rule.duration_min,
         lead_min: goal.rule.lead_min,
-        call_lead_min: goal.rule.call_lead_min ?? 0,
+        call_lead_min: goal.rule.call_lead_min,
       }
       : DEFAULT_RHYTHM,
   );
@@ -70,7 +70,7 @@ export default function EditGoal() {
     hhmm(goal.rule.start_time) !== rhythm.start_time ||
     goal.rule.duration_min !== rhythm.duration_min ||
     goal.rule.lead_min !== rhythm.lead_min ||
-    (goal.rule.call_lead_min ?? 0) !== rhythm.call_lead_min;
+    goal.rule.call_lead_min !== rhythm.call_lead_min;
   const clashes = ruleChanged ? (check?.clashes.length ?? 0) : 0;
 
   const run = async (label: string, fn: () => Promise<unknown>, done: string, leave = false) => {

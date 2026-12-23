@@ -1,12 +1,13 @@
-// The Today ribbon (06–24), the My schedule week grid and the rhythm mini week.
+// The Today ribbon, the My schedule week grid and the rhythm mini week.
 
 import { type ReactNode, useEffect } from 'react';
 import { Pressable, View } from 'react-native';
 import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withRepeat, withTiming } from 'react-native-reanimated';
+import { clockAt, hourTick } from '@/lib/clock';
 import { EASE } from '@/lib/motion';
-import { dayRibbon, holdsTime, shortLabel } from '@/lib/model';
+import { dayRibbon, daySpan, holdsTime, hourSpan, shortLabel } from '@/lib/model';
 import { fonts, useTheme } from '@/lib/theme';
-import { addDays, localDate, localMinutes, MONDAY_FIRST, WEEKDAY_LETTERS } from '@/lib/time';
+import { addDays, localDate, MONDAY_FIRST, WEEKDAY_LETTERS } from '@/lib/time';
 import type { Block } from '@/lib/types';
 import { T } from './Text';
 
@@ -33,7 +34,6 @@ export function DayRibbon({
 }) {
   const { c, scheme } = useTheme();
   const r = dayRibbon(blocks, now, tz);
-  const ticks = ['06', '09', '12', '15', '18', '21', '24'];
   const trackDone = scheme === 'light' ? '#D9D6CA' : '#4A4945';
   return (
     <View style={{ gap: 10 }}>
@@ -42,7 +42,7 @@ export function DayRibbon({
           Your day
         </T>
         <T variant="caption" tone="secondary" style={{ fontFamily: fonts.mono }}>
-          now {r.nowLabel}
+          now {clockAt(now, tz)}
         </T>
       </View>
       <View style={{ height: 36, justifyContent: 'center' }}>
@@ -82,9 +82,9 @@ export function DayRibbon({
         </View>
       </View>
       <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-        {ticks.map((t) => (
-          <T key={t} variant="caption" tone="secondary" style={{ fontFamily: fonts.mono, fontSize: 11 }}>
-            {t}
+        {r.hours.map((h) => (
+          <T key={h} variant="caption" tone="secondary" style={{ fontFamily: fonts.mono, fontSize: 11 }}>
+            {hourTick(h)}
           </T>
         ))}
       </View>
@@ -109,8 +109,6 @@ export function WeekGrid({
   today,
   tz,
   onPressBlock,
-  startHour = 8,
-  endHour = 22,
   hourHeight = 28,
 }: {
   blocks: Block[];
@@ -118,11 +116,10 @@ export function WeekGrid({
   today: string;
   tz: string;
   onPressBlock?: (b: Block) => void;
-  startHour?: number;
-  endHour?: number;
   hourHeight?: number;
 }) {
   const { c, scheme } = useTheme();
+  const [startHour, endHour] = hourSpan(blocks.filter(holdsTime).map((b) => daySpan(b, tz)));
   const height = (endHour - startHour) * hourHeight;
   const days = Array.from({ length: 7 }, (_, i) => addDays(monday, i));
   const y = (min: number) => ((Math.min(Math.max(min, startHour * 60), endHour * 60) - startHour * 60) / 60) * hourHeight;
@@ -137,7 +134,7 @@ export function WeekGrid({
             tone="secondary"
             style={{ position: 'absolute', top: y(h * 60) - 7, fontFamily: fonts.mono, fontSize: 10 }}
           >
-            {String(h).padStart(2, '0')}
+            {hourTick(h)}
           </T>
         ))}
       </View>
@@ -153,8 +150,8 @@ export function WeekGrid({
           return (
             <View key={d} style={{ flex: 1, backgroundColor: d === today ? (scheme === 'light' ? '#F0EEE6' : '#262523') : 'transparent' }}>
               {mine.map((b) => {
-                const top = y(localMinutes(b.starts_at, tz));
-                const endMin = localDate(b.ends_at, tz) === d ? localMinutes(b.ends_at, tz) : 24 * 60;
+                const { startMin, endMin } = daySpan(b, tz);
+                const top = y(startMin);
                 const h = Math.max(y(endMin) - top, 14);
                 const session = b.kind === 'session';
                 const i = index++;
@@ -193,7 +190,7 @@ export function WeekGrid({
   );
 }
 
-/** Rhythm step: 7 columns 08–22, existing blocks grey, the new sessions in Kiln. */
+/** Rhythm step: 7 columns, existing blocks grey, the new sessions in Kiln. */
 export function MiniWeek({
   existing,
   newSlots,
@@ -209,23 +206,28 @@ export function MiniWeek({
 }) {
   const { c } = useTheme();
   const H = 80;
-  const y = (m: number) => ((Math.min(Math.max(m, 8 * 60), 22 * 60) - 8 * 60) / (14 * 60)) * H;
+  const booked = existing.filter((b) => holdsTime(b) && localDate(b.starts_at, tz) >= monday && localDate(b.starts_at, tz) <= addDays(monday, 6));
+  const [from, to] = hourSpan([...booked.map((b) => daySpan(b, tz)), ...newSlots]);
+  const y = (m: number) => ((Math.min(Math.max(m, from * 60), to * 60) - from * 60) / ((to - from) * 60)) * H;
   return (
     <View style={{ gap: 6 }}>
       <View style={{ flexDirection: 'row', gap: 6 }}>
         {MONDAY_FIRST.map((wd, i) => {
           const date = addDays(monday, i);
-          const mine = existing.filter((b) => holdsTime(b) && localDate(b.starts_at, tz) === date);
+          const mine = booked.filter((b) => localDate(b.starts_at, tz) === date);
           const slot = newSlots.find((s) => s.weekday === wd);
           const clash = clashDays.includes(wd);
           return (
             <View key={wd} style={{ flex: 1, height: H, borderRadius: 8, backgroundColor: c.surfaceSunk, overflow: 'hidden' }}>
-              {mine.map((b) => (
-                <View
-                  key={b.id}
-                  style={{ position: 'absolute', left: 0, right: 0, top: y(localMinutes(b.starts_at, tz)), height: Math.max(y(localMinutes(b.ends_at, tz)) - y(localMinutes(b.starts_at, tz)), 4), backgroundColor: c.lineStrong }}
-                />
-              ))}
+              {mine.map((b) => {
+                const { startMin, endMin } = daySpan(b, tz);
+                return (
+                  <View
+                    key={b.id}
+                    style={{ position: 'absolute', left: 0, right: 0, top: y(startMin), height: Math.max(y(endMin) - y(startMin), 4), backgroundColor: c.lineStrong }}
+                  />
+                );
+              })}
               {slot ? (
                 <DropIn index={i}>
                   <View

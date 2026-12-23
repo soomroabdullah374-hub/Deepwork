@@ -9,6 +9,7 @@ import { api } from './api';
 import { onAccountReset } from './auth';
 import { showBanner } from './banner';
 import { queryClient, STATE_KEY } from './cache';
+import { extension, focusedMinutes, forgetBreaks, pauseOf } from './focus';
 import { ApiError } from './http';
 import { clearOutbox, enqueue, flush, pending, type Refused, whenSent } from './outbox';
 import { forgetPhone, reportPhone, setPhone } from './phone';
@@ -27,6 +28,8 @@ let server: AppState | null = null;
 let savedAt = 0;
 let latest = 0;
 let settling: Promise<unknown> = Promise.resolve();
+/** Changes went out: lists that come straight from the server are from before them. */
+let outdated = false;
 
 const save = () => server && writeSaved('state', { shape: SHAPE, at: savedAt, state: server } satisfies Saved);
 
@@ -57,6 +60,7 @@ export function openSaved(): boolean {
 // The server took a change: it becomes part of what the server knows, even if fetching the
 // whole state has to wait.
 whenSent((action, block) => {
+  outdated = true;
   if (!server) return;
   const out = applyAction(server, action);
   if ('state' in out) server = out.state;
@@ -81,7 +85,12 @@ export async function fetchState(): Promise<AppState> {
   server = next;
   savedAt = Date.now();
   save();
+  if (outdated) {
+    outdated = false;
+    for (const list of ['blocks', 'recent', 'insights', 'free-slots']) void queryClient.invalidateQueries({ queryKey: [list] });
+  }
   const state = now()!;
+  tidyBreaks(state);
   settling = setPhone(state).then(() => reportPhone());
   return state;
 }
@@ -101,22 +110,47 @@ export async function push(): Promise<void> {
   }
 }
 
+const change = (block_id: string, action: BlockAction, body: PendingAction['body'], at = Date.now()): PendingAction => ({
+  id: Crypto.randomUUID(), block_id, action, body, at,
+});
+
+/** The change itself, and what comes with it. */
+function around(state: AppState | null, next: PendingAction): PendingAction[] {
+  if (next.action === 'start') {
+    // one session at a time: starting this one is the end of any other
+    const others = (state?.blocks ?? []).filter((b) => b.kind === 'session' && b.status === 'in_progress' && b.id !== next.block_id);
+    return [...others.map((b) => change(b.id, 'finish', { minutes: focusedMinutes(b, next.at) }, next.at - 1)), next];
+  }
+  const block = state?.blocks.find((b) => b.id === next.block_id);
+  // breaks don't count, and only the phone knows of them
+  const minutes = next.action === 'finish' && next.body.minutes === undefined && block?.status === 'in_progress' && pauseOf(block.id);
+  return [minutes ? { ...next, body: { ...next.body, minutes: focusedMinutes(block, next.at) } } : next];
+}
+
+/** Breaks belong to one running session; when it is over, or another starts, they are done with. */
+function tidyBreaks(state: AppState | null) {
+  const running = state?.blocks.find((b) => b.status === 'in_progress' && pauseOf(b.id));
+  if (state && !running) forgetBreaks();
+}
+
 /**
  * A change to a session or commitment. It counts at once, also without internet: screens and
  * alarms follow right away, the server as soon as it can be reached.
  */
 export async function act(blockId: string, action: BlockAction, body: PendingAction['body'] = {}): Promise<Block> {
-  const change: PendingAction = { id: Crypto.randomUUID(), block_id: blockId, action, body, at: Date.now() };
   const state = now();
-  const out = state ? applyAction(state, change) : null;
+  const changes = around(state, change(blockId, action, body));
+  const mine = changes[changes.length - 1];
+  const out = state ? applyAction(applyAll(state, changes.slice(0, -1)).state, mine) : null;
   if (out && 'clash' in out) {
     const { clash } = out;
     throw new ApiError(409, 'clash', 'That time is taken.', {
       with: { id: clash.id, title: clash.title, kind: clash.kind, starts_at: clash.starts_at, ends_at: clash.ends_at },
     });
   }
-  enqueue([change]);
+  enqueue(changes);
   const after = now();
+  tidyBreaks(after);
   if (after) show(after);
   void push();
   return after?.blocks.find((b) => b.id === blockId) as Block;
@@ -126,15 +160,18 @@ export async function act(blockId: string, action: BlockAction, body: PendingAct
 export function takePressed(): boolean {
   const pressed = pressedButtons();
   if (!pressed.length) return false;
-  const fresh = enqueue(
-    pressed.map(
-      (p: PressedButton): PendingAction => ({
-        id: p.id, block_id: p.block_id, action: p.type, body: p.minutes ? { minutes: p.minutes } : {}, at: p.at,
-      }),
-    ),
-  );
+  let seen = now();
+  const changes = pressed.flatMap((p: PressedButton) => {
+    const block = seen?.blocks.find((b) => b.id === p.block_id);
+    const minutes = p.type === 'extend' && block ? extension(block, p.minutes ?? 10, p.at) : p.minutes;
+    const mine = around(seen, { id: p.id, block_id: p.block_id, action: p.type, body: minutes ? { minutes } : {}, at: p.at });
+    if (seen) seen = applyAll(seen, mine).state;
+    return mine;
+  });
+  const fresh = enqueue(changes);
   forgetPressed(pressed.map((p) => p.id));
   const state = now();
+  tidyBreaks(state);
   if (fresh.length && state) show(state);
   return fresh.length > 0;
 }
@@ -151,6 +188,7 @@ onAccountReset(() => {
   server = null;
   clearOutbox();
   forgetSaved('state', 'outbox', 'uploads');
+  forgetBreaks();
   queryClient.clear();
   forgetPhone();
 });

@@ -9,23 +9,16 @@ import { View } from 'react-native';
 import Animated, { FadeInDown, FadeOutDown } from 'react-native-reanimated';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { bootstrap, onAccountReset } from '@/lib/auth';
 import { useBanner } from '@/lib/banner';
-import { clearReminders, setupNotifications } from '@/lib/notifications';
-import { loadPrefs, useThemePreference } from '@/lib/prefs';
+import { useThemePreference } from '@/lib/prefs';
 import { queryClient } from '@/lib/queries';
+import { start } from '@/lib/start';
 import { fontFiles, palette, ThemeProvider, useTheme } from '@/lib/theme';
 import { Banner } from '@/ui';
 
 SplashScreen.preventAutoHideAsync().catch(() => undefined);
-loadPrefs().catch(() => undefined);
-setupNotifications().catch(() => undefined);
-// Restore this phone's account for every entry point (launch, deep links, notification taps).
-bootstrap().catch(() => undefined);
-onAccountReset(async () => {
-  queryClient.clear();
-  await clearReminders();
-});
+// The saved plan and this phone's account, for every way in (launch, links, a tapped reminder).
+start().catch(() => undefined);
 
 function BannerHost() {
   const banner = useBanner();

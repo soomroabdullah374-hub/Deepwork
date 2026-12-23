@@ -5,11 +5,13 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { Pressable, View } from 'react-native';
 import { api } from '@/lib/api';
 import { showBanner } from '@/lib/banner';
+import { clock, clockRange } from '@/lib/clock';
 import { errorMessage } from '@/lib/http';
-import { cadenceShort, daysLeft, goalNextSession, goalProgress, milestonesDone, nudgeTime, startsLater } from '@/lib/model';
+import { cadenceShort, daysLeft, goalNextSession, goalProgress, milestonesDone, startsLater, timeBefore, usualTimes } from '@/lib/model';
+import { goBack } from '@/lib/nav';
 import { useChange, useLoadedState, useNow } from '@/lib/queries';
 import { fonts, useTheme } from '@/lib/theme';
-import { dayLabel, localDate, localTime, MONTHS_SHORT, shortDate, WEEKDAYS_SHORT, weekdayOf } from '@/lib/time';
+import { dayLabel, localDate, MONTHS_SHORT, shortDate, WEEKDAYS_SHORT, weekdayOf } from '@/lib/time';
 import type { Block, Milestone } from '@/lib/types';
 import { Button, Card, Icon, IconButton, onInk, ProgressRing, Screen, SectionTitle, T } from '@/ui';
 
@@ -96,11 +98,12 @@ export default function GoalDetail() {
   const [y, mo, d] = goal.deadline.split('-').map(Number);
   const startDay = startsLater(goal, localDate(now, tz));
   const currentIdx = goal.milestones.findIndex((m) => !m.done_at);
+  const lead = goal.rule ? usualTimes(goal.rule, state.profile).lead : 0;
 
   return (
     <Screen>
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-        <IconButton icon="chevronLeft" label="Back" onPress={() => (router.canGoBack() ? router.back() : router.navigate('/goals'))} />
+        <IconButton icon="chevronLeft" label="Back" onPress={goBack} />
         <Button label="Edit goal" variant="secondary" compact onPress={() => router.push(`/goal/edit/${goal.id}`)} style={{ borderRadius: 999 }} />
       </View>
       <View style={{ gap: 6 }}>
@@ -140,7 +143,7 @@ export default function GoalDetail() {
           </T>
           {next ? (
             <T variant="label" color={onInk.text} style={{ fontFamily: fonts.monoMedium, fontSize: 15 }}>
-              {`${dayLabel(localDate(next.starts_at, tz))} · ${localTime(next.starts_at, tz)}–${localTime(next.ends_at, tz)}`}
+              {`${dayLabel(localDate(next.starts_at, tz))} · ${clockRange(next.starts_at, next.ends_at, tz)}`}
             </T>
           ) : (
             <T variant="label" color={onInk.text}>
@@ -149,11 +152,11 @@ export default function GoalDetail() {
           )}
           {goal.rule ? (
             <T variant="caption" color={onInk.secondary}>
-              {`${cadenceShort(goal.rule.weekdays)} · reminder at ${nudgeTime(goal.rule)}`}
+              {`${cadenceShort(goal.rule.weekdays)} · ${lead ? `reminder at ${clock(timeBefore(goal.rule.start_time, lead))}` : `at ${clock(goal.rule.start_time)}`}`}
             </T>
           ) : null}
         </View>
-        {next ? <IconButton icon="play" label="Start this session" tone="kiln" size={48} onPress={() => router.push(`/focus/${next.id}`)} /> : null}
+        {next ? <IconButton icon="play" label="Start this session" tone="kiln" size={48} onPress={() => router.push({ pathname: '/focus/[id]', params: { id: next.id, start: '1' } })} /> : null}
       </Card>
 
       <SectionTitle>Plan</SectionTitle>

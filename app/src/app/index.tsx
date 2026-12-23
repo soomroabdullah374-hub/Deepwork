@@ -1,11 +1,13 @@
 // [11] Launch: Kiln background, the mark draws in, then the wordmark rises.
-// Holds until this phone's account is checked (at least 1.2 s), then routes on.
+// Holds for 1.2 s, then goes on to the plan saved on the phone. Without one it waits until
+// this phone's account is checked.
 
 import { router } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
 import Animated, { Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 import { startAccount, useAuth } from '@/lib/auth';
+import { queryClient, STATE_KEY } from '@/lib/cache';
 import { useRise } from '@/lib/motion';
 import { getFlag } from '@/lib/prefs';
 import { fonts } from '@/lib/theme';
@@ -37,10 +39,12 @@ export default function Launch() {
   }, [bar, reduced]);
 
   useEffect(() => {
-    if (!minTimeDone || auth.status === 'loading' || routed.current) return;
+    if (!minTimeDone || routed.current) return;
+    const saved = auth.status === 'loading' && Boolean(queryClient.getQueryData(STATE_KEY));
+    if (auth.status === 'loading' && !saved) return;
     routed.current = true;
     (async () => {
-      if (auth.status === 'signed_in') return router.replace('/today');
+      if (saved || auth.status === 'signed_in') return router.replace('/today');
       if (!(await getFlag('onboarded'))) return router.replace('/onboarding');
       // Seen the intro before, but there is no account on this phone (everything was
       // deleted): start a fresh one. If that fails, the intro's button tries again.

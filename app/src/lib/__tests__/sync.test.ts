@@ -245,3 +245,70 @@ describe('keeping server, phone and screens in step', () => {
     });
   });
 });
+
+describe('a running session', () => {
+  beforeEach(() => {
+    mockFiles.clear();
+    mockPressed = [];
+  });
+  const running = (over: Partial<Block> = {}): AppState => {
+    const s = state();
+    s.blocks[0] = { ...s.blocks[0], status: 'in_progress', starts_at: soon(-30), started_at: soon(-30), ends_at: soon(30), ...over };
+    return s;
+  };
+  const block = (s: AppState, id: string) => s.blocks.find((b) => b.id === id)!;
+  const open = async (s: AppState) => {
+    const all = load();
+    all.api.state.mockResolvedValue(s);
+    await all.sync.refresh();
+    all.api.blockAction.mockRejectedValue(all.offline());
+    all.api.state.mockRejectedValue(all.offline());
+    return { ...all, session: require('../session') as typeof import('../session'), focus: require('../focus') as typeof import('../focus') };
+  };
+
+  it('ends when another one starts', async () => {
+    const { sync, shown, status } = await open(running());
+    await sync.act('s2', 'start');
+    expect(status('s1')).toBe('done');
+    expect(block(shown(), 's1').minutes_done).toBe(30);
+    expect(status('s2')).toBe('in_progress');
+  });
+
+  it('does not count breaks, also when Done was pressed on the notification', async () => {
+    const { sync, focus, shown } = await open(running());
+    focus.takeBreak('s1', Date.now() - 10 * 60_000);
+    mockPressed = [{ id: 'p1', type: 'finish', block_id: 's1', at: Date.now() }];
+    expect(sync.takePressed()).toBe(true);
+    expect(block(shown(), 's1')).toMatchObject({ status: 'done', minutes_done: 20 });
+    expect(focus.onBreak()).toBeNull();
+  });
+
+  it('goes on for ten minutes from the moment the button was pressed', async () => {
+    const { sync, shown } = await open(running({ ends_at: soon(-4) }));
+    mockPressed = [
+      { id: 'p1', type: 'extend', block_id: 's1', at: Date.now() - 60_000, minutes: 10 },
+      { id: 'p2', type: 'extend', block_id: 's1', at: Date.now(), minutes: 10 },
+    ];
+    sync.takePressed();
+    const left = (new Date(block(shown(), 's1').ends_at).getTime() - Date.now()) / 60_000;
+    // twice ten minutes, the first from a minute ago; whole minutes, never too few
+    expect(left).toBeGreaterThanOrEqual(18.9);
+    expect(left).toBeLessThanOrEqual(20);
+  });
+
+  it('moves its end by the break, or as far as there is room', async () => {
+    const free = await open(running());
+    free.focus.takeBreak('s1', Date.now() - 5 * 60_000);
+    expect(await free.session.resumeSession(block(free.shown(), 's1'))).toBeNull();
+    expect(Math.round((new Date(block(free.shown(), 's1').ends_at).getTime() - Date.now()) / 60_000)).toBe(35);
+
+    const s = running();
+    s.blocks[1] = { ...s.blocks[1], title: 'Dentist', starts_at: soon(33), ends_at: soon(60) };
+    mockFiles.clear();
+    const tight = await open(s);
+    tight.focus.takeBreak('s1', Date.now() - 20 * 60_000);
+    expect(await tight.session.resumeSession(block(tight.shown(), 's1'))).toMatchObject({ title: 'Dentist' });
+    expect(Math.round((new Date(block(tight.shown(), 's1').ends_at).getTime() - Date.now()) / 60_000)).toBe(33);
+    expect(tight.focus.leftMs(block(tight.shown(), 's1'))).toBeGreaterThan(32 * 60_000);
+  });
+});

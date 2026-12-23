@@ -4,10 +4,11 @@
 import DateTimePicker, { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
 import { useState } from 'react';
 import { Platform, Pressable, View } from 'react-native';
+import { clock, clock24 } from '@/lib/clock';
 import { parseClock } from '@/lib/clockTime';
 import { parseDuration } from '@/lib/duration';
 import { fonts, radius, useTheme } from '@/lib/theme';
-import { dayLabel, hhmm, minutesToTime, timeToMinutes } from '@/lib/time';
+import { dayLabel, hhmm, lengthLabel, minutesToTime, timeToMinutes } from '@/lib/time';
 import { Button, Chip, Field, IconButton, Sheet, T } from '@/ui';
 
 function toDate(time: string): Date {
@@ -19,7 +20,102 @@ function toDate(time: string): Date {
 
 const dayMinutes = (d: Date) => d.getHours() * 60 + d.getMinutes();
 
-/** A tile like "Starts 20:00": type the time ("8:30 pm", "raat 8 baje"), step it, or use the clock. */
+/** Pick a time: type it ("8:30 pm", "raat 8 baje"), step it, or use the clock. */
+export function TimeSheet({
+  visible,
+  onClose,
+  title,
+  hint,
+  value,
+  onChange,
+  onOff,
+}: {
+  visible: boolean;
+  onClose: () => void;
+  title: string;
+  hint?: string;
+  value: string;
+  onChange: (t: string) => void;
+  /** With this it can also be switched off. */
+  onOff?: () => void;
+}) {
+  return (
+    <Sheet visible={visible} onClose={onClose}>
+      {visible ? <TimeChoice title={title} hint={hint} value={value} onChange={onChange} onOff={onOff} onClose={onClose} /> : null}
+    </Sheet>
+  );
+}
+
+function TimeChoice({ title, hint, value, onChange, onOff, onClose }: Omit<Parameters<typeof TimeSheet>[0], 'visible'>) {
+  const [draft, setDraft] = useState(timeToMinutes(value));
+  const [typed, setTyped] = useState('');
+  const h24 = clock24();
+  const set = (m: number) => {
+    setTyped('');
+    setDraft(((m % 1440) + 1440) % 1440);
+  };
+  const parsed = typed.trim() ? parseClock(typed) : null;
+  const typedHint = !typed.trim() ? undefined : parsed ? `= ${clock(parsed)}` : 'Try 8:30 pm, 20:30 or raat 8 baje.';
+  const onType = (text: string) => {
+    setTyped(text);
+    const t = parseClock(text);
+    if (t) setDraft(timeToMinutes(t));
+  };
+  const pick = () =>
+    DateTimePickerAndroid.open({
+      value: toDate(minutesToTime(draft)),
+      mode: 'time',
+      is24Hour: h24,
+      onChange: (e, d) => {
+        if (e.type === 'set' && d) set(dayMinutes(d));
+      },
+    });
+  const shown = clock(minutesToTime(draft));
+  return (
+    <>
+      <T variant="h2">{title}</T>
+      {hint ? <T tone="secondary">{hint}</T> : null}
+      <Field
+        label="Type it"
+        value={typed}
+        onChangeText={onType}
+        placeholder="8:30 pm, 20:30, raat 8 baje…"
+        autoCapitalize="none"
+        autoCorrect={false}
+        returnKeyType="done"
+        hint={typedHint}
+      />
+      <View style={{ flexDirection: 'row', gap: 10 }}>
+        <Stepper label="Hour" value={h24 ? shown.slice(0, 2) : shown.replace(/:\d\d/, '')} onMinus={() => set(draft - 60)} onPlus={() => set(draft + 60)} />
+        <Stepper label="Minute" value={minutesToTime(draft).slice(3)} onMinus={() => set(draft - 5)} onPlus={() => set(draft + 5)} />
+      </View>
+      {Platform.OS === 'android' ? (
+        <Button label="Pick on the clock" icon="clock" variant="link" onPress={pick} style={{ alignSelf: 'center' }} />
+      ) : (
+        <DateTimePicker value={toDate(minutesToTime(draft))} mode="time" display="spinner" is24Hour={h24} onChange={(_, d) => d && set(dayMinutes(d))} />
+      )}
+      <Button
+        label={`Use ${shown}`}
+        onPress={() => {
+          onChange(minutesToTime(draft));
+          onClose();
+        }}
+      />
+      {onOff ? (
+        <Button
+          label="Turn off"
+          variant="secondary"
+          onPress={() => {
+            onOff();
+            onClose();
+          }}
+        />
+      ) : null}
+    </>
+  );
+}
+
+/** A tile like "Starts 8:00 PM" that opens the time sheet. */
 export function TimeTile({
   label,
   value,
@@ -35,112 +131,124 @@ export function TimeTile({
   note?: string;
 }) {
   const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState(timeToMinutes(value));
-  const [typed, setTyped] = useState('');
-  const set = (m: number) => {
-    setTyped('');
-    setDraft(((m % 1440) + 1440) % 1440);
-  };
-  const parsed = typed.trim() ? parseClock(typed) : null;
-  const typedHint = !typed.trim() ? undefined : parsed ? `= ${parsed}` : 'Try 8:30 pm, 20:30 or raat 8 baje.';
-  const onType = (text: string) => {
-    setTyped(text);
-    const t = parseClock(text);
-    if (t) setDraft(timeToMinutes(t));
-  };
-  const clock = () =>
-    DateTimePickerAndroid.open({
-      value: toDate(minutesToTime(draft)),
-      mode: 'time',
-      is24Hour: true,
-      onChange: (e, d) => {
-        if (e.type === 'set' && d) set(dayMinutes(d));
-      },
-    });
   return (
     <>
-      <Tile
-        label={label}
-        value={hhmm(value)}
-        note={note}
-        onPress={() => {
-          setDraft(timeToMinutes(value));
-          setTyped('');
-          setOpen(true);
-        }}
-      />
-      <Sheet visible={open} onClose={() => setOpen(false)}>
-        <T variant="h2">{title ?? label}</T>
-        <Field
-          label="Type it"
-          value={typed}
-          onChangeText={onType}
-          placeholder="8:30 pm, 20:30, raat 8 baje…"
-          autoCapitalize="none"
-          autoCorrect={false}
-          returnKeyType="done"
-          hint={typedHint}
-        />
-        <View style={{ flexDirection: 'row', gap: 10 }}>
-          <Stepper label="Hour" value={minutesToTime(draft).slice(0, 2)} onMinus={() => set(draft - 60)} onPlus={() => set(draft + 60)} />
-          <Stepper label="Minute" value={minutesToTime(draft).slice(3)} onMinus={() => set(draft - 5)} onPlus={() => set(draft + 5)} />
-        </View>
-        {Platform.OS === 'android' ? (
-          <Button label="Pick on the clock" icon="clock" variant="link" onPress={clock} style={{ alignSelf: 'center' }} />
-        ) : (
-          <DateTimePicker value={toDate(minutesToTime(draft))} mode="time" display="spinner" is24Hour onChange={(_, d) => d && set(dayMinutes(d))} />
-        )}
-        <Button
-          label={`Use ${minutesToTime(draft)}`}
-          onPress={() => {
-            onChange(minutesToTime(draft));
-            setOpen(false);
-          }}
-        />
-      </Sheet>
+      <Tile label={label} value={clock(value)} note={note} onPress={() => setOpen(true)} />
+      <TimeSheet visible={open} onClose={() => setOpen(false)} title={title ?? label} value={value} onChange={onChange} />
     </>
   );
 }
 
-/** A tile that opens a sheet of choices ("Lasts 90m", "Nudge -10m"). */
-export function ChoiceTile({
-  label,
-  value,
-  display,
-  options,
-  onChange,
-  title,
-}: {
-  label: string;
-  value: number;
-  display: (v: number) => string;
-  options: number[];
-  onChange: (v: number) => void;
+const BEFORE = [5, 10, 15, 20, 30, 45, 60, 90, 120];
+const BEFORE_MAX = 240;
+
+export interface MinutesChoice {
   title: string;
-}) {
-  const [open, setOpen] = useState(false);
+  hint?: string;
+  /** Minutes before; 0: off; null: what applies anyway. */
+  value: number | null;
+  /** What applies while nothing is set here. Leave out where there is nothing above it. */
+  usual?: number;
+  /** Where that comes from: "Usual", "As the goal". */
+  usualName?: string;
+  onChange: (minutes: number | null) => void;
+}
+
+/** How long before: common choices, off, or any time typed ("25 min", "aadha ghanta"). */
+export function MinutesSheet({ visible, onClose, ...choice }: MinutesChoice & { visible: boolean; onClose: () => void }) {
+  return (
+    <Sheet visible={visible} onClose={onClose}>
+      {visible ? <MinutesPick {...choice} onClose={onClose} /> : null}
+    </Sheet>
+  );
+}
+
+function MinutesPick({ title, hint, value, usual, usualName = 'Usual', onChange, onClose }: MinutesChoice & { onClose: () => void }) {
+  const [typed, setTyped] = useState('');
+  const parsed = typed.trim() ? parseDuration(typed) : null;
+  const fits = parsed !== null && parsed >= 1 && parsed <= BEFORE_MAX;
+  const use = (minutes: number | null) => {
+    onChange(minutes);
+    onClose();
+  };
+  const chip = (label: string, minutes: number | null) => (
+    <Chip key={label} label={label} selected={value === minutes} tone="kiln" onPress={() => use(minutes)} />
+  );
   return (
     <>
-      <Tile label={label} value={display(value)} onPress={() => setOpen(true)} />
-      <Sheet visible={open} onClose={() => setOpen(false)}>
-        <T variant="h2">{title}</T>
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-          {options.map((o) => (
-            <Chip
-              key={o}
-              label={display(o)}
-              mono
-              selected={o === value}
-              tone="kiln"
-              onPress={() => {
-                onChange(o);
-                setOpen(false);
-              }}
-            />
-          ))}
-        </View>
-      </Sheet>
+      <T variant="h2">{title}</T>
+      {hint ? <T tone="secondary">{hint}</T> : null}
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+        {usual !== undefined ? chip(`${usualName}: ${usual ? lengthLabel(usual) : 'off'}`, null) : null}
+        {BEFORE.map((m) => chip(lengthLabel(m), m))}
+        {chip('Off', 0)}
+      </View>
+      <Field
+        label="Or type it"
+        value={typed}
+        onChangeText={setTyped}
+        placeholder="25 min, 1h 15m, aadha ghanta…"
+        autoCapitalize="none"
+        autoCorrect={false}
+        returnKeyType="done"
+        onSubmitEditing={() => fits && use(parsed)}
+        hint={!typed.trim() ? undefined : fits ? `= ${lengthLabel(parsed)} before` : 'From 1 minute to 4 hours: 25 min, 1h 15m, aadha ghanta.'}
+      />
+      {fits ? <Button label={`Use ${lengthLabel(parsed)}`} onPress={() => use(parsed)} /> : null}
     </>
+  );
+}
+
+/** A tile like "Reminder 30 min before". */
+export function MinutesTile({ label, ...choice }: MinutesChoice & { label: string }) {
+  const [open, setOpen] = useState(false);
+  const { value, usual, usualName = 'Usual' } = choice;
+  const shown = value ?? usual ?? 0;
+  const note = value === null ? usualName.toLowerCase() : shown ? 'before' : undefined;
+  return (
+    <>
+      <Tile label={label} value={shown ? lengthLabel(shown) : 'Off'} note={note} onPress={() => setOpen(true)} />
+      <MinutesSheet visible={open} onClose={() => setOpen(false)} {...choice} />
+    </>
+  );
+}
+
+/** Both tiles side by side: the reminder, and the call when that goes unanswered. */
+export function AlertTiles({
+  lead,
+  call,
+  usual,
+  usualName,
+  callMode,
+  onChange,
+}: {
+  lead: number | null;
+  call: number | null;
+  usual: { lead: number; call: number };
+  usualName?: string;
+  callMode: 'missed' | 'always';
+  onChange: (times: { lead_min?: number | null; call_lead_min?: number | null }) => void;
+}) {
+  return (
+    <View style={{ flexDirection: 'row', gap: 10 }}>
+      <MinutesTile
+        label="Reminder"
+        title="Remind me before it starts"
+        value={lead}
+        usual={usual.lead}
+        usualName={usualName}
+        onChange={(lead_min) => onChange({ lead_min })}
+      />
+      <MinutesTile
+        label="Call"
+        title="Call me before it starts"
+        hint={callMode === 'missed' ? 'It only rings if you did not answer the reminder.' : 'It always rings. Settings › Calls can limit it to missed reminders.'}
+        value={call}
+        usual={usual.call}
+        usualName={usualName}
+        onChange={(call_lead_min) => onChange({ call_lead_min })}
+      />
+    </View>
   );
 }
 

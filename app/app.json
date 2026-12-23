@@ -3,7 +3,7 @@
     "name": "DeepWork",
     "slug": "deepwork",
     "scheme": "deepwork",
-    "version": "1.3.1",
+    "version": "2.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -12,12 +12,12 @@
       "supportsTablet": false,
       "bundleIdentifier": "com.deepwork.app",
       "infoPlist": {
-        "NSMicrophoneUsageDescription": "DeepWork listens only while you talk to the assistant, to turn what you say into schedule changes."
+        "NSMicrophoneUsageDescription": "DeepWork listens only while you talk to the assistant or answer its call, to turn what you say into changes to your plan."
       }
     },
     "android": {
       "package": "com.deepwork.app",
-      "versionCode": 6,
+      "versionCode": 7,
       "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "backgroundColor": "#B8532F",
@@ -52,17 +52,9 @@
         }
       ],
       [
-        "expo-notifications",
-        {
-          "icon": "./assets/notification-icon.png",
-          "color": "#B8532F",
-          "defaultChannel": "sessions"
-        }
-      ],
-      [
         "expo-audio",
         {
-          "microphonePermission": "DeepWork listens only while you talk to the assistant, to turn what you say into schedule changes."
+          "microphonePermission": "DeepWork listens only while you talk to the assistant or answer its call, to turn what you say into changes to your plan."
         }
       ],
       "expo-secure-store",

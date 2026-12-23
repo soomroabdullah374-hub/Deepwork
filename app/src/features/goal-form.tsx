@@ -5,13 +5,14 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, TextInput, type TextInputInstance, View } from 'react-native';
 import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSequence, withSpring, withTiming } from 'react-native-reanimated';
 import { api } from '@/lib/api';
-import { cadenceShort, nudgeTime, sessionsBetween } from '@/lib/model';
+import { clock } from '@/lib/clock';
+import { cadenceShort, sessionsBetween, usualTimes } from '@/lib/model';
+import { alertLine } from '@/lib/rings';
 import { fonts, radius, useTheme } from '@/lib/theme';
 import {
   addDays,
   dayLabel,
   daysBetween,
-  hhmm,
   lengthUntil,
   localDate,
   mondayOf,
@@ -25,7 +26,7 @@ import {
 } from '@/lib/time';
 import type { AppState, CommitmentCheck } from '@/lib/types';
 import { Card, Chip, DayPills, Icon, IconButton, MiniWeek, T } from '@/ui';
-import { ChoiceTile, DurationTile, Tile, TimeTile } from './pickers';
+import { AlertTiles, DurationTile, Tile, TimeTile } from './pickers';
 
 // ───────────────────────── deadline
 function lastOfMonth(date: string): string {
@@ -349,17 +350,13 @@ export interface RhythmDraft {
   weekdays: number[];
   start_time: string;
   duration_min: number;
-  lead_min: number;
-  /** Ring like a call this long before, if the reminder went unanswered (0: never). */
-  call_lead_min: number;
+  /** Minutes before: the reminder, and the call (0: none, null: the usual times from Settings). */
+  lead_min: number | null;
+  call_lead_min: number | null;
 }
 
-// a reminder 30 minutes before; a call 10 minutes before if that one is missed
-export const DEFAULT_RHYTHM: RhythmDraft = { weekdays: [1, 3, 5], start_time: '20:00', duration_min: 60, lead_min: 30, call_lead_min: 10 };
+export const DEFAULT_RHYTHM: RhythmDraft = { weekdays: [1, 3, 5], start_time: '20:00', duration_min: 60, lead_min: null, call_lead_min: null };
 const DURATIONS = [15, 30, 45, 60, 90, 120, 180, 240];
-const LEADS = [0, 5, 10, 15, 20, 30, 45, 60, 90, 120];
-const CALLS = [0, 2, 5, 10, 15, 20, 30];
-const before = (v: number) => (v === 0 ? 'Off' : v >= 60 ? `-${v / 60}h` : `-${v}m`);
 
 /** Live clash check for a rhythm over the next 14 days, within the goal's dates (debounced). */
 export function useRhythmCheck(rhythm: RhythmDraft, ignoreGoal?: string, dates?: { start?: string | null; until?: string | null }) {
@@ -439,7 +436,7 @@ export function RhythmEditor({
   const setEnd = (end: string) => {
     const wanted = lengthUntil(rhythm.start_time, end);
     const length = Math.min(SESSION_MAX, Math.max(SESSION_MIN, wanted));
-    setLengthNote(length === wanted ? null : `Sessions are ${SESSION_MIN} minutes to 8 hours, so it ends at ${minutesToTime(startMin + length)}.`);
+    setLengthNote(length === wanted ? null : `Sessions are ${SESSION_MIN} minutes to 8 hours, so it ends at ${clock(minutesToTime(startMin + length))}.`);
     onChange({ ...rhythm, duration_min: length });
   };
   return (
@@ -477,23 +474,14 @@ export function RhythmEditor({
               onChange({ ...rhythm, duration_min });
             }}
           />
-          <ChoiceTile
-            label="Nudge"
-            title="Remind me before each session"
-            value={rhythm.lead_min}
-            options={LEADS}
-            display={before}
-            onChange={(lead_min) => onChange({ ...rhythm, lead_min })}
-          />
-          <ChoiceTile
-            label="Call"
-            title="Call me if I miss the reminder"
-            value={rhythm.call_lead_min}
-            options={CALLS}
-            display={before}
-            onChange={(call_lead_min) => onChange({ ...rhythm, call_lead_min })}
-          />
         </View>
+        <AlertTiles
+          lead={rhythm.lead_min}
+          call={rhythm.call_lead_min}
+          usual={{ lead: state.profile.default_lead_min, call: state.profile.default_call_min }}
+          callMode={state.profile.call_mode}
+          onChange={(times) => onChange({ ...rhythm, ...times })}
+        />
         {lengthNote ? (
           <T variant="caption" tone="danger">
             {lengthNote}
@@ -541,16 +529,14 @@ export function RhythmEditor({
         </View>
         {(check?.clashes ?? []).slice(0, 4).map((x) => (
           <T key={x.starts_at} variant="caption" tone="danger">
-            {`${WEEKDAYS_SHORT[weekdayOf(localDate(x.starts_at, tz))]} ${hhmm(rhythm.start_time)} clashes with ${x.with.title}`}
+            {`${WEEKDAYS_SHORT[weekdayOf(localDate(x.starts_at, tz))]} ${clock(rhythm.start_time)} clashes with ${x.with.title}`}
           </T>
         ))}
       </Card>
       {rhythm.weekdays.length > 0 ? (
         <T tone="secondary">
           <T style={{ fontFamily: fonts.uiBold }}>{`${sessions} session${sessions === 1 ? '' : 's'}`}</T>
-          {`${later ? ` from ${shortDate(later)}` : ''} until ${shortDate(deadline)} · ${cadenceShort(rhythm.weekdays)}${
-            rhythm.lead_min > 0 ? ` · nudges at ${nudgeTime(rhythm)} and ${hhmm(rhythm.start_time)}` : ''
-          }${rhythm.call_lead_min > 0 ? ` · calls at ${minutesToTime(startMin - rhythm.call_lead_min)} if you miss it` : ''}`}
+          {`${later ? ` from ${shortDate(later)}` : ''} until ${shortDate(deadline)} · ${cadenceShort(rhythm.weekdays)}. ${alertLine(rhythm.start_time, usualTimes(rhythm, state.profile), state.profile, state.profile.call_for !== 'off')}`}
         </T>
       ) : (
         <T tone="secondary">Pick at least one day.</T>

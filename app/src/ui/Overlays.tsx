@@ -1,7 +1,7 @@
 // Bottom sheet (scrim + slide up) and the undo toast with a draining bar.
 
 import { type ReactNode, useEffect } from 'react';
-import { KeyboardAvoidingView, Modal, Pressable, View } from 'react-native';
+import { KeyboardAvoidingView, Modal, Pressable, ScrollView, View } from 'react-native';
 import Animated, {
   Easing,
   runOnJS,
@@ -33,23 +33,24 @@ export function Sheet({ visible, onClose, children }: { visible: boolean; onClos
         <Animated.View style={[{ position: 'absolute', inset: 0, backgroundColor: c.scrim }, scrim]}>
           <Pressable style={{ flex: 1 }} onPress={onClose} accessibilityLabel="Close" />
         </Animated.View>
-        <View style={{ flex: 1 }} pointerEvents="box-none" />
+        <View style={{ flex: 1, minHeight: insets.top + 24 }} pointerEvents="none" />
         <Animated.View
           style={[
-            {
-              backgroundColor: c.surface,
-              borderTopLeftRadius: radius.sheet,
-              borderTopRightRadius: radius.sheet,
-              paddingHorizontal: screenPadding,
-              paddingTop: 10,
-              paddingBottom: insets.bottom + 16,
-              gap: 14,
-            },
+            { flexShrink: 1, backgroundColor: c.surface, borderTopLeftRadius: radius.sheet, borderTopRightRadius: radius.sheet, paddingTop: 10 },
             sheet,
           ]}
         >
           <View style={{ alignSelf: 'center', width: 40, height: 5, borderRadius: 3, backgroundColor: c.lineStrong }} />
-          {children}
+          {/* on a small phone, or above the keyboard, a long sheet scrolls */}
+          <ScrollView
+            style={{ flexGrow: 0 }}
+            contentContainerStyle={{ paddingHorizontal: screenPadding, paddingTop: 14, paddingBottom: insets.bottom + 16, gap: 14 }}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+            bounces={false}
+          >
+            {children}
+          </ScrollView>
         </Animated.View>
       </KeyboardAvoidingView>
     </Modal>

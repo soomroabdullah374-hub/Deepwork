@@ -2,9 +2,11 @@
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
+import { api } from './api';
 import { STATE_KEY } from './cache';
 import { pending } from './outbox';
 import { fetchState } from './sync';
+import { addDays, localToUtc } from './time';
 import type { AppState } from './types';
 
 export { queryClient, STATE_KEY } from './cache';
@@ -30,6 +32,15 @@ export function useLoadedState(): AppState {
   if (data) lastState = data;
   if (!lastState) throw new Error('state not loaded');
   return lastState;
+}
+
+/** A week outside the two that are saved on the phone (its Monday); needs internet. */
+export function useWeek(monday: string, tz: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ['blocks', monday],
+    enabled,
+    queryFn: () => api.blocks(localToUtc(monday, tz), localToUtc(addDays(monday, 7), tz)),
+  });
 }
 
 /** A mutation that refreshes the app state when it succeeds. */

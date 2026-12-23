@@ -13,7 +13,7 @@ import type { AppState, Block, Profile } from './types';
 export { alertTimes } from './agenda';
 
 export type AlarmKind =
-  | 'lead' | 'start' | 'missed' | 'end' | 'call' // about something on the calendar
+  | 'lead' | 'start' | 'missed' | 'end' | 'paused' | 'call' // about something on the calendar
   | 'custom' | 'custom_call' // your own reminders
   | 'daily_call' | 'briefing' | 'evening' | 'deadline' // the day, the goals
   | 'sync' | 'refresh' // the app itself
@@ -62,6 +62,8 @@ export interface PhoneOptions {
   h24: boolean;
   ringOnSilent: boolean;
   callTwice: boolean;
+  /** The running session that is on a break, and since when. */
+  paused?: { block_id: string; since: number } | null;
 }
 
 type Words = Record<
@@ -113,6 +115,9 @@ const TEXTS = {
     missedBody: (time: string) => `It was planned for ${time}. Move it to another time?`,
     endTitle: (name: string) => `Time's up: ${name}`,
     endBody: 'Finish here, or keep going for 10 more minutes?',
+    pausedTitle: (name: string) => `Still on a break? ${name}`,
+    pausedBody: (time: string) => `Paused since ${time}. The time left is waiting for you.`,
+    goOn: 'Continue',
     customBody: (time: string) => `You asked to be reminded at ${time}.`,
     yourReminder: 'Your reminder',
     dayTitle: 'Your plan for today', tomorrowTitle: 'Your plan for tomorrow',
@@ -145,6 +150,9 @@ const TEXTS = {
     missedBody: (time: string) => `Yeh ${time} par tha. Kisi aur waqt par rakh dein?`,
     endTitle: (name: string) => `Waqt poora hua: ${name}`,
     endBody: 'Yahin khatam karein, ya 10 minute aur?',
+    pausedTitle: (name: string) => `Abhi tak break par? ${name}`,
+    pausedBody: (time: string) => `${time} se ruka hua hai. Baqi waqt aap ka intezar kar raha hai.`,
+    goOn: 'Jari rakhein',
     customBody: (time: string) => `Aap ne ${time} par yaad dilane ko kaha tha.`,
     yourReminder: 'Aap ki yaad-dehani',
     dayTitle: 'Aaj ka plan', tomorrowTitle: 'Kal ka plan',
@@ -172,6 +180,8 @@ const DAY = 24 * HOUR;
 /** The generator books two weeks ahead, so the phone is set two weeks ahead. */
 const DAYS = 14;
 const LISTED = 6;
+/** A break this long may be a forgotten one. */
+const LONG_BREAK = 15 * MIN;
 
 const firstName = (name: string) => name.trim().split(/\s+/)[0] ?? '';
 
@@ -212,15 +222,28 @@ export function planPhone(state: AppState, now: Date, options: PhoneOptions): Ph
     const session = b.kind === 'session';
     const name = shownTitle(b, p);
     const range = rangeLabel(localTime(start, tz), localTime(end, tz), options.h24);
-    const url = session ? `deepwork://focus/${b.id}` : `deepwork://item/${b.id}`;
+    const url = `deepwork://item/${b.id}`;
+    const timer = `deepwork://focus/${b.id}`;
 
     if (b.status === 'in_progress') {
       if (!session) return;
-      const group = `${b.id}@run`;
+      // a break has a group of its own: its note goes when the session goes on
+      const paused = options.paused?.block_id === b.id;
+      const group = `${b.id}@${paused ? 'break' : 'run'}`;
       keep.add(group);
+      if (paused && options.paused) {
+        // its end moves with the break, so nothing is over yet
+        const { since } = options.paused;
+        add({
+          id: `paused:${b.id}:${Math.round(since / MIN)}`, kind: 'paused', at: since + LONG_BREAK, until: since + 3 * HOUR, group, block_id: b.id, strong: true,
+          url: timer, title: t.pausedTitle(name), body: t.pausedBody(clock(since)), starts_at: since,
+          buttons: [button('go', t.goOn, `${timer}?go=1`), button('done', t.done)],
+        });
+        return;
+      }
       add({
         id: `end:${b.id}:${end / MIN}`, kind: 'end', at: end, until: end + 3 * HOUR, group, block_id: b.id, strong: true,
-        url: `${url}?finish=1`, title: t.endTitle(name), body: t.endBody, starts_at: end,
+        url: `${timer}?finish=1`, title: t.endTitle(name), body: t.endBody, starts_at: end,
         buttons: [button('done', t.done), button('extend', t.extend)],
       });
       return;
@@ -250,7 +273,7 @@ export function planPhone(state: AppState, now: Date, options: PhoneOptions): Ph
       const goal = state.goals.find((g) => g.id === b.goal_id);
       const step = goal?.milestones.find((m) => !m.done_at)?.title;
       const note = state.commitments.find((c) => c.id === b.commitment_id)?.note;
-      const hint = p.hide_titles ? t.getReady : step ? t.nextStep(step) : note || t.getReady;
+      const hint = p.hide_titles ? t.getReady : b.note || (step ? t.nextStep(step) : note || t.getReady);
       add({
         ...about, id: `lead:${group}:${lead}`, kind: 'lead', at: start - lead * MIN, until: start, strong: true, url,
         title: t.leadTitle(name), body: `${range} · ${hint}`,
@@ -272,7 +295,7 @@ export function planPhone(state: AppState, now: Date, options: PhoneOptions): Ph
     add({
       ...about, id: `start:${group}`, kind: 'start', at: start, until: end, strong: true, url,
       title: t.startTitle(name), body: session ? t.startBody(range) : range,
-      buttons: session ? [button('start', t.start, `${url}?start=1`), later!, button('skip', t.skip)] : [button('ok', t.ok)],
+      buttons: session ? [button('start', t.start, `${timer}?start=1`), later!, button('skip', t.skip)] : [button('ok', t.ok)],
     });
     if (session) followUp();
   };

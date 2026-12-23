@@ -4,7 +4,6 @@
 
 import Constants from 'expo-constants';
 import * as Device from 'expo-device';
-import { getCalendars } from 'expo-localization';
 import {
   clearPhone,
   hideFocus,
@@ -18,20 +17,12 @@ import {
 } from '../../modules/deepwork-call';
 import { shownTitle } from './agenda';
 import { api } from './api';
+import { clock24, clockAt } from './clock';
+import { onBreak } from './focus';
 import { type PhoneAlarm, type PhonePlan, planPhone } from './plan';
 import { phonePrefs } from './prefs';
 import { forgetSaved, readSaved, writeSaved } from './saved';
-import { clockLabel, localTime } from './time';
 import type { AppState } from './types';
-
-/** The phone shows 20:00 rather than 8:00 PM. */
-export function clock24(): boolean {
-  try {
-    return getCalendars()[0]?.uses24hourClock ?? false;
-  } catch {
-    return false;
-  }
-}
 
 let set: PhonePlan | null = null;
 
@@ -51,15 +42,16 @@ let counting: string | null | undefined;
 
 /** A countdown in the notification shade while a session runs. */
 function showRunning({ blocks, profile }: AppState, now: Date): void {
+  const paused = onBreak()?.block_id;
   const running = profile.notifications_enabled
-    ? blocks.find((b) => b.kind === 'session' && b.status === 'in_progress' && new Date(b.ends_at) > now)
+    ? blocks.find((b) => b.kind === 'session' && b.status === 'in_progress' && b.id !== paused && new Date(b.ends_at) > now)
     : undefined;
   const title = running ? shownTitle(running, profile) : '';
   const key = running ? JSON.stringify([running.id, running.ends_at, title]) : null;
   if (key === counting) return;
   counting = key;
   if (!running) return hideFocus();
-  const until = clockLabel(localTime(running.ends_at, profile.timezone), clock24());
+  const until = clockAt(running.ends_at, profile.timezone);
   showFocus({
     block_id: running.id,
     title,
@@ -73,7 +65,7 @@ export async function setPhone(state: AppState, now = new Date()): Promise<void>
   if (!phoneAvailable) return;
   showRunning(state, now);
   const { ringOnSilent, callTwice } = phonePrefs();
-  const plan = planPhone(state, now, { h24: clock24(), ringOnSilent, callTwice });
+  const plan = planPhone(state, now, { h24: clock24(), ringOnSilent, callTwice, paused: onBreak() });
   if (same(set, plan, now.getTime())) return;
   set = plan;
   try {
