@@ -162,6 +162,7 @@ export const EVAL_CASES: EvalCase[] = [
   { n: 60, text: 'kal shaam 5 baje sirf notification bhejna ke kapray uthane hain, call mat karna', expect: [{ type: 'add_reminder', mode: 'notify', about: 'note', start: '2026-10-26T17:00' }] },
   { n: 61, text: 'Give me a ring and go through my plan for tomorrow with me', expect: [{ type: 'add_reminder', mode: 'call', about: 'schedule', start: null, day: '2026-10-26' }] },
   { n: 62, text: 'mera phone baja do aur bata do ke aaj kya kya karna hai', expect: [{ type: 'add_reminder', mode: 'call', about: 'schedule', start: null }] },
+  { n: 63, text: 'raat 9:15 pe call karke yaad dilana ke dawai leni hai', expect: [{ type: 'add_reminder', mode: 'call', about: 'note', start: '2026-10-25T21:15' }] },
 ];
 
 /** Everything that does something (a plan that only talks has none of these). */

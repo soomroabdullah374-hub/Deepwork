@@ -43,7 +43,7 @@ function ideal(c: (typeof EVAL_CASES)[number]): Plan {
 }
 
 Deno.test('a perfect plan passes every case of the eval', () => {
-  assertEquals(EVAL_CASES.map((c) => c.n), Array.from({ length: 62 }, (_, i) => i + 1));
+  assertEquals(EVAL_CASES.map((c) => c.n), Array.from({ length: 63 }, (_, i) => i + 1));
   for (const c of EVAL_CASES) assert(scorePlan(c, ideal(c)), `case ${c.n} should pass with its ideal plan`);
   // and no case takes a plan that belongs to another one (a question or small talk fits many)
   const talk = (c: (typeof EVAL_CASES)[number]) => c.expect.every((e) => e.type === 'clarify' || e.type === 'none');

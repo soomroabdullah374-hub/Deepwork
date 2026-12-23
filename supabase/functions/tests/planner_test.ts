@@ -54,8 +54,8 @@ Deno.test('a first day that is none of the days it repeats on is asked about onc
   assertEquals(slip.asked.length, 2);
   assert(slip.asked[1].at(-1)!.content.includes('2026-10-29 is a Thu'), slip.asked[1].at(-1)!.content);
 
-  // "every weekday from tomorrow", said on a Friday: that first day is only where it begins
-  const weekdays = await planned('Every weekday from tomorrow', mum(['Mon', 'Tue', 'Wed', 'Thu', 'Fri'], '2026-10-31T18:00'));
+  // that Saturday is only where it begins
+  const weekdays = await planned('Every weekday from Saturday', mum(['Mon', 'Tue', 'Wed', 'Thu', 'Fri'], '2026-10-31T18:00'));
   assertEquals([weekdays.asked.length, weekdays.days], [1, [[1, 2, 3, 4, 5]]]);
 
   // the same again, or no second answer: better this plan, which they see before it is saved, than none
@@ -63,4 +63,17 @@ Deno.test('a first day that is none of the days it repeats on is asked about onc
   assertEquals([same.asked.length, same.days], [2, [[5]]]);
   const busy = await planned('Every Friday', mum(['Fri']), 400, 400, 400);
   assertEquals(busy.days, [[5]]);
+});
+
+Deno.test('a day they did not name is asked about once, in their words', async () => {
+  const work = (start_local: string) => ({
+    reply_language: 'en', reply_text: 'Added for tomorrow.', reply_tts: 'Added for tomorrow.',
+    actions: [{ ...EMPTY, type: 'add_commitment', summary: 'Deep work', title: 'Deep work', start_local, duration_min: 120, focus: true }],
+  });
+  const slip = await planned('Deep work tomorrow 3 to 5 pm', work('2026-10-27T15:00'), work('2026-10-26T15:00'));
+  assertEquals([slip.asked.length, slip.plan.actions[0].start_local], [2, '2026-10-26T15:00']);
+  assert(slip.asked[1].at(-1)!.content.includes('They said "tomorrow", that is Mon 2026-10-26'), slip.asked[1].at(-1)!.content);
+  assert(slip.asked[0][0].content.includes('tomorrow (kal) = Mon 2026-10-26'), 'the calendar');
+  const right = await planned('Deep work tomorrow 3 to 5 pm', work('2026-10-26T15:00'));
+  assertEquals(right.asked.length, 1);
 });

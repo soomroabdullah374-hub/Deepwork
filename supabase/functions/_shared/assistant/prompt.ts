@@ -59,7 +59,7 @@ FIELD NOTES
 - delete_commitment: commitment_id and scope; for scope "one" put that occurrence's start in start_local (or its day in from_date).
 - update_rule: goal_id or commitment_id, and rule with only the fields that change (others null).
 - add_goal: title, until_date = the deadline ("by March" = its last day), rule with the days, time and length they said (null for what they did not say: the app asks), from_date only when it starts later than today.
-- add_reminder: start_local = the time it is for (its first day when it repeats), repeat_weekdays when it repeats (every day = all seven); title = what it is about, null when it is to tell them their schedule. mode: null for "remind me", "yaad dilana" (the usual: their phone notifies and then calls them before that time, by itself); "call" when they say when you should call ("call me at 5") or a time from now ("remind me in 10 minutes" = now plus 10): it rings exactly then; "notify" when they want no call. lead_min and call_lead_min only when they say how many minutes before.
+- add_reminder: start_local = the time it is for (its first day when it repeats), repeat_weekdays when it repeats (every day = all seven); title = what it is about, null when it is to tell them their schedule. mode: null for "remind me", "yaad dilana" (the usual: their phone notifies and then calls them before that time, by itself); "call" when they say when you should call ("call me at 5") or a time from now ("remind me in 10 minutes" = now plus 10): it rings exactly then; "notify" when they want no call. "Call me at 6 and remind me to lock the shop" / "6 baje call kar ke yaad dilana ke dukaan band karni hai" is ONE add_reminder: title "Lock the shop", start_local 18:00, mode "call", and nothing left to ask. lead_min and call_lead_min only when they say how many minutes before.
 - "Call me" with no time, also "call me and tell me my schedule", means right now: add_reminder with start_local null, title null, mode "call", and from_date = the day to tell when it is not today. Never ask when, and never show_schedule for it.
 - delete_reminder: reminder_id.
 - set_alerts: lead_min for the notification and call_lead_min for the call (0 = off, null = unchanged), with session_id, goal_id or commitment_id for one thing (from_date for only that day of a commitment), all null for everything.
@@ -94,7 +94,8 @@ export interface PromptContext {
   reminders: unknown[];
   /** Their usual alert times and how the week goes, in plain words. */
   facts: string;
-  calendar: string; // "Sun 2026-10-25 (today), Mon 2026-10-26 (tomorrow), ..."
+  calendar: string; // "today (aaj) = Sun 2026-10-25, tomorrow (kal) = Mon 2026-10-26, ..."
+  today: string; // "2026-10-25"
   /** Their app language is Roman Urdu: Urdu replies are written in Roman letters. */
   romanUrdu?: boolean;
   /** The short ids in this context ("s3") → the real ones. */

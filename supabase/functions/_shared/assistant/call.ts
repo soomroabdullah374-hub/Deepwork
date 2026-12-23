@@ -25,6 +25,7 @@ import {
   WEEKDAYS_LONG,
   WEEKDAYS_SHORT,
 } from '../time.ts';
+import { calendarLine, otherDay } from './days.ts';
 import { type ChatMessage, chatJson, type ChatOptions } from './llm.ts';
 import { planWithLlm, promptContext } from './planner.ts';
 import { MUTATING_TYPES, type ResolvedAction, resolvePlan } from './resolve.ts';
@@ -118,6 +119,7 @@ export interface CallContext {
   romanUrdu: boolean;
   name: string;
   now: string; // "Wednesday 2026-11-04, 19:52"
+  today: string;
   about: CallSubject['about'];
   note: string | null;
   /** The time their reminder is for, "at 17:30, in 15 minutes". */
@@ -208,6 +210,7 @@ export function callContext(
     romanUrdu: state.profile.language === 'ur-Latn',
     name: state.profile.display_name?.trim() ?? '',
     now: `${WEEKDAYS_LONG[weekdayOf(today)]} ${today}, ${localTime(now, tz)}`,
+    today,
     about: subject.about,
     note: subject.note,
     noteAt: subject.at ? `at ${localTime(subject.at, tz)}, ${howSoon(Math.round(minutesBetween(now, subject.at)))}` : null,
@@ -291,6 +294,7 @@ How you talk:
 - "asked_date" and "asked_time": if in their latest words they ask for something on their plan to be at a specific time (${ex('"kal aath baje kar do", "6 baje ho sakta hai?"', '"move it to 8 tomorrow", "can we do 6?"')}), that day (YYYY-MM-DD) and time (HH:MM, 24-hour), even if you think it is taken; otherwise null (also for a call, a reminder or something new). The app checks that time itself.
 
 Now: ${c.now}.
+Calendar (use it for every date): ${calendarLine(c.today, 9)}.
 Their plan for today and tomorrow${c.plan.length ? ` (the number is its "item"):\n${c.plan.map((l, i) => `${i + 1}. ${l}`).join('\n')}` : ': nothing.'}${lines('After that', c.later)}${lines('Their goals', c.goals)}${lines('Calls and reminders they already set', c.reminders)}
 Free times${one ? ' for this' : ''}: ${c.freeTimes.length ? c.freeTimes.join(', ') : 'none found soon'}.${c.offered.length ? `\nYou just offered: ${c.offered.join(', ')}. If they pick one (${ex('"aath baje", "pehla wala"', '"8", "the first one"')}), use exactly that day and time.` : ''}
 
@@ -451,16 +455,30 @@ export async function callReply(c: CallContext, history: CallLine[], said: strin
     { role: 'user', content: callUserMessage(history, said) },
   ];
   if (note) messages.push({ role: 'user', content: note });
-  const out = await chatJson(
-    messages,
-    CALL_JSON_SCHEMA as unknown as Record<string, unknown>,
-    'deepwork_call',
-    // The provider counts the answer cap against its per-minute limit, so keep it close to what a turn needs.
-    onTheLine({ reasoningEffort: 'low', maxTokens: 700, waitBudgetMs: 15_000 }),
-  );
-  const parsed = CallReplySchema.safeParse(out.data);
-  if (!parsed.success || !parsed.data.reply) throw new HttpError(502, 'ai_failed', 'The call agent could not answer.');
-  return holdOffer(parsed.data);
+  const answer = async (waitBudgetMs: number): Promise<CallReply> => {
+    const out = await chatJson(
+      messages,
+      CALL_JSON_SCHEMA as unknown as Record<string, unknown>,
+      'deepwork_call',
+      // The provider counts the answer cap against its per-minute limit, so keep it close to what a turn needs.
+      onTheLine({ reasoningEffort: 'low', maxTokens: 700, waitBudgetMs }),
+    );
+    const parsed = CallReplySchema.safeParse(out.data);
+    if (!parsed.success || !parsed.data.reply) throw new HttpError(502, 'ai_failed', 'The call agent could not answer.');
+    return parsed.data;
+  };
+  const first = await answer(15_000);
+  const off = note ? null : wrongDate(first, said, c.today);
+  if (!off) return holdOffer(first);
+  messages.push({ role: 'assistant', content: JSON.stringify(first) }, { role: 'user', content: `${off} Return the whole JSON object again.` });
+  // they are waiting on the phone: without a second answer the first one stands
+  return holdOffer(await answer(3000).catch(() => first));
+}
+
+/** The day in the answer is not the one they named: what to tell the agent about it, or null. */
+export function wrongDate({ action: a, asked_date }: CallReply, said: string | null, today: string): string | null {
+  const dates = [...new Set([a.date, asked_date].filter((d): d is string => !!d))];
+  return said ? otherDay(said, dates.map((date) => ({ date, night: !!a.time && a.time < '05:00' })), today) : null;
 }
 
 // ───────────────────────── carrying out what they decided

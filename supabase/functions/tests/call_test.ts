@@ -5,6 +5,7 @@ import {
   type CallAction,
   callContext,
   callItems,
+  callReply,
   type CallReply,
   CallReplySchema,
   type CallScope,
@@ -662,4 +663,37 @@ Deno.test('a bigger request is saved at once when it is clear, and explained whe
   const open = await change([{ type: 'add_goal', summary: 'Goal', title: 'Spanish' }]);
   assertEquals([open.out.ok, open.out.changed], [false, false]);
   assertStringIncludes(open.out.problem ?? '', 'By when do you want to finish Spanish?');
+});
+
+Deno.test('on a call, a day they did not name is looked at again before anything is saved', async () => {
+  const gym = (date: string) => ({
+    heard: 'kal shaam 7 baje gym', asked_date: null, asked_time: null, reply: 'Theek hai, kal shaam 7 baje gym add kar diya.', reply_voice: 'ٹھیک ہے',
+    action: action({ type: 'add', title: 'Gym', date, time: '19:00', minutes: 60 }), end_call: false,
+  });
+  const context = callContext(setup().state, DAY, NOW, []);
+  assertStringIncludes(callSystemPrompt(context), 'tomorrow (kal) = Mon 2026-10-26');
+  const ask = async (said: string, ...answers: (object | null)[]) => {
+    const real = globalThis.fetch;
+    const asked: { messages: { content: string }[] }[] = [];
+    globalThis.fetch = ((_url: string | URL | Request, init?: RequestInit) => {
+      asked.push(JSON.parse(String(init?.body)));
+      const answer = answers.shift();
+      return Promise.resolve(
+        answer ? Response.json({ model: 'm', choices: [{ message: { content: JSON.stringify(answer) } }] }) : new Response('{"error":{"message":"no"}}', { status: 400 }),
+      );
+    }) as typeof fetch;
+    Deno.env.set('LLM_API_KEY', 'gsk_test');
+    try {
+      return { date: (await callReply(context, [], said)).action.date, asked };
+    } finally {
+      globalThis.fetch = real;
+      Deno.env.delete('LLM_API_KEY');
+    }
+  };
+  const slip = await ask('kal shaam saat baje gym add kar do', gym('2026-10-27'), gym('2026-10-26'));
+  assertEquals([slip.asked.length, slip.date], [2, '2026-10-26']);
+  assertStringIncludes(slip.asked[1].messages.at(-1)!.content, 'They said "kal", that is Mon 2026-10-26');
+  assertEquals((await ask('kal shaam saat baje gym add kar do', gym('2026-10-26'))).asked.length, 1);
+  // no second answer: the first one stands, nobody waits on the phone for nothing
+  assertEquals((await ask('kal shaam saat baje gym add kar do', gym('2026-10-27'), null, null, null)).date, '2026-10-27');
 });

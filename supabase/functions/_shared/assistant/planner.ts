@@ -4,6 +4,7 @@
 
 import { config } from '../env.ts';
 import { withCalls } from './calls.ts';
+import { calendarLine, planOnOtherDay } from './days.ts';
 import { type ChatMessage, chatJson, type ChatOptions } from './llm.ts';
 import { buildSystemPrompt, type PromptContext } from './prompt.ts';
 import { describeIssues, type Plan, PLAN_JSON_SCHEMA, type PlanAction, PlanSchema } from './schema.ts';
@@ -137,6 +138,7 @@ export function promptContext(state: AppState, now: Date): PromptContext {
     reminders,
     facts: facts(state, today),
     calendar: calendarLine(today),
+    today,
     romanUrdu: profile.language === 'ur-Latn',
     ids,
   };
@@ -169,7 +171,7 @@ const dayNames = (days: number[]): string[] => days.map((d) => WEEKDAYS_SHORT[d]
 function wrongDay(plan: Plan): string | null {
   for (const { start_local, repeat_weekdays: days } of plan.actions) {
     const first = start_local?.slice(0, 10);
-    // "every weekday from tomorrow" may begin on a Saturday
+    // "every weekday from Saturday" may begin on that Saturday
     if (!first || !days?.length || days.length > 3 || days.includes(weekdayOf(first))) continue;
     return `${first} is a ${WEEKDAYS_SHORT[weekdayOf(first)]}, but repeat_weekdays says ${dayNames(days).join(', ')}. Look again at which day they said.`;
   }
@@ -207,14 +209,6 @@ function facts(state: AppState, today: string): string {
     : `a call ${profile.default_call_min} min before${profile.call_for === 'focus' ? ' focus sessions' : ''}`;
   return `Usual alerts for everything on their plan and every reminder: ${notified}, ${called}.\n` +
     `This week since Monday: ${minutes} min focused, ${count('done')} sessions done, ${count('missed')} missed, ${count('skipped')} skipped. Streak: ${streak.count} days.`;
-}
-
-export function calendarLine(today: string, days = 15): string {
-  const labels = ['today', 'tomorrow', 'day after tomorrow'];
-  return Array.from({ length: days }, (_, i) => {
-    const d = addDays(today, i);
-    return `${WEEKDAYS_SHORT[weekdayOf(d)]} ${d}${labels[i] ? ` (${labels[i]})` : ''}`;
-  }).join(', ');
 }
 
 export interface PlanResult {
@@ -268,7 +262,7 @@ export async function planWithLlm(
     tokens = out.tokens;
     const parsed = PlanSchema.safeParse(out.data);
     if (parsed.success) plan = parsed.data;
-    const complaint = parsed.success ? wrongDay(parsed.data) : `That JSON does not match the schema (${describeIssues(parsed.error)}).`;
+    const complaint = parsed.success ? wrongDay(parsed.data) ?? planOnOtherDay(parsed.data, said, ctx.today) : `That JSON does not match the schema (${describeIssues(parsed.error)}).`;
     if (!complaint) break;
     messages = [
       ...messages,

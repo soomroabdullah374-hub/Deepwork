@@ -149,7 +149,7 @@ real notifications and calls. `[phone: usual, restart]` runs only those parts.
 
 The end-to-end check of the deployed API is `supabase/tests/e2e.sql` (run it in the Supabase
 SQL editor); `supabase/tests/talk.sql` holds whole conversations and calls. The assistant's exam
-(62 things people say) is `supabase/tests/assistant_eval.sql`, run the same way; it calls
+(63 things people say) is `supabase/tests/assistant_eval.sql`, run the same way; it calls
 `POST /assistant/eval` with the project's cron secret from Vault and answers with the pass count
 and the failures. Name the cases: each one costs some of the model's free daily tokens.
 `POST /assistant/voice-check` (same secret) runs speech → text → plan → speech with the real

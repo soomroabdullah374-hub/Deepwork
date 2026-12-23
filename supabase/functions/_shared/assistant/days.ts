@@ -1,0 +1,116 @@
+// Which day they said, in English, Roman Urdu and Urdu script. The models know these words but are
+// now and then a day off with the date ("deep work tomorrow" on the day after), and then the phone
+// calls on the wrong day. So the date is held against the words, and the model looks again.
+
+import { addDays, WEEKDAYS_SHORT, weekdayOf } from '../time.ts';
+import { plain } from './quick.ts';
+import type { Plan, PlanAction } from './schema.ts';
+
+/** Every word stands right before its own date: behind it, it was read as the next one's. */
+export function calendarLine(today: string, days = 15): string {
+  const words = ['today (aaj) = ', 'tomorrow (kal) = ', 'day after tomorrow (parson) = '];
+  return Array.from({ length: days }, (_, i) => {
+    const d = addDays(today, i);
+    return `${words[i] ?? ''}${WEEKDAYS_SHORT[weekdayOf(d)]} ${d}`;
+  }).join(', ');
+}
+
+interface SaidDay {
+  word: string;
+  /** Days from today: "kal" is yesterday too, and "parson" the day before that. */
+  near?: number[];
+  weekday?: number;
+}
+
+const DAYS: [RegExp, Omit<SaidDay, 'word'>][] = [
+  [/^(?:todays?|tonights?|aaj|aj|آج)$/, { near: [0] }],
+  [/^(?:tomm?orr?ows?|tmrw|tmr|kal|kl|کل)$/, { near: [1, -1] }],
+  [/^(?:parson|parso|parsoon|پرسوں)$/, { near: [2, -2] }],
+  [/^(?:mon(?:days?)?|peer|somwaa?r|پیر|سوموار)$/, { weekday: 1 }],
+  [/^(?:tue(?:s|sdays?)?|mangal|منگل)$/, { weekday: 2 }],
+  [/^(?:wed(?:nesdays?)?|budh|بدھ)$/, { weekday: 3 }],
+  [/^(?:thu(?:rs?|rsdays?)?|jum[aeiy]*raa?t|جمعرات)$/, { weekday: 4 }],
+  [/^(?:fri(?:days?)?|jumm?[ae]h?|جمعہ|جمعے)$/, { weekday: 5 }],
+  [/^(?:saturdays?|sanichar)$/, { weekday: 6 }],
+  [/^(?:sundays?|itt?waa?r|اتوار)$/, { weekday: 0 }],
+];
+
+/** A date, or so many days from another: then any day can be meant. */
+const ANY_DAY = [
+  / (?:[0-9]+(?:st|nd|rd|th)|taa?reekh|tarikh|date|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?) /,
+  / (?:تاریخ|جنوری|فروری|مارچ|اپریل|مئی|جون|جولائی|اگست|ستمبر|اکتوبر|نومبر|دسمبر) /,
+  / (?:[0-9]+|a|the|that|same|next|few|one|two|three|four|five|six|seven|agl[aei]y?|d[ou]o?sra?[aey]*|usi|us|ek|do|teen|cha+r|pa+nch) (?:days?|din|dino|dinon|roz) /,
+  / (?:days?|din|dino|dinon|دن|دنوں) (?:ke |k |kay |کے )?(?:later|before|after|earlier|ahead|early|baad|bad|pehl[aeiy]+|بعد|پہلے) /,
+  / (?:[0-9]+|اگلے|دوسرے|اسی|ایک|دو|تین|چار|پانچ) (?:دن|روز) /,
+];
+
+/** The days in their words; none when the words leave the day open. */
+export function daysSaid(said: string): SaidDay[] {
+  const text = ` ${plain(said)} `
+    .replace(/ (?:the )?day after tomorrow(?= )/g, ' parson')
+    .replace(/ haft[ae]y? ko(?= )| ہفت[ہے] کو(?= )/g, ' saturday')
+    // "these days"; "not today"
+    .replace(/ aa?j ?kal(?= )| آج ?کل(?= )/g, '')
+    .replace(/ not today(?= )| aa?j (?:nahin?|nai|nhi|na|mat)(?= )| آج (?:نہیں|نہ|مت)(?= )/g, '');
+  if (ANY_DAY.some((form) => form.test(text))) return [];
+  const weeks = / (?:weeks?|haft[aeo]n?|haftay|ہفت[ہے]|ہفتوں) /.test(text);
+  return text.trim().split(' ').flatMap((word) => {
+    const day = DAYS.find(([form]) => form.test(word))?.[1];
+    // "kal se agle hafte": only the names of days are sure then
+    return day && !(weeks && day.near) ? [{ word, ...day }] : [];
+  });
+}
+
+/** A date from the model, and the days it can stand for. */
+interface Given {
+  date: string;
+  /** At night it is still the evening before: "tonight at 1". */
+  night?: boolean;
+  /** Something weekly starts on its first day after today. */
+  weekly?: boolean;
+}
+
+const isDay = (day: SaidDay, g: Given, today: string): boolean => {
+  const dates = g.night ? [g.date, addDays(g.date, -1)] : [g.date];
+  if (day.weekday !== undefined) return dates.some((d) => weekdayOf(d) === day.weekday);
+  return day.near!.some((n) => dates.includes(addDays(today, n)) || (g.weekly && n === 0 && g.date === addDays(today, 1)));
+};
+
+const dated = (d: string) => `${WEEKDAYS_SHORT[weekdayOf(d)]} ${d}`;
+
+/**
+ * What to tell the model when it put something on a day they did not name while a day they named
+ * is left over. `also`: what else says which days are meant.
+ */
+export function otherDay(said: string, given: Given[], today: string, also: { dates?: string[]; weekdays?: number[] } = {}): string | null {
+  if (!given.length) return null;
+  const days = daysSaid(said);
+  const off = given.find((g) => !days.some((d) => isDay(d, g, today)));
+  const left = days.find((d) =>
+    ![...given, ...(also.dates ?? []).map((date) => ({ date }))].some((g) => isDay(d, g, today)) &&
+    !(d.weekday !== undefined && also.weekdays?.includes(d.weekday))
+  );
+  if (!off || !left) return null;
+  const meant = left.near
+    ? addDays(today, left.near[0])
+    : Array.from({ length: 7 }, (_, i) => addDays(today, i + 1)).find((d) => weekdayOf(d) === left.weekday)!;
+  return `They said "${left.word}", that is ${dated(meant)}, but you put ${dated(off.date)}. Look again at which day they mean; if yours is right, keep it.`;
+}
+
+const ON_A_DAY = new Set<PlanAction['type']>([
+  'add_commitment', 'add_session', 'move_session', 'add_reminder', 'delete_commitment', 'set_alerts', 'add_goal', 'show_schedule',
+]);
+
+/** The same for a whole plan. */
+export function planOnOtherDay(plan: Plan, said: string, today: string): string | null {
+  const given = plan.actions.filter((a) => ON_A_DAY.has(a.type)).flatMap((a): Given[] => {
+    const at = a.start_local ?? a.from_date;
+    if (!at) return [];
+    const night = a.type !== 'show_schedule' && !!a.start_local && a.start_local.slice(11) < '05:00';
+    return [{ date: at.slice(0, 10), night, weekly: !!a.repeat_weekdays?.length }];
+  });
+  return otherDay(said, given, today, {
+    dates: plan.actions.flatMap((a) => [a.from_date, a.until_date].filter((d): d is string => !!d)),
+    weekdays: plan.actions.flatMap((a) => [...(a.repeat_weekdays ?? []), ...(a.rule?.weekdays ?? [])]),
+  });
+}
