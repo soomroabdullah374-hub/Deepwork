@@ -97,6 +97,15 @@ export function otherDay(said: string, given: Given[], today: string, also: { da
   return `They said "${left.word}", that is ${dated(meant)}, but you put ${dated(off.date)}. Look again at which day they mean; if yours is right, keep it.`;
 }
 
+/** "Peer wala session budh ko": of two days they name, one is where it is now and the other where it goes. */
+export function otherMoved(said: string, from: string, to: Given, today: string): string | null {
+  const [a, b, more] = daysSaid(said);
+  if (!b || more || (a.weekday === b.weekday && a.near?.[0] === b.near?.[0])) return null;
+  const now = { date: from };
+  if ((isDay(a, now, today) && isDay(b, to, today)) || (isDay(b, now, today) && isDay(a, to, today))) return null;
+  return `They named two days, "${a.word}" and "${b.word}": the day it is on now and the day it goes to. Yours is on ${dated(from)} now and goes to ${dated(to.date)}. Look again at which one they mean; if yours is right, keep it.`;
+}
+
 const ON_A_DAY = new Set<PlanAction['type']>([
   'add_commitment', 'add_session', 'move_session', 'add_reminder', 'delete_commitment', 'set_alerts', 'add_goal', 'show_schedule',
 ]);

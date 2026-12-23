@@ -1,7 +1,7 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1';
 import { planWithLlm, promptContext, withShortIds } from '../_shared/assistant/planner.ts';
 import { PLAN_JSON_SCHEMA } from '../_shared/assistant/schema.ts';
-import { NOW, makeState } from './fixtures.ts';
+import { makeState, NOW, S_MON26, S_SUN25, S_WED28 } from './fixtures.ts';
 
 const EMPTY = {
   title: null, goal_id: null, session_id: null, commitment_id: null, reminder_id: null, start_local: null, from_date: null, until_date: null,
@@ -91,4 +91,46 @@ Deno.test('a call and what it is about are one thing', async () => {
   const both = await planned('Call me at 6:30 tonight with my schedule, and remind me to take my medicine', plan(call(null), when));
   assertEquals([both.asked.length, both.plan.actions.length], [1, 2]);
   assertEquals((await planned(said, plan(call('Take my medicine')))).asked.length, 1);
+});
+
+Deno.test('something on their plan already is moved, not added a second time', async () => {
+  const add = (title: string, start_local: string) => ({
+    reply_language: 'ur-Latn', reply_text: 'Theek hai.', reply_tts: 'ٹھیک ہے۔',
+    actions: [{ ...EMPTY, type: 'add_commitment', summary: title, title, start_local, duration_min: 60 }],
+  });
+  const move = {
+    reply_language: 'ur-Latn', reply_text: 'Theek hai.', reply_tts: 'ٹھیک ہے۔',
+    actions: [{ ...EMPTY, type: 'move_session', summary: 'Class', commitment_id: 'c1', from_date: '2026-10-26', start_local: '2026-10-26T16:00' }],
+  };
+  const slip = await planned('kal ki class 4 baje kar do', add('Training class', '2026-10-26T16:00'), move);
+  assertEquals([slip.asked.length, slip.plan.actions[0].type, slip.plan.actions[0].start_local], [2, 'move_session', '2026-10-26T16:00']);
+  assert(slip.asked[1].at(-1)!.content.includes('is on their plan that day already, at 14:00'), slip.asked[1].at(-1)!.content);
+  // something new, a day without it, or one more on purpose
+  for (const [said, plan] of [
+    ['kal shaam 7 baje gym hai', add('Gym', '2026-10-26T19:00')],
+    ['Friday 4 baje class hai', add('Training class', '2026-10-30T16:00')],
+    ['kal 7 baje ek aur training class', add('Training class', '2026-10-26T19:00')],
+    ['Add a training class tomorrow at 7 pm', add('Training class', '2026-10-26T19:00')],
+  ] as const) assertEquals((await planned(said, plan)).asked.length, 1, said);
+});
+
+Deno.test('of the two days they name, one is where it is now: the right session is moved', async () => {
+  const move = (what: Record<string, unknown>, start_local: string) => ({
+    reply_language: 'ur-Latn', reply_text: 'Theek hai.', reply_tts: 'ٹھیک ہے۔',
+    actions: [{ ...EMPTY, type: 'move_session', summary: 'AI session', start_local, ...what }],
+  });
+  const { ids } = promptContext(makeState(), NOW);
+  const [tonight, monday, wednesday] = [S_SUN25, S_MON26, S_WED28].map((id) => ({ session_id: Object.keys(ids).find((k) => ids[k] === id) }));
+  const slip = await planned('peer wala AI session budh ko shift kar do raat 9 baje', move(wednesday, '2026-10-28T21:00'), move(monday, '2026-10-28T21:00'));
+  assertEquals([slip.asked.length, slip.plan.actions[0].session_id], [2, S_MON26]);
+  assert(slip.asked[1].at(-1)!.content.includes('Yours is on Wed 2026-10-28 now and goes to Wed 2026-10-28'), slip.asked[1].at(-1)!.content);
+  for (const [said, plan] of [
+    ['peer wala AI session budh ko shift kar do raat 9 baje', move(monday, '2026-10-28T21:00')],
+    ['aaj ka lab kal shift kar do', move(tonight, '2026-10-26T18:00')],
+    ["Move Monday's session to 9", move(monday, '2026-10-26T21:00')],
+    ['Aaj time nahi, kal wala session parson kar do', move(monday, '2026-10-27T20:00')],
+    ['kal ki class Friday 3 baje kar do', move({ commitment_id: 'c1', from_date: '2026-10-26' }, '2026-10-30T15:00')],
+  ] as const) assertEquals((await planned(said, plan)).asked.length, 1, said);
+  const klass = await planned('kal ki class Friday 3 baje kar do', move({ commitment_id: 'c1', from_date: '2026-10-29' }, '2026-10-30T15:00'), move({ commitment_id: 'c1', from_date: '2026-10-26' }, '2026-10-30T15:00'));
+  assertEquals([klass.asked.length, klass.plan.actions[0].from_date], [2, '2026-10-26']);
 });

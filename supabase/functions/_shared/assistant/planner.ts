@@ -4,9 +4,10 @@
 
 import { config } from '../env.ts';
 import { callAboutDay, callInTwo, withCalls } from './calls.ts';
-import { calendarLine, inComingYear, planOnOtherDay, weekFromToday } from './days.ts';
+import { calendarLine, inComingYear, otherMoved, planOnOtherDay, weekFromToday } from './days.ts';
 import { type ChatMessage, chatJson, type ChatOptions } from './llm.ts';
 import { buildSystemPrompt, type PromptContext } from './prompt.ts';
+import { plain } from './quick.ts';
 import { describeIssues, type Plan, PLAN_JSON_SCHEMA, type PlanAction, PlanSchema } from './schema.ts';
 import { forVoice, inRomanLetters, URDU_SCRIPT } from './script.ts';
 import type { AppState } from '../state.ts';
@@ -178,6 +179,33 @@ function wrongDay(plan: Plan): string | null {
   return null;
 }
 
+// "add", "another one", "gym bhi", "daal do": then it may well be there twice
+const ONE_MORE = / (?:add(?:ed|ing)?|put|book|plus|also|too|another|second|extra|more|new|again|bhi|aur|nay[ai]|dobara|da+l[a-z]*|rakh[a-z]*|lagao?|ایڈ|بھی|اور|نی?ا|نئی|دوبارہ|ڈال[^ ]*|رکھ[^ ]*|لگا[^ ]*) /;
+
+/** "Kal ki class 4 baje kar do": that class is on their plan, so it moves; it is not added a second time. */
+function addedTwice(plan: Plan, said: string, commitments: PromptContext['commitments']): string | null {
+  if (ONE_MORE.test(` ${plain(said)} `)) return null;
+  const there = commitments as { id: string; title: string; start_time: string; date?: string; weekdays?: string[] }[];
+  for (const { type, title, start_local, repeat_weekdays: days } of plan.actions) {
+    const day = start_local?.slice(0, 10);
+    if (type !== 'add_commitment' || !title || !day || days?.length) continue;
+    const same = there.find((c) => plain(c.title) === plain(title) && (c.date ? c.date === day : c.weekdays?.includes(WEEKDAYS_SHORT[weekdayOf(day)])));
+    if (same) {
+      return `"${same.title}" is on their plan that day already, at ${same.start_time}. If they mean that one, it is one move_session with commitment_id "${same.id}", from_date = the day it is on now, and the new start_local.`;
+    }
+  }
+  return null;
+}
+
+/** One thing is moved: is it the one on the day they named? */
+function otherOneMoved(plan: Plan, said: string, ctx: PromptContext): string | null {
+  const [a, more] = plan.actions.filter((x) => x.type === 'move_session');
+  if (!a?.start_local || more) return null;
+  // "s3 | Mon 2026-10-26T20:00-21:30 | AI portfolio (g1)"
+  const from = a.session_id ? ctx.sessions.find((s) => s.startsWith(`${a.session_id} | `))?.split(' | ')[1].slice(4, 14) : a.from_date;
+  return from ? otherMoved(said, from, { date: a.start_local.slice(0, 10), night: a.start_local.slice(11) < '05:00' }, ctx.today) : null;
+}
+
 function mapIds(a: PlanAction, to: (id: string) => string): PlanAction {
   const out = { ...a };
   for (const field of ID_FIELDS) if (out[field]) out[field] = to(out[field]);
@@ -264,7 +292,8 @@ export async function planWithLlm(
     let complaint: string | null;
     if (parsed.success) {
       plan = inComingYear(parsed.data, said, ctx.today);
-      complaint = wrongDay(plan) ?? planOnOtherDay(plan, said, ctx.today) ?? callInTwo(plan, said);
+      complaint = wrongDay(plan) ?? planOnOtherDay(plan, said, ctx.today) ?? callInTwo(plan, said) ??
+        addedTwice(plan, said, ctx.commitments) ?? otherOneMoved(plan, said, ctx);
     } else complaint = `That JSON does not match the schema (${describeIssues(parsed.error)}).`;
     if (!complaint) break;
     messages = [
