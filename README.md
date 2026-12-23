@@ -50,9 +50,15 @@ phone ── alarms on its own clock ──▶ notification 30 min before, call 
 
 ## Install the app
 
-Download the latest APK from the
-[Releases page](https://github.com/soomroabdullah374-hub/Deepwork/releases), open it on your
-Android phone and allow installs from that source when asked.
+Open **[DeepWork.apk](https://github.com/soomroabdullah374-hub/Deepwork/releases/latest/download/DeepWork.apk)**
+on your phone (Android 7 or newer) and allow installs from that source when asked. The link always
+gives the newest version, and it replaces an older DeepWork. Then go through Settings › Phone setup
+once, so that reminders and calls come on time.
+
+**Updates.** From version 2.0 on, DeepWork looks for a newer version by itself, downloads it and
+hands it to Android, which asks once before it puts it in place. From Android 12 on it can also
+come without a question, at night on Wi-Fi: Settings › Phone setup › Updates by themselves. Your
+plan, reminders and calls stay as they are.
 
 ## Keys and secrets
 
@@ -159,11 +165,23 @@ supabase functions deploy dispatcher --no-verify-jwt
 For a new project run `db/schema.sql`, `db/functions.sql`, `db/api.sql`, `db/grants.sql` and
 `db/cron.sql`, in this order (put your project's address into `cron.sql`).
 
-## Build the APK
+## Publish a new version
 
-Every push that touches `app/` runs `.github/workflows/android.yml` (type-check, tests,
-`expo prebuild`, `gradlew assembleRelease`). A commit message containing `[apk]` (or a manual
-run) also publishes a GitHub Release with the APK. Without a release keystore the APK is
-signed with the debug key, which is fine for installing directly; for the Play Store add
-`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and
-`ANDROID_KEY_PASSWORD` as repository secrets.
+1. Raise `version` and `android.versionCode` in `app/app.json`. A phone only takes a higher code.
+2. Add a section for it to `CHANGELOG.md`. Its points appear in the app under "What's new" and on
+   the release page.
+3. Push with `[apk]` in the commit message, or start the workflow "Android APK" by hand.
+
+`.github/workflows/android.yml` then runs all tests, builds the app, makes sure that phones take it
+as an update, and publishes `DeepWork.apk` together with `latest.json`. That small file names the
+newest version, its size and its SHA-256; every installed app looks at it a few times a day
+(`app/src/lib/update.ts`, `Updates.kt`). A push that touches `app/` without `[apk]` runs the same
+tests and build and publishes nothing.
+
+**The signature.** Android only updates an app with one that is signed with the same key. Without a
+keystore of its own the app is signed with the debug key of the React Native template. That key is
+public, so what protects an update is the download: HTTPS, this repository and the SHA-256. A
+private key goes into the repository secrets `ANDROID_KEYSTORE_BASE64`,
+`ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Phones that already
+have the app need a key rotation for that (`apksigner rotate`), and `CERTIFICATE` in the workflow
+has to change with it.

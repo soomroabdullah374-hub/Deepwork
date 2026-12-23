@@ -124,7 +124,8 @@ internal object Notes {
     }
   }
 
-  // One note per session: "it's time" takes the place of "in 30 minutes".
+  // One note per session: "it's time" takes the place of "in 30 minutes". It is its group too:
+  // Android bundles notes without one, and then their buttons are out of sight.
   private fun tag(alarm: Alarm) = alarm.group.ifEmpty { alarm.id }
 
   fun show(context: Context, alarm: Alarm): Boolean {
@@ -138,9 +139,10 @@ internal object Notes {
       builder(context, if (under) FOCUS else if (alarm.quiet) UPDATES else REMINDERS)
     } else {
       builder(context, if (alarm.quiet) UPDATES else REMINDERS)
-        .apply { if (under) setGroup(alarm.group).setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY) }
+        .apply { if (under) setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY) }
     }
     builder
+      .setGroup(tag(alarm))
       .setContentTitle(alarm.title(now, words))
       .setContentText(body)
       .setStyle(Notification.BigTextStyle().bigText(body))
@@ -250,6 +252,7 @@ internal object Notes {
     val line = listOf(short(title), again.ifEmpty { body }).filter { it.isNotEmpty() }.joinToString(" · ")
     val all = listOf(title, body, listOf(why, again).filter { it.isNotEmpty() }.joinToString(" ")).filter { it.isNotEmpty() }.joinToString("\n")
     val builder = builder(context, REMINDERS)
+      .setGroup(tag(alarm))
       .setContentTitle(words["missed"])
       .setContentText(line)
       .setStyle(Notification.BigTextStyle().bigText(all))

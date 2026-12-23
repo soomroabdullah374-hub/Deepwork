@@ -1,9 +1,12 @@
 name: Android APK
 
+# Tests and builds the app. With [apk] in the commit message, or started by hand, it also
+# publishes the release: every installed app finds it there and updates itself.
+
 on:
   push:
     branches: ['main', 'claude/**']
-    paths: ['app/**', '.github/workflows/android.yml']
+    paths: ['app/**', 'CHANGELOG.md', 'scripts/release.mjs', '.github/workflows/android.yml']
   workflow_dispatch:
 
 permissions:
@@ -25,6 +28,8 @@ jobs:
     env:
       CI: '1'
       EXPO_NO_TELEMETRY: '1'
+      RELEASE: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[apk]') }}
+      APK: app/android/app/build/outputs/apk/release/app-release.apk
     steps:
       - uses: actions/checkout@v4
 
@@ -33,6 +38,11 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: app/package-lock.json
+
+      - name: Is there a new version to publish?
+        if: env.RELEASE == 'true'
+        working-directory: .
+        run: node scripts/release.mjs check
 
       - uses: actions/setup-java@v4
         with:
@@ -95,8 +105,8 @@ jobs:
         run: ./gradlew assembleRelease --no-daemon --stacktrace -PreactNativeArchitectures=arm64-v8a,armeabi-v7a
 
       - name: Make sure no secret ended up in the app
+        working-directory: .
         run: |
-          APK=android/app/build/outputs/apk/release/app-release.apk
           unzip -p "$APK" assets/index.android.bundle | strings > /tmp/bundle.txt
           if grep -E "gsk_[A-Za-z0-9]{20}|xai-[A-Za-z0-9]{20}|sk_[a-f0-9]{30}|npg_[A-Za-z0-9]{8}|BEGIN PRIVATE KEY|service_role" /tmp/bundle.txt; then
             echo "A secret was found in the JavaScript bundle" >&2
@@ -104,33 +114,50 @@ jobs:
           fi
           ls -la "$APK"
 
-      - name: Name the APK
-        id: apk
+      # A phone takes an update only with a higher version code and the certificate of the app it
+      # has. A wrong one here would cut everybody off from updates.
+      - name: Make sure phones will take it as an update
+        working-directory: .
+        env:
+          CERTIFICATE: fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c
         run: |
-          VERSION=$(node -p "require('./app.json').expo.version")
-          NAME="DeepWork-${VERSION}-build${{ github.run_number }}.apk"
-          cp android/app/build/outputs/apk/release/app-release.apk "../$NAME"
-          echo "name=$NAME" >> "$GITHUB_OUTPUT"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          sha256sum "../$NAME"
+          TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$TOOLS/aapt2" dump badging "$APK" > badging.txt
+          IS=$(sed -nE "s/^package: name='([^']+)' versionCode='([0-9]+)' versionName='([^']+)'.*/\1 \2 \3/p; s/^(sdkVersion|minSdkVersion):'([0-9]+)'.*/from \2/p" badging.txt | paste -sd' ')
+          WANTED=$(node -p "const a = require('./app/app.json').expo; [a.android.package, a.android.versionCode, a.version, 'from 24'].join(' ')")
+          echo "in the file: $IS; wanted: $WANTED"
+          test "$IS" = "$WANTED"
+          "$TOOLS/apksigner" verify --print-certs "$APK" | tee certificate.txt
+          grep -q "certificate SHA-256 digest: $CERTIFICATE" certificate.txt
+          cp "$APK" DeepWork.apk
+          sha256sum DeepWork.apk
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.apk.outputs.name }}
-          path: ${{ steps.apk.outputs.name }}
+          name: DeepWork-build${{ github.run_number }}
+          path: DeepWork.apk
           retention-days: 30
 
-      - name: Publish a release
-        if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[apk]')
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v${{ steps.apk.outputs.version }}-build${{ github.run_number }}
-          target_commitish: ${{ github.sha }}
-          name: DeepWork ${{ steps.apk.outputs.version }} (build ${{ github.run_number }})
-          prerelease: false
-          files: ${{ steps.apk.outputs.name }}
-          body: |
-            Android APK for DeepWork, built from ${{ github.sha }}.
+      - name: Publish the release
+        if: env.RELEASE == 'true'
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(node -p "require('./app/app.json').expo.version")
+          RELEASES=$(node -p "require('./app/app.json').expo.extra.updatesUrl.split('/latest/')[0]")
+          TAG="v$VERSION-build$GITHUB_RUN_NUMBER"
+          node scripts/release.mjs make DeepWork.apk "$RELEASES/download/$TAG/DeepWork.apk" .
+          # both files are in it before anyone sees it: gh fills a draft first
+          gh release create "$TAG" DeepWork.apk latest.json --target "$GITHUB_SHA" --title "DeepWork $VERSION" --notes-file notes.md --latest
 
-            Install: download the APK on your phone, open it, and allow installs from this source when Android asks.
-            Then follow Settings › Phone setup once, so that reminders and calls come on time.
+          # what a phone gets that looks for a new version
+          mkdir got
+          for try in 1 2 3 4 5 6 7 8 9 10; do
+            curl -fsSL -o got/latest.json "$RELEASES/latest/download/latest.json" && cmp got/latest.json latest.json && break
+            test "$try" -lt 10
+            sleep 15
+          done
+          curl -fsSL --retry 5 --retry-all-errors -o got/DeepWork.apk "$(node -p "require('./got/latest.json').url")"
+          cmp got/DeepWork.apk DeepWork.apk
+          echo "DeepWork $VERSION is out: $RELEASES/latest/download/DeepWork.apk"

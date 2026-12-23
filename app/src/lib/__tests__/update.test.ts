@@ -1,4 +1,11 @@
+/// <reference types="node" />
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import appJson from '../../../app.json';
 import type { NewVersion } from '../../../modules/deepwork-call';
 import { planPhone } from '../plan';
 import { makeState } from './fixtures';
@@ -86,6 +93,32 @@ describe('what a release says about itself', () => {
       { ...NEXT, code: '9' }, { ...NEXT, code: 9.5 }, { ...NEXT, size: 0 }, { ...NEXT, sha256: 'ab' }, { ...NEXT, sha256: 'AB'.repeat(32) }, { ...NEXT, version: 2 },
     ];
     for (const feed of bad) expect(readFeed(feed, FEED)).toBeNull();
+  });
+});
+
+describe('what scripts/release.mjs publishes', () => {
+  const script = join(__dirname, '../../../../scripts/release.mjs');
+  const release = (...args: string[]) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+
+  it('is a feed this app takes, and never the same version twice', () => {
+    const folder = mkdtempSync(join(tmpdir(), 'release-'));
+    const apk = join(folder, 'DeepWork.apk');
+    writeFileSync(apk, 'the app');
+    const url = `https://github.com/soomroabdullah374-hub/Deepwork/releases/download/v${appJson.expo.version}-build1/DeepWork.apk`;
+    expect(release('make', apk, url, folder, '--last', 'none')).toMatchObject({ status: 0, stderr: '' });
+
+    const feed = JSON.parse(readFileSync(join(folder, 'latest.json'), 'utf8'));
+    expect(opened().readFeed(feed, appJson.expo.extra.updatesUrl)).toEqual(feed);
+    expect(feed).toMatchObject({
+      code: appJson.expo.android.versionCode, version: appJson.expo.version, url, size: 7,
+      sha256: createHash('sha256').update('the app').digest('hex'), min_sdk: 24,
+    });
+    expect(feed.news.length).toBeGreaterThan(0);
+    expect(readFileSync(join(folder, 'notes.md'), 'utf8')).toContain(`(${url})`);
+
+    const again = release('check', '--last', join(folder, 'latest.json'));
+    expect(again.status).toBe(1);
+    expect(again.stderr).toContain('Raise android.versionCode');
   });
 });
 

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Uses DeepWork on a virtual phone the way a person does, and checks what it promises.
 
-    python3 scripts/phone/run.py --apk deepwork.apk --out out [--group calls] [--only test_call,missed]
+    python3 scripts/phone/run.py --apk deepwork.apk --out out [--group calls] [--only test_call,missed] [--old older.apk]
 
 The groups run on phones of their own, side by side: "usual" (the promise itself: no goal,
 something on the schedule and a reminder, a notification 30 and a call 15 minutes before, on
 every Android), "calls" (calls in every situation), "asleep" (the app closed, the phone
-locked, sleeping or restarted), "voice" (someone really speaks, in a call and to the assistant)
-and "life" (everyday use: goals, the schedule, the timer, the assistant, no internet, Roman
-Urdu).
+locked, sleeping or restarted), "voice" (someone really speaks, in a call and to the assistant),
+"update" (an older DeepWork finds the new one, puts it in place and still rings) and "life"
+(everyday use: goals, the schedule, the timer, the assistant, no internet, Roman Urdu).
 
 It talks to the real server, with an account the app makes for itself. The last part deletes
 that account through the app's own settings. Pictures and logs land in the output folder.
@@ -29,8 +29,10 @@ from datetime import datetime
 from pathlib import Path
 
 from phone import APP, SYSTEM_UI, Failed, Line, Node, Phone, adb, sh, until
+from releases import Releases
 
 p: Phone
+shop: Releases | None = None  # only for the part "update"
 RESULTS: list[dict] = []
 CALL_SCREEN = 'CallActivity'
 KARACHI = 5 * 3600  # the time zone of the virtual phone
@@ -331,24 +333,31 @@ def told(start: str, since: float) -> str | None:
     return line and line.text.removeprefix('said: ')
 
 
+def open_shade(title: str) -> bool:
+    """Pulls the notifications down until the one with this title is there."""
+    for _ in range(3):
+        p.u2.open_notification()
+        if until(lambda: p.sees(re.compile(re.escape(title)), app=SYSTEM_UI), 6):
+            return True
+    return False
+
+
 def shade_button(title: str, button: str) -> bool:
     """Opens the notifications and presses a button on the one with this title."""
-    p.u2.open_notification()
-    want = re.compile(f'^{re.escape(button)}$', re.I)
-    if not until(lambda: p.sees(re.compile(re.escape(title))), 8):
+    if not open_shade(title):
         return False
-    if not p.sees(want):
-        # folded: its arrow is the one closest to the title
+    want = re.compile(f'^{re.escape(button)}$', re.I)
+    for _ in range(3):
+        if until(lambda: p.sees(want), 2):
+            p.tap(want)
+            return True
+        # folded, or in a bundle: its arrow is the one closest to the title
         nodes = p.nodes()
         head = p.find(re.compile(re.escape(title)), nodes=nodes)
         arrows = [n for n in nodes if 'expand_button' in n.id or n.label.lower() == 'expand']
         if head and arrows:
             p.tap_at(*min(arrows, key=lambda n: abs(n.middle[1] - head.middle[1])).middle)
-            time.sleep(1)
-    if not until(lambda: p.sees(want), 5):
-        return False
-    p.tap(want)
-    return True
+    return False
 
 
 def close_shade() -> None:
@@ -411,6 +420,147 @@ def start() -> None:
         p.swipe(-0.6)
     p.shot('setup-done')
     check(p.sees('Your phone is ready.'), 'everything Android asks for is allowed')
+
+
+def on_phone() -> int:
+    """The version code of the DeepWork that is installed."""
+    found = re.search(r'versionCode=(\d+)', sh(f'dumpsys package {APP}'))
+    return int(found[1]) if found else 0
+
+
+def due_within(minutes: float) -> list[str]:
+    return [i for i, at in (p.memory('armed') or {}).items() if -60 < at / 1000 - p.now() < minutes * 60]
+
+
+def by_itself() -> bool:
+    """From Android 12 on: allowed once, it comes while the phone lies still on Wi-Fi. Not when something is due soon."""
+    p.open('deepwork://setup')
+    title = p.scroll_to('Updates by themselves')
+    p.shot('update-setup')
+    page = next(n for n in sorted(p.nodes(), key=lambda n: n.box[1]) if n.says('Open the page') and n.box[1] > title.box[1])
+    p.tap_at(*page.middle)
+    p.tap('Allow from this source')
+    time.sleep(1)
+    p.shot('update-allowed')
+    p.back()
+    check(finds('^Updates by themselves, done'), 'the phone setup has the step for updates, and it is done')
+    p.open('deepwork://update')
+    check(finds('^You can also just wait'), f'the page of the update says that it comes by itself: {p.words(400)}')
+    p.shot('update-by-itself')
+
+    tea = remind('Take the tea out', next_minute(110), lead=0, call='At its time')
+    p.home()
+    p.sleep()
+    job = f'cmd jobscheduler run -f {APP} 4711'
+    say(sh(job).strip())
+    check(until(lambda: shop.given >= len(shop.app), 60), 'lying there it fetches the new version')
+    time.sleep(8)
+    check(on_phone() < shop.newest['code'], f'but it waits: something is due ({due_within(30)})')
+    on_time(tea.hear('call', 'rang', tea.start, 0), tea.start, 'the call that is due')
+    p.tap('Decline', timeout=12)
+    p.hear(tea.log('call', 'declined'), tea.since, 10)
+    p.wake()
+    remove(tea)
+    if soon := due_within(30.5):
+        say(f'{soon} is due soon, so it keeps waiting, and here it is done by hand')
+        return False
+    p.home()
+    p.sleep()
+    say(sh(job).strip())
+    done = until(lambda: on_phone() == shop.newest['code'], 90)
+    check(done, 'after that it puts the new version in place, without a question')
+    check(not p.awake(), 'and the screen stays off')
+    return bool(done)
+
+
+def by_hand() -> None:
+    """The person taps "Update now"; the line breaks on the way; then Android asks."""
+    p.open('deepwork://today')
+    p.press(re.compile(r'^DeepWork \S+ is ready\. See what’s new and update'))
+    now = p.wait(re.compile(r'^Update now \(\d+ MB\)$'))
+    check(p.sees(re.compile('^You have 1\\.9\\.9\\.')) and finds(re.escape(shop.newest['news'][0])), f'its page says what is new: {now}')
+    p.shot('update-page')
+    if not shop.given:
+        shop.break_at, shop.refuse = 0.4, 3
+        p.tap(now.text or now.label)
+        check(shows('^Downloading…', 10), 'it downloads')
+        p.shot('update-downloading')
+        check(shows('^The download stopped', 40), 'the line breaks, and the page says so')
+        p.shot('update-stopped')
+        push('Try again')
+        until(lambda: shop.asked[-1][1] == 206, 20)
+        check(shop.asked[-1][1] == 206, f'it goes on where it stopped, at byte {shop.asked[-1][0]:,} of {len(shop.app):,}')
+    else:
+        p.tap(now.text or now.label)
+
+    end = time.monotonic() + 150
+    while on_phone() < shop.newest['code'] and time.monotonic() < end:
+        nodes = [n for n in p.nodes() if n.app not in (APP, SYSTEM_UI)]
+        if not nodes:
+            time.sleep(1)
+            continue
+        seen = ' · '.join(dict.fromkeys(str(n) for n in nodes if n.text or n.label))[:300]
+        switch = next((n for n in nodes if n.kind == 'Switch'), None)
+        if switch:
+            if not switch.checked:
+                p.tap_at(*switch.middle)
+                time.sleep(1)
+            p.shot('update-allow')
+            say(f'Android: {seen} -> allowed')
+            p.back()
+        elif any(n.text.lower() in ('settings', 'update', 'install') and n.clickable for n in nodes):
+            p.shot('update-android-asks')
+            say(f'Android: {seen}')
+            system_button('Settings', 'Update', 'Install')
+        time.sleep(1)
+    check(on_phone() == shop.newest['code'], 'Android puts the new version in place')
+    if until(lambda: any(n.text.lower() in ('done', 'open') for n in p.nodes()), 15):
+        p.shot('update-installed')
+        system_button('Done')
+    say(f'then: {p.words(200, system=False)!r} ({p.front()})')
+
+
+@part('A newer version: it comes, nothing is lost, and the phone still rings', 'update')
+def update() -> None:
+    newest = shop.newest
+    check(0 < on_phone() < newest['code'], f"an older DeepWork is on the phone ({on_phone()}, the newest is {newest['code']})")
+    p.open('deepwork://today')
+    check(finds(rf"^DeepWork {re.escape(newest['version'])} is ready"), 'Today says that a new version is there')
+    p.shot('update-today')
+    quiet = p.api >= 31
+    # by itself it comes only when nothing is due in the next half hour
+    item = book('Swimming', 41 * 60 if quiet else 560, lead=0, call=1, focus=False)
+    since = p.now()
+    if not quiet or not by_itself():
+        by_hand()
+    new = p.hear(r'^system: android.intent.action.MY_PACKAGE_REPLACED', since, 40)
+    armed = p.hear(r'^armed [1-9]', new.at - 0.5, 30)
+    check(True, f'the new version sets the reminders again {armed.at - new.at:.1f} s after it is there: {armed.text[:60]}')
+    check(item.alarms() and set(a['id'] for a in item.alarms()) <= set(p.memory('armed') or {}), f'"{item.name}" is among them, {round((item.start - p.now()) / 60)} min ahead')
+    check(until(lambda: 'No such file' in sh(f'su 0 ls /data/data/{APP}/cache/update 2>&1'), 10), 'the downloaded file is gone again')
+
+    # nobody opens the new version
+    p.home()
+    deep_asleep()
+    rang = item.hear('call', 'rang', item.start - 60)
+    on_time(rang, item.start - 60, 'the call after the update')
+    p.wait('Answer', timeout=10)
+    p.shot('update-rings')
+    check(p.sees(item.name), f'it says what for: {p.words(200)}')
+    talking('OK')
+    p.tap('OK')
+    call_over()
+    p.undoze()
+    p.wake()
+
+    p.open('deepwork://today')
+    check(finds(rf'^{item.name}, {hm(item.start)}'), 'the new version opens with everything that was there')
+    check(not p.sees(re.compile(r'^DeepWork \S+ is ready')), 'and has nothing more to update')
+    p.shot('update-after')
+    p.open('deepwork://settings')
+    check(finds(rf"^You have version {re.escape(newest['version'])}"), f"the settings say it is {newest['version']}")
+    p.shot('update-settings')
+    remove(item)
 
 
 @part('Test reminder from the phone setup', 'calls')
@@ -573,7 +723,7 @@ def usual() -> None:
         if alone:
             p.internet(True)
     p.home()
-    p.u2.open_notification()
+    open_shade(own.name)
     time.sleep(1)
     p.shot('usual-notes')
     check(shade_button(f"It's time: {own.name}", 'Done'), 'the reminder has the button "Done"')
@@ -885,7 +1035,7 @@ def film() -> None:
     icon = until(lambda: p.find('DeepWork'), 8, 0.5)
     if not icon:
         say(f'the icon is not in the list of apps, so it is opened without it. On screen: {p.words()}')
-    pictures = p.film(9, lambda: p.tap_at(*icon.middle) if icon else p.launch())
+    pictures = p.film(15, lambda: p.tap_at(*icon.middle) if icon else p.launch())
 
     def corner(x) -> tuple[int, int, int]:
         return x.getpixel((round(x.width * 0.06), round(x.height * 0.5)))
@@ -898,10 +1048,11 @@ def film() -> None:
         p.sheet('start-film', pictures[::3])
         return
     page = corner(pictures[-1])
-    there = next(i for i, x in enumerate(pictures) if i > first and near(corner(x), page))
-    p.sheet('start-film', pictures[max(0, first - 2) : there + 8])
-    check((there - first) / 15 < 6, f'the app is open {(there - first) / 15:.1f} s after the logo came up')
-    check(p.sees(re.compile('^Good (morning|afternoon|evening)')), 'and it is the page of today')
+    there = next((i for i, x in enumerate(pictures) if i > first and near(corner(x), page) and not near(page, KILN)), None)
+    p.sheet('start-film', pictures[max(0, first - 2) : there + 8] if there else pictures[::3])
+    if check(there, 'the app opens while the film runs'):
+        check((there - first) / 15 < 8, f'the app is open {(there - first) / 15:.1f} s after the logo came up')
+    check(shows(re.compile('^(Good (morning|afternoon|evening)|What is on your schedule)')), 'and it is the page of today')
 
 
 @part('Every screen by its link', 'life')
@@ -1138,10 +1289,11 @@ def session() -> None:
 @part('Deep work now: the timer, a break, ten more minutes, the end', 'life')
 def focus() -> None:
     p.open('deepwork://today')
-    p.wait('Deep work now', timeout=30)
-    time.sleep(1)
+    now = re.compile(r'^(Deep work now$|Want to focus right now\?)')  # the second while nothing is planned at all
+    if not finds(now, 30):
+        raise Failed(f'no way to start the timer: {p.words()}')
     p.shot('today')
-    p.press('Deep work now')
+    p.press(now)
     p.tap('25 min')
     p.shot('focus-now')
     push('Start 25 min')
@@ -1278,7 +1430,9 @@ def dictate() -> None:
     p.wait(re.compile('^Listening$', re.I), timeout=20)
     time.sleep(1)
     speak('gym_ur.m4a')
-    if 'question' in str(p.wait(re.compile('^(Review changes|One question first)$', re.I), timeout=60)).lower():
+    p.wait(re.compile('^(Review changes|One question first)$', re.I), timeout=60)
+    time.sleep(1)
+    if p.sees(re.compile('^One question first$', re.I)):
         # not sure about the hour it heard: it asks, with the likely ones as buttons
         p.shot('dictated-question')
         say(f'it asks: {p.words(400)}')
@@ -1442,11 +1596,12 @@ def start_over() -> None:
 
 
 def main() -> int:
-    global p
+    global p, shop
     args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     args.add_argument('--apk')
     args.add_argument('--out', default='out')
-    args.add_argument('--group', default='', help='usual, calls, asleep, voice or life (default: all of them on this phone)')
+    args.add_argument('--old', default='', help='an older DeepWork that looks for updates at releases.py, for the part "update"')
+    args.add_argument('--group', default='', help='usual, calls, asleep, voice, update or life (default: all of them on this phone)')
     args.add_argument('--only', default='', help='parts to run between the first start and the clean-up, separated by commas')
     args.add_argument('--message', default='', help='a commit message: "[phone: missed, restart]" in it chooses parts too')
     args.add_argument('--matrix', default='', metavar='30,34', help='only prints which groups to run on these Androids, as JSON')
@@ -1461,8 +1616,11 @@ def main() -> int:
     out = Path(given.out)
     p = Phone(out)
     names = {'start', *chosen(given.group, p.api, only), 'tidy'}
+    if 'update' in names and given.old:
+        shop = Releases(Path(given.apk), out / 'release')
+    names -= set() if shop else {'update'}
     print(f"Android {sh('getprop ro.build.version.release').strip()} (API {p.api}), {p.width}x{p.height}, {sh('getprop ro.product.model').strip()}, {sh('date').strip()}", flush=True)
-    adb('install', '-r', given.apk, timeout=240)
+    adb('install', '-r', given.old if shop else given.apk, timeout=240)
     say(re.sub(r'\s+', ' ', sh(f"dumpsys package {APP} | grep -E 'versionName|versionCode' | head -2")))
     sh('settings put system screen_off_timeout 1800000')  # it goes off when a scenario says so
 

@@ -66,7 +66,9 @@ jobs:
       - id: apk
         uses: actions/cache@v4
         with:
-          path: deepwork.apk
+          path: |
+            deepwork.apk
+            deepwork-old.apk
           key: phone-apk-${{ hashFiles('app/**') }}
 
       - if: steps.apk.outputs.cache-hit != 'true'
@@ -100,10 +102,31 @@ jobs:
           ./gradlew assembleRelease --no-daemon --stacktrace -PreactNativeArchitectures=x86_64
           cp app/build/outputs/apk/release/app-release.apk ../../deepwork.apk
 
+      # the same app as an earlier version, which looks for updates at scripts/phone/releases.py
+      - name: Build an older one that is going to update itself
+        if: steps.apk.outputs.cache-hit != 'true'
+        run: |
+          node -e "
+            const fs = require('fs'), app = JSON.parse(fs.readFileSync('app.json', 'utf8'));
+            app.expo.version = '1.9.9';
+            app.expo.android.versionCode--;
+            app.expo.extra.updatesUrl = 'http://10.0.2.2:8765/releases/latest/download/latest.json';
+            fs.writeFileSync('app.json', JSON.stringify(app));
+          "
+          npx expo prebuild --platform android --no-install
+          # without this Android allows no plain http
+          sed -i 's/<application /<application android:usesCleartextTraffic="true" /' android/app/src/main/AndroidManifest.xml
+          grep -c usesCleartextTraffic android/app/src/main/AndroidManifest.xml
+          cd android
+          ./gradlew assembleRelease --no-daemon --stacktrace -PreactNativeArchitectures=x86_64
+          cp app/build/outputs/apk/release/app-release.apk ../../deepwork-old.apk
+
       - uses: actions/upload-artifact@v4
         with:
           name: phone-apk
-          path: deepwork.apk
+          path: |
+            deepwork.apk
+            deepwork-old.apk
           retention-days: 5
 
   phone:
@@ -149,7 +172,7 @@ jobs:
           ram-size: 4096M
           disable-animations: false
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -timezone Asia/Karachi -grpc 8554
-          script: python3 scripts/phone/run.py --apk deepwork.apk --out out --group "$GROUP" --only "$ONLY" --message "$MESSAGE"
+          script: python3 scripts/phone/run.py --apk deepwork.apk --old deepwork-old.apk --out out --group "$GROUP" --only "$ONLY" --message "$MESSAGE"
 
       - uses: actions/upload-artifact@v4
         if: always()

@@ -85,13 +85,13 @@ function UpNext({ state, block, now }: { state: AppState; block: Block; now: Dat
           {label}
         </T>
       </View>
-      <T variant="h2" color={onInk.text} style={{ fontSize: 26, lineHeight: 32, marginRight: 70 }} numberOfLines={3}>
+      <T variant="h2" color={onInk.text} style={{ fontSize: 26, lineHeight: 32, marginRight: 96 }} numberOfLines={3}>
         {state.profile.hide_titles ? shownTitle(block, state.profile) : (milestone?.title ?? block.title)}
       </T>
-      <T variant="bodySm" color={onInk.secondary}>
+      <T variant="bodySm" color={onInk.secondary} style={{ marginRight: 60 }}>
         {state.profile.hide_titles ? '' : `${block.title} · `}
         <T variant="bodySm" color={onInk.secondary} style={{ fontFamily: fonts.mono }}>
-          {clockRange(block.starts_at, block.ends_at, tz)}
+          {clockRange(block.starts_at, block.ends_at, tz).replace(/ /g, '\u00a0')}
         </T>
       </T>
       <View style={{ flexDirection: 'row', gap: 10, marginTop: 8 }}>
@@ -140,7 +140,24 @@ function AddButtons({ first }: { first?: boolean }) {
   );
 }
 
-function FirstRun({ profile }: { profile: Profile }) {
+/** Another way to begin than the big buttons. */
+function OtherWay({ icon, title, text, onPress }: { icon: 'play' | 'target'; title: string; text: string; onPress: () => void }) {
+  const { c } = useTheme();
+  return (
+    <Card onPress={onPress} accessibilityLabel={`${title} ${text}`}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+        <Icon name={icon} size={22} color={c.mark} />
+        <View style={{ flex: 1, gap: 2 }}>
+          <T variant="label">{title}</T>
+          <T variant="caption" tone="secondary">{text}</T>
+        </View>
+        <Icon name="chevronRight" size={18} color={c.textSecondary} />
+      </View>
+    </Card>
+  );
+}
+
+function FirstRun({ profile, onFocus }: { profile: Profile; onFocus: () => void }) {
   const { c } = useTheme();
   const { default_lead_min: lead, default_call_min: call } = profile;
   const steps = [
@@ -167,16 +184,8 @@ function FirstRun({ profile }: { profile: Profile }) {
       </View>
       <AddButtons first />
       <Button label="Or just say it out loud" icon="mic" variant="link" onPress={() => router.push('/assistant')} />
-      <Card onPress={() => router.push('/new-goal')} accessibilityLabel="Working towards something bigger? Create a goal">
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
-          <Icon name="target" size={22} color={c.mark} />
-          <View style={{ flex: 1, gap: 2 }}>
-            <T variant="label">Working towards something bigger?</T>
-            <T variant="caption" tone="secondary">Create a goal with a deadline, and DeepWork books the sessions for you.</T>
-          </View>
-          <Icon name="chevronRight" size={18} color={c.textSecondary} />
-        </View>
-      </Card>
+      <OtherWay icon="play" title="Want to focus right now?" text="Start the timer. Your phone tells you when the time is up." onPress={onFocus} />
+      <OtherWay icon="target" title="Working towards something bigger?" text="Create a goal with a deadline, and DeepWork books the sessions for you." onPress={() => router.push('/new-goal')} />
     </View>
   );
 }
@@ -334,7 +343,7 @@ export default function Today() {
           <>
             <PhoneCard now={now} />
             <UpdateCard />
-            <FirstRun profile={state.profile} />
+            <FirstRun profile={state.profile} onFocus={() => setStarting(true)} />
           </>
         ) : (
           <>

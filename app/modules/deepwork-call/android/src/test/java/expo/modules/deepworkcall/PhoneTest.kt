@@ -155,6 +155,14 @@ class PhoneTest {
   }
 
   @Test
+  fun `two notes stay apart, a bundle would hide their buttons`() {
+    plan(alarm("a", 10), alarm("z", 10) { put("group", "b2@1") }, alarm("c", 25, "call") { put("group", "b3@1").put("block_id", "b3") }, groups = setOf("b1@1", "b2@1", "b3@1"))
+    pass(27) // nobody answers
+    assertEquals(listOf("b1@1", "b2@1", "b3@1"), shown.map { it.group }.sorted())
+    assertTrue(shown.none { it.silent() })
+  }
+
+  @Test
   fun `one that came due while the phone was starting goes off at once`() {
     plan(alarm("a", 10))
     held(10)
