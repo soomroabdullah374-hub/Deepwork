@@ -5,7 +5,7 @@
 import { config } from '../env.ts';
 import { callAboutDay, callInTwo, withCalls } from './calls.ts';
 import { calendarLine, inComingYear, otherMoved, planOnOtherDay, weekFromToday } from './days.ts';
-import { type ChatMessage, chatJson, type ChatOptions } from './llm.ts';
+import { type ChatMessage, chatJson, type ChatOptions, type Tokens } from './llm.ts';
 import { buildSystemPrompt, type PromptContext } from './prompt.ts';
 import { plain } from './quick.ts';
 import { describeIssues, type Plan, PLAN_JSON_SCHEMA, type PlanAction, PlanSchema } from './schema.ts';
@@ -246,7 +246,7 @@ export interface PlanResult {
   /** The model's raw JSON, kept in assistant_runs for the eval set. */
   raw: unknown;
   /** What the last answer took from the provider's limit. */
-  tokens?: { prompt: number; answer: number };
+  tokens?: Tokens;
 }
 
 /** The smaller model stood in: its plans are good enough to propose, not to save unseen. */

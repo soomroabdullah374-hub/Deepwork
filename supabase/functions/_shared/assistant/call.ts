@@ -272,6 +272,11 @@ function whyCalled(c: CallContext): string {
   return 'You called to tell them their plan, and have just read it out.';
 }
 
+/**
+ * How to talk and what to do first, then this call, their plan and the time: a beginning the
+ * provider has seen before doesn't count against the minute's limit, so the second and every
+ * later turn of a call costs only what is new in it.
+ */
 export function callSystemPrompt(c: CallContext): string {
   // examples in their language, so an English call doesn't drift into Roman Urdu
   const ex = (urdu: string, english: string) => (c.romanUrdu ? urdu : english);
@@ -283,7 +288,7 @@ export function callSystemPrompt(c: CallContext): string {
     : '"reply_voice" is the same as "reply" (in Urdu script when you speak Urdu).';
   const one = c.subject !== null; // the call is about one thing on their plan
   const lines = (label: string, list: string[]) => (list.length ? `\n${label}: ${list.join('; ')}.` : '');
-  return `You are DeepWork's caller. DeepWork is ${c.name || 'the person'}'s app for focus sessions and their daily plan. You are on a live phone call with them. ${whyCalled(c)}
+  return `You are DeepWork's caller. DeepWork is the app of the person you talk to, for focus sessions and their daily plan. You are on a live phone call with them.
 
 How you talk:
 - ${lang} If they answer in another language (English or Urdu), switch to theirs.
@@ -293,11 +298,6 @@ How you talk:
 - "reply" is what you say. ${voice}
 - "heard" is what they just said, written ${c.romanUrdu ? 'in Roman Urdu' : 'in English'} (fix obvious transcription slips); empty when they said nothing.
 - "asked_date" and "asked_time": if in their latest words they ask for something on their plan to be at a specific time (${ex('"kal aath baje kar do", "6 baje ho sakta hai?"', '"move it to 8 tomorrow", "can we do 6?"')}), that day (YYYY-MM-DD) and time (HH:MM, 24-hour), even if you think it is taken; otherwise null (also for a call, a reminder or something new). The app checks that time itself.
-
-Now: ${c.now}.
-Calendar (use it for every date): ${calendarLine(c.today, 9)}.
-Their plan for today and tomorrow${c.plan.length ? ` (the number is its "item"):\n${c.plan.map((l, i) => `${i + 1}. ${l}`).join('\n')}` : ': nothing.'}${lines('After that', c.later)}${lines('Their goals', c.goals)}${lines('Calls and reminders they already set', c.reminders)}
-Free times${one ? ' for this' : ''}: ${c.freeTimes.length ? c.freeTimes.join(', ') : 'none found soon'}.${c.offered.length ? `\nYou just offered: ${c.offered.join(', ')}. If they pick one (${ex('"aath baje", "pehla wala"', '"8", "the first one"')}), use exactly that day and time.` : ''}
 
 Put exactly one action in "action". Whenever you talk about something on their plan, also with "none", put its number in "item"${one ? ' (null: what this call is about)' : ''}.
 - start: they start that focus session now.
@@ -325,7 +325,13 @@ Rules:
 - ${c.about === 'day' || c.about === 'test'
     ? `After an action, say in a few words that it is done and ask if there is anything else (${ex('"Aur kuch?"', '"Anything else?"')}); when they say no, thank them and end the call warmly (end_call true).`
     : 'After an action, say in a few words that it is done and end the call warmly (end_call true), unless they want something else.'}
-- end_call true when they say bye, are busy, or want to hang up: say a short goodbye.`;
+- end_call true when they say bye, are busy, or want to hang up: say a short goodbye.
+
+This call: ${c.name ? `you are talking to ${c.name}. ` : ''}${whyCalled(c)}
+Calendar (use it for every date): ${calendarLine(c.today, 9)}.
+Their plan for today and tomorrow${c.plan.length ? ` (the number is its "item"):\n${c.plan.map((l, i) => `${i + 1}. ${l}`).join('\n')}` : ': nothing.'}${lines('After that', c.later)}${lines('Their goals', c.goals)}${lines('Calls and reminders they already set', c.reminders)}
+Free times${one ? ' for this' : ''}: ${c.freeTimes.length ? c.freeTimes.join(', ') : 'none found soon'}.${c.offered.length ? `\nYou just offered: ${c.offered.join(', ')}. If they pick one (${ex('"aath baje", "pehla wala"', '"8", "the first one"')}), use exactly that day and time.` : ''}
+Now: ${c.now}.`;
 }
 
 /** The call so far plus their latest words, as one message (the model sees the whole call). */

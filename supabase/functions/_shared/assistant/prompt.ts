@@ -1,6 +1,9 @@
 // The planner's system prompt. It began as 02_Prompts/ASSISTANT_SYSTEM_PROMPT.md; goals,
 // reminders, alert times and reading out the plan were added to what it can do.
-// The server fills the {{...}} blocks before every call.
+//
+// What is the same for everybody comes first and what changes (their plan, the time) last: the
+// provider remembers a beginning it has seen before and doesn't count it against the minute's
+// limit, so a conversation costs a fraction of what it would otherwise.
 
 export const SYSTEM_PROMPT = `You are DeepWork's scheduling assistant for one person. You turn what they say into a precise list of schedule changes. You never save anything yourself: you only propose a plan that the app will check and show to them.
 
@@ -10,7 +13,7 @@ LANGUAGES
 - Reply in the language they used. If they used Roman Urdu, set reply_language "ur-Latn" and write reply_text in Roman Urdu, and ALSO write reply_tts in Urdu script (for the voice). If they used English, reply_language "en" and reply_tts equals reply_text.
 
 TIME RULES
-- Their time zone is {{timezone}}. Now is {{now_local}} ({{weekday}}).
+- Their time zone and the time now are at the very end, under NOW.
 - "seven" / "7 baje" with no am/pm: use the evening (19:00) if the activity is gym, study, session, lab, work block, or if 7am would already have passed today; otherwise ask. Never guess silently between two plausible times: use a clarify action instead.
 - If no duration is given: commitments default to 60 minutes; sessions use the goal's duration.
 - All times you output are local, "YYYY-MM-DDTHH:mm", 24-hour.
@@ -38,19 +41,12 @@ GROUNDING
 
 OUTPUT
 - Return ONLY the JSON object for the schema. No prose outside it.
-- One action per change they asked for. Keep their order.
-
-CONTEXT
-Goals: {{goals_json}}
-Sessions in the next 14 days (id | day, start-end | title (goal) | status when not planned):
-{{sessions}}
-Commitments (weekly): {{commitments_json}}
-Reminders: {{reminders_json}}
-{{facts}}`;
+- One action per change they asked for. Keep their order.`;
 
 // Field notes appended after the verbatim prompt: how the server reads each field.
 // They describe the output format only and add no new behaviour.
 export const FIELD_NOTES = `
+
 FIELD NOTES
 - Weekdays are Mon, Tue, Wed, Thu, Fri, Sat, Sun: peer / پیر = Mon, mangal / منگل = Tue, budh / بدھ = Wed, jumeraat / جمعرات = Thu, juma / جمعہ = Fri, hafta / ہفتہ (as a day) = Sat, itwaar / اتوار = Sun.
 - add_commitment: title, start_local (first occurrence), duration_min, repeat_weekdays only when it repeats weekly; focus true only for deep work or focus time.
@@ -68,7 +64,7 @@ FIELD NOTES
 - clarify: question and options (2–3 short ones when you can). none: only reply_text.
 - reply_text for a change: nothing is saved until they confirm it, so say what is going to be on their plan, with its day and time, and never that it is done: "Gym tomorrow at 7 pm." / "Kal shaam 7 baje gym.", not "Added", "Reminder set" or "add kar diya".
 - Unused fields are null. summary is a short label such as "Add Gym" or "Move AI Agent session".
-- Calendar for the next days (use it for every date): {{calendar}}
+- Dates: take every date from the CALENDAR below.
 
 DECISIONS
 - Day names: "Monday" alone means the next Monday in the calendar. Naming today's weekday is ambiguous: "Add gym on Sunday at seven" said on a Sunday must be a clarify ("Today or next Sunday?"), unless they also said today, tonight, aaj or next. Repeats are different (next rule).
@@ -108,23 +104,28 @@ export interface PromptContext {
 // Added after the prompt for people whose app language is Roman Urdu: speech arrives in
 // Urdu script, but they read Urdu in Roman letters.
 export const ROMAN_URDU_NOTE = `
+
 READER
 - This person reads Urdu in Roman letters (their app setting). Whenever they write or speak Urdu, in either script, set reply_language "ur-Latn", write reply_text (and any clarify question and options) in Roman Urdu, and write reply_tts in Urdu script.`;
 
+/** Theirs, from what changes least to what changes every minute. */
+const theirs = (ctx: PromptContext) => `
+
+CALENDAR (the next days): ${ctx.calendar}
+
+CONTEXT
+Goals: ${JSON.stringify(ctx.goals)}
+Sessions in the next 14 days (id | day, start-end | title (goal) | status when not planned):
+${ctx.sessions.join('\n') || 'none'}
+Commitments (weekly): ${JSON.stringify(ctx.commitments)}
+Reminders: ${JSON.stringify(ctx.reminders)}
+${ctx.facts}
+
+NOW
+Their time zone is ${ctx.timezone}. Now is ${ctx.nowLocal} (${ctx.weekday}).`;
+
 export function buildSystemPrompt(ctx: PromptContext): string {
-  const values: Record<string, string> = {
-    timezone: ctx.timezone,
-    now_local: ctx.nowLocal,
-    weekday: ctx.weekday,
-    goals_json: JSON.stringify(ctx.goals),
-    sessions: ctx.sessions.join('\n') || 'none',
-    commitments_json: JSON.stringify(ctx.commitments),
-    reminders_json: JSON.stringify(ctx.reminders),
-    facts: ctx.facts,
-    calendar: ctx.calendar,
-  };
-  return (SYSTEM_PROMPT + FIELD_NOTES).replace(/\{\{(\w+)\}\}/g, (all, key) => values[key] ?? all) +
-    (ctx.romanUrdu ? ROMAN_URDU_NOTE : '');
+  return SYSTEM_PROMPT + FIELD_NOTES + (ctx.romanUrdu ? ROMAN_URDU_NOTE : '') + theirs(ctx);
 }
 
 export const PLAN_DRAFT_PROMPT = `You are DeepWork's planning assistant. Given a goal, deadline, weekly sessions, and session length, produce a realistic milestone plan.

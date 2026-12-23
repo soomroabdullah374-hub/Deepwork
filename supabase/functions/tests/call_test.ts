@@ -98,6 +98,17 @@ Deno.test('the call knows what it is about, the time left and what else is on', 
   assertStringIncludes(callSystemPrompt({ ...c, romanUrdu: false }), 'simple, friendly English');
 });
 
+// The provider remembers a beginning it has seen before: from the second turn on only what is
+// new counts against the minute's limit, so a call doesn't run into it.
+Deno.test('during a call only the end of what the agent is told changes', () => {
+  const { state, block } = setup(true);
+  const first = callSystemPrompt(callContext(state, aboutBlock(block), NOW, ['2026-10-25T16:30:00Z']));
+  const later = callSystemPrompt(callContext(state, aboutBlock(block), new Date(NOW.getTime() + 90_000), ['2026-10-25T17:00:00Z'], ['2026-10-26T20:00']));
+  let same = 0;
+  while (same < first.length && first[same] === later[same]) same++;
+  assert(same > first.length * 0.75, `only ${same} of ${first.length} characters are the same`);
+});
+
 Deno.test('a call about the day, a reminder or nothing has the whole plan too', () => {
   const { state } = setup();
   state.reminders = [

@@ -43,6 +43,24 @@ export interface ChatOptions {
   waitBudgetMs?: number;
 }
 
+/** What a request cost. `cached`: the part of the prompt the provider remembered, which doesn't count against its limits. */
+export interface Tokens {
+  prompt: number;
+  cached: number;
+  answer: number;
+}
+
+/** What is left of the provider's limits after a request: this minute's tokens and today's requests. */
+const left = (h: Headers) =>
+  `left ${h.get('x-ratelimit-remaining-tokens') ?? '?'}/${h.get('x-ratelimit-limit-tokens') ?? '?'} tokens a minute, ` +
+  `${h.get('x-ratelimit-remaining-requests') ?? '?'}/${h.get('x-ratelimit-limit-requests') ?? '?'} requests a day`;
+
+/** Which limit was hit, from the provider's words: "TPM limit 8000, used 4332, requested 5800". */
+function whichLimit(text: string): string {
+  const m = /\b(TPM|TPD|RPM|RPD)\b\)?:? *Limit (\d+), Used (\d+), Requested (\d+)/i.exec(text);
+  return m ? `${m[1]} limit ${m[2]}, used ${m[3]}, requested ${m[4]}` : errorOf(text);
+}
+
 /** Less room than this and the model is cut off before it finishes. */
 const MIN_ANSWER = 900;
 
@@ -113,7 +131,7 @@ export async function chatJson(
   schema: Record<string, unknown>,
   name: string,
   opts: ChatOptions = {},
-): Promise<{ data: unknown; model: string; mode: Mode; tokens?: { prompt: number; answer: number } }> {
+): Promise<{ data: unknown; model: string; mode: Mode; tokens?: Tokens }> {
   const llm = config.llm;
   if (!llm.apiKey) throw new LlmNotConfigured();
   const modes = preferredMode ? [preferredMode, ...MODES.filter((m) => m !== preferredMode)] : MODES;
@@ -154,8 +172,7 @@ export async function chatJson(
       );
       if (res.status === 429) {
         const wait = Math.min(Number(res.headers.get('retry-after') ?? '2') || 2, 20);
-        console.warn('llm rate limited', model, `retry-after ${wait}s`, `tokens left ${res.headers.get('x-ratelimit-remaining-tokens') ?? '?'}`);
-        await res.body?.cancel();
+        console.warn('llm rate limited', model, `retry-after ${res.headers.get('retry-after') ?? '?'}s`, whichLimit(await res.text()), left(res.headers));
         if (fallback && model !== fallback && wait * 1000 > (opts.patienceMs ?? 0)) {
           // someone is waiting: the fallback model has its own limit, so ask it now
           mainWait = wait;
@@ -211,7 +228,9 @@ export async function chatJson(
       try {
         const data = extractJson(content);
         preferredMode = mode;
-        const tokens = out?.usage ? { prompt: out.usage.prompt_tokens ?? 0, answer: out.usage.completion_tokens ?? 0 } : undefined;
+        const u = out?.usage;
+        const tokens = u ? { prompt: u.prompt_tokens ?? 0, cached: u.prompt_tokens_details?.cached_tokens ?? 0, answer: u.completion_tokens ?? 0 } : undefined;
+        if (tokens) console.log('llm', name, model, `prompt ${tokens.prompt} (${tokens.cached} remembered), answer ${tokens.answer}, ${left(res.headers)}`);
         return { data, model: out?.model ?? model, mode, tokens };
       } catch (err) {
         lastError = `unparseable output: ${(err as Error).message}`;

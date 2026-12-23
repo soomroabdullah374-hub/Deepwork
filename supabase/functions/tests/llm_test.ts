@@ -60,6 +60,20 @@ Deno.test('on a call, a rate-limited model hands over to the fallback at once', 
   }
 });
 
+Deno.test('it tells what a request cost, and how much of it the provider remembered', async () => {
+  Deno.env.set('LLM_API_KEY', 'gsk_test');
+  const real = globalThis.fetch;
+  const usage = { prompt_tokens: 3800, completion_tokens: 420, prompt_tokens_details: { cached_tokens: 3328 } };
+  globalThis.fetch = (() => Promise.resolve(Response.json({ choices: [{ message: { content: '{"ok":true}' } }], usage }))) as typeof fetch;
+  try {
+    const out = await chatJson([{ role: 'user', content: 'hi' }], { type: 'object' }, 'test');
+    assertEquals(out.tokens, { prompt: 3800, cached: 3328, answer: 420 });
+  } finally {
+    globalThis.fetch = real;
+    Deno.env.delete('LLM_API_KEY');
+  }
+});
+
 Deno.test('the fallback is not used when the main model answers', async () => {
   Deno.env.set('LLM_API_KEY', 'gsk_test');
   const provider = fakeProvider(new Set());

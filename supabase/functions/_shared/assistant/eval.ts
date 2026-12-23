@@ -7,6 +7,7 @@
 
 import { config } from '../env.ts';
 import { type Earlier, planNext } from './follow.ts';
+import type { Tokens } from './llm.ts';
 import { DAILY_CALL, planWithLlm, promptContext } from './planner.ts';
 import { SCHEDULE_TITLE } from './resolve.ts';
 import { type Plan, type PlanAction, PlanSchema } from './schema.ts';
@@ -285,7 +286,7 @@ export interface EvalResult {
   reply?: string;
   attempts?: number;
   model?: string | null;
-  tokens?: { prompt: number; answer: number };
+  tokens?: Tokens;
   error?: string;
   ms: number;
 }
