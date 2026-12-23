@@ -139,7 +139,7 @@ internal class Words(settings: JSONObject) {
       "connecting" to "Connecting…",
       "hang_up" to "Hang up",
       "missed" to "Missed call from DeepWork",
-      "missed_again" to "I'll call again in 5 minutes.",
+      "missed_again" to "I'll call again in 5 min.",
       "busy" to "You were on another call.",
       "call_back" to "Call back",
       "ok" to "OK",

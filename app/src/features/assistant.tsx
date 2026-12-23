@@ -14,7 +14,7 @@ import { callMeNow, usePhoneSetup } from '@/features/phone';
 import { dayLines } from '@/lib/agenda';
 import { clockRange, clockText } from '@/lib/clock';
 import { useDraw, usePulse, useRise } from '@/lib/motion';
-import { goBack } from '@/lib/nav';
+import { useGoBack } from '@/lib/nav';
 import { callsThen, cardsOf, changesOf, heading, ringsFor, savedLink, savedTitle } from '@/lib/outcome';
 import { useLoadedState, useNow } from '@/lib/queries';
 import { ringsAhead } from '@/lib/rings';
@@ -78,6 +78,7 @@ export function Listening({
   onText: (text: string) => void;
   credit: string;
 }) {
+  const goBack = useGoBack();
   const insets = useSafeAreaInsets();
   const examples = EXAMPLES[useLoadedState().profile.language] ?? EXAMPLES.en;
   const [draft, setDraft] = useState('');
@@ -455,6 +456,7 @@ export function Review({
   onTalk: () => void;
   voiceBar: VoiceControls;
 }) {
+  const goBack = useGoBack();
   const { c } = useTheme();
   const insets = useSafeAreaInsets();
   const changes = changesOf(plan);

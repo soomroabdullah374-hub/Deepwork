@@ -13,6 +13,7 @@ const mockNative = {
   pushToken: jest.fn(async (): Promise<string | null> => 'token-1'),
   phoneChecks: jest.fn((): object | null => ({ notifications: true, ring_volume: 0.5, media_volume: 0.4, started_at: 5, armed: 12 })),
   ringHistory: jest.fn((): object[] => []),
+  installedVersion: () => ({ code: 7, version: '2.0.0' }),
 };
 jest.mock('../../../modules/deepwork-call', () => mockNative);
 const mockApi = {

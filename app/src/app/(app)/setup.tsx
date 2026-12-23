@@ -8,7 +8,7 @@ import { askNotifications, openSetting, phoneAvailable, type SettingPage } from 
 import { testIn, usePhoneSetup, useRingLog } from '@/features/phone';
 import { StoryList } from '@/features/rings';
 import { showBanner } from '@/lib/banner';
-import { goBack } from '@/lib/nav';
+import { useGoBack } from '@/lib/nav';
 import { phonePrefs, setPhonePrefs, usePhonePrefs } from '@/lib/prefs';
 import { useLoadedState } from '@/lib/queries';
 import { phoneHints, ringStories, ringTrouble, type SetupStep, troubleText } from '@/lib/setup';
@@ -112,6 +112,7 @@ function Tests() {
 }
 
 export default function Setup() {
+  const goBack = useGoBack();
   const { c } = useTheme();
   const { profile } = useLoadedState();
   const { checks, steps, missing, look } = usePhoneSetup();

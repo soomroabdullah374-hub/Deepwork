@@ -9,7 +9,7 @@ import { DurationTile } from '@/features/pickers';
 import { useWhen, WhenPicker } from '@/features/when';
 import { api } from '@/lib/api';
 import { showBanner } from '@/lib/banner';
-import { goBack } from '@/lib/nav';
+import { useGoBack } from '@/lib/nav';
 import { useChange, useLoadedState } from '@/lib/queries';
 import { whyNot } from '@/lib/session';
 import { addDays, hhmm, localDate, shortDate } from '@/lib/time';
@@ -29,6 +29,7 @@ export default function AddSession() {
 }
 
 function Form({ goal }: { goal: Goal }) {
+  const goBack = useGoBack();
   const { profile } = useLoadedState();
   const today = localDate(new Date(), profile.timezone);
   const [minutes, setMinutes] = useState(goal.rule?.duration_min ?? 60);

@@ -278,8 +278,7 @@ class RingService : Service() {
       if (CallActivity.talking || ringing != null) return ringLater(context, alarm)
       if (onAnotherCall(context)) {
         Store.log(context, alarm, "busy", source)
-        val again = again(context, alarm)
-        Notes.missedCall(context, alarm, listOf(Store.words(context)["busy"], again).filter { it.isNotEmpty() }.joinToString(" "))
+        Notes.missedCall(context, alarm, again(context, alarm), why = Store.words(context)["busy"])
         return
       }
       val intent = Intent(context, RingService::class.java).putExtra(ALARM, alarm.json.toString()).putExtra(SOURCE, source)

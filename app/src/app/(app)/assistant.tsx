@@ -18,7 +18,7 @@ import { api } from '@/lib/api';
 import { showBanner } from '@/lib/banner';
 import { doNow, joinLines, type Line, line, type Listen, nextTurn, type ReplyLanguage, saves, shortAnswer } from '@/lib/conversation';
 import { ApiError, errorMessage } from '@/lib/http';
-import { goBack } from '@/lib/nav';
+import { useGoBack } from '@/lib/nav';
 import { startNow } from '@/lib/outcome';
 import { STATE_KEY, useLoadedState } from '@/lib/queries';
 import { tellAsked } from '@/lib/say';
@@ -35,6 +35,7 @@ const replyLine = (p: AssistantPlan): Line => ({ text: p.reply_text, tts: p.repl
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export default function Assistant() {
+  const goBack = useGoBack();
   const state = useLoadedState();
   const qc = useQueryClient();
   const focused = useIsFocused();
@@ -122,7 +123,7 @@ export default function Assistant() {
       }
     });
     return () => sub.remove();
-  }, []);
+  }, [goBack]);
 
   const listenNow = async (next: Listen, id = ++turnId.current) => {
     listenFor.current = next;

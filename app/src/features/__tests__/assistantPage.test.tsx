@@ -25,7 +25,7 @@ jest.mock('@/features/phone', () => ({ callMeNow: (date?: string) => mockCallMeN
 jest.mock('@/features/day', () => ({ FocusNowSheet: () => null }));
 jest.mock('@/ui', () => ({ DarkBars: () => null }));
 const mockGoBack = jest.fn((): void => undefined);
-jest.mock('@/lib/nav', () => ({ goBack: () => mockGoBack() }));
+jest.mock('@/lib/nav', () => ({ useGoBack: () => mockGoBack }));
 jest.mock('../../../modules/deepwork-call', () => ({ phoneAvailable: true, ringHistory: () => [] }));
 const mockPlan = jest.fn(async (_text: string): Promise<unknown> => null);
 jest.mock('@/lib/api', () => ({ api: { health: async () => ({ speech_to_text: { configured: true }, llm: {} }), plan: (text: string) => mockPlan(text) } }));

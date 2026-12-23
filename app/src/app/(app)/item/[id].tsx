@@ -15,7 +15,7 @@ import { showBanner } from '@/lib/banner';
 import { clockAt, clockRange } from '@/lib/clock';
 import { errorMessage } from '@/lib/http';
 import { currentMilestone, daysPhrase, goalById } from '@/lib/model';
-import { goBack } from '@/lib/nav';
+import { useGoBack } from '@/lib/nav';
 import { useChange, useLoadedState, useNow, useWeek } from '@/lib/queries';
 import { ringsAhead } from '@/lib/rings';
 import { whyNot } from '@/lib/session';
@@ -67,6 +67,7 @@ function Note({ block, onSave }: { block: Block; onSave: (note: string | null) =
 }
 
 function Details({ block, now, week }: { block: Block; now: Date; week?: string }) {
+  const goBack = useGoBack();
   const { c } = useTheme();
   const state = useLoadedState();
   const { profile } = state;

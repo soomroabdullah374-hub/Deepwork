@@ -17,7 +17,7 @@ import { extension, focusedMs, leftMs, usePause } from '@/lib/focus';
 import { errorMessage } from '@/lib/http';
 import { currentMilestone, goalById, sessionNumber } from '@/lib/model';
 import { usePulse } from '@/lib/motion';
-import { goBack } from '@/lib/nav';
+import { useGoBack } from '@/lib/nav';
 import { useLoadedState } from '@/lib/queries';
 import { clashLine, clashOf, pauseSession, resumeSession, whyNot } from '@/lib/session';
 import { act } from '@/lib/sync';
@@ -68,6 +68,7 @@ function Ring({ size, progress, still, children }: { size: number; progress: num
 }
 
 function Running({ block, onOver }: { block: Block; onOver: (message: string) => void }) {
+  const goBack = useGoBack();
   useKeepAwake();
   const { finish, go } = useLocalSearchParams<{ finish?: string; go?: string }>();
   const navigation = useNavigation<{ setParams: (params: Record<string, undefined>) => void }>();
@@ -236,6 +237,7 @@ function Running({ block, onOver }: { block: Block; onOver: (message: string) =>
 }
 
 export default function Focus() {
+  const goBack = useGoBack();
   const { id, start } = useLocalSearchParams<{ id: string; start?: string }>();
   const navigation = useNavigation<{ setParams: (params: Record<string, undefined>) => void }>();
   const state = useLoadedState();

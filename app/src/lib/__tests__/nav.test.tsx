@@ -1,10 +1,10 @@
 import { afterEach, beforeAll, describe, expect, it, jest } from '@jest/globals';
-import { ExpoRoot, router, Stack, usePathname } from 'expo-router';
-import { act } from 'react';
+import { ExpoRoot, router, Stack, useLocalSearchParams, usePathname } from 'expo-router';
+import { act, useEffect } from 'react';
 import { Text } from 'react-native';
 import { createRoot, type Root } from 'test-renderer';
 import * as nativeIntent from '../../app/+native-intent';
-import { goBack, useWindow } from '../nav';
+import { useGoBack, useWindow } from '../nav';
 
 // the router lets go in the same phase as on a phone
 jest.mock('expo-router/build/react-navigation/core/useClientLayoutEffect', () => ({ useClientLayoutEffect: jest.requireActual<typeof import('react')>('react').useLayoutEffect }));
@@ -16,7 +16,15 @@ jest.mock('../../../modules/deepwork-call', () => ({ phoneAvailable: true, opene
 // Android can open a new window of the app before the old one is all gone: leaving with "back" and
 // coming straight back, or another text size chosen in the phone's settings.
 
+/** The "back" of every page that is open, by its id. */
+const back: Record<string, () => void> = {};
+
 function Page() {
+  const { id = '' } = useLocalSearchParams<{ id?: string }>();
+  const goBack = useGoBack();
+  useEffect(() => {
+    back[id] = goBack;
+  }, [id, goBack]);
   return <Text>{usePathname()}</Text>;
 }
 
@@ -74,7 +82,24 @@ describe('opening pages', () => {
     const window = await openWindow();
     await act(async () => router.push('/item/1'));
     expect(page(window)).toBe('/item/1');
-    await act(async () => goBack());
+    await act(async () => back['1']());
+    expect(page(window)).toBe('/today');
+  });
+
+  it('closes the page that was saved, not the one a reminder has opened over it meanwhile', async () => {
+    const window = await openWindow();
+    await act(async () => router.push('/item/form'));
+    await act(async () => router.navigate('/item/tapped'));
+    await act(async () => back.form());
+    expect(page(window)).toBe('/item/tapped');
+    await act(async () => back.tapped());
+    expect(page(window)).toBe('/today');
+  });
+
+  it('leads to Today when there is nothing to go back to', async () => {
+    const window = await openWindow(Promise.resolve('deepwork://item/only'));
+    expect(page(window)).toBe('/item/only');
+    await act(async () => back.only());
     expect(page(window)).toBe('/today');
   });
 
@@ -85,7 +110,7 @@ describe('opening pages', () => {
     await act(async () => router.push('/item/2'));
     expect(page(now)).toBe('/item/2');
     expect(router.canGoBack()).toBe(true);
-    await act(async () => goBack());
+    await act(async () => back['2']());
     expect(page(now)).toBe('/today');
   });
 

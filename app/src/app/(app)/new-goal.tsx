@@ -17,7 +17,7 @@ import {
 import { api } from '@/lib/api';
 import { showBanner } from '@/lib/banner';
 import { errorMessage } from '@/lib/http';
-import { goBack } from '@/lib/nav';
+import { useGoBack } from '@/lib/nav';
 import { useChange, useLoadedState } from '@/lib/queries';
 import { fonts, useTheme } from '@/lib/theme';
 import { localDate } from '@/lib/time';
@@ -52,6 +52,7 @@ function Segment({ on, color, track }: { on: boolean; color: string; track: stri
 }
 
 export default function NewGoal() {
+  const goBack = useGoBack();
   const { c } = useTheme();
   const state = useLoadedState();
   const tz = state.profile.timezone;

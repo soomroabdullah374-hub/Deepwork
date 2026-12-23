@@ -307,11 +307,22 @@ class PhoneTest {
     pass(30, 55)
     assertNull(RingService.ringing)
     assertEquals("Missed call from DeepWork", shown.single().title())
+    // folded, a phone shows this one line: what it was about, and that a second call comes
+    assertEquals("Exam prep · I'll call again in 5 min.", shown.single().text())
     pass(6)
     assertEquals(listOf("c rang", "c missed", "c#2-29966697 rang", "c#2-29966697 missed").map { it.substringBefore('#') + it.substringAfterLast(' ') }, history.map { it.substringBefore('#') + it.substringAfterLast(' ') })
     pass(10)
     assertEquals(4, history.size)
     assertEquals(0, alarms.scheduledAlarms.size)
+    assertEquals("Exam prep · Starts in 3 min", shown.single().text()) // and that was the last one
+  }
+
+  @Test
+  fun `a long name leaves room for what comes next`() {
+    plan(alarm("c", 30, "call") { put("title", "Read chapter three of the history book and take notes") })
+    pass(30, 55)
+    assertEquals("Read chapter three of… · I'll call again in 5 min.", shown.single().text())
+    assertTrue(shown.single().extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString().startsWith("Read chapter three of the history book and take notes\n"))
   }
 
   @Test

@@ -6,7 +6,7 @@ import { StatusBar } from 'expo-status-bar';
 import type { ReactNode } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, type StyleProp, View, type ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { goBack } from '@/lib/nav';
+import { useGoBack } from '@/lib/nav';
 import { fonts, screenPadding, useTheme } from '@/lib/theme';
 import { Button, IconButton } from './Button';
 import { Icon } from './Icon';
@@ -95,6 +95,7 @@ export function TopBar({
   close?: boolean;
   onBack?: () => void;
 }) {
+  const goBack = useGoBack();
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', minHeight: 44, gap: 12 }}>
       <IconButton

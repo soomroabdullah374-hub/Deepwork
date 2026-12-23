@@ -10,7 +10,7 @@ import { shownTitle } from '@/lib/agenda';
 import { api } from '@/lib/api';
 import { showBanner } from '@/lib/banner';
 import { clockAt } from '@/lib/clock';
-import { goBack } from '@/lib/nav';
+import { useGoBack } from '@/lib/nav';
 import { useLoadedState, useWeek } from '@/lib/queries';
 import { whyNot } from '@/lib/session';
 import { act } from '@/lib/sync';
@@ -20,6 +20,7 @@ import type { Block } from '@/lib/types';
 import { Button, Icon, Sheet, T } from '@/ui';
 
 export default function Move() {
+  const goBack = useGoBack();
   const { c } = useTheme();
   const { id, week } = useLocalSearchParams<{ id: string; week?: string }>();
   const state = useLoadedState();
@@ -44,6 +45,7 @@ export default function Move() {
 }
 
 function MoveForm({ block }: { block: Block }) {
+  const goBack = useGoBack();
   const { c } = useTheme();
   const { profile } = useLoadedState();
   const tz = profile.timezone;

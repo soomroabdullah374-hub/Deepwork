@@ -9,7 +9,7 @@ import { showBanner } from '@/lib/banner';
 import { clockAt, clockRange } from '@/lib/clock';
 import { errorMessage } from '@/lib/http';
 import { deadlineIn, goalProgress, goalSessions, milestonesDone, plannedMinutes, startsLater } from '@/lib/model';
-import { goBack } from '@/lib/nav';
+import { useGoBack } from '@/lib/nav';
 import { type Outlook, outlook } from '@/lib/outlook';
 import { useChange, useLoadedState, useNow } from '@/lib/queries';
 import { type Ring, ringsAhead } from '@/lib/rings';
@@ -136,6 +136,7 @@ function whatRings(ahead: Ring[], tz: string): string {
 const openItem = (b: Block, tz: string) => router.push({ pathname: '/item/[id]', params: { id: b.id, week: mondayOf(localDate(b.starts_at, tz)) } });
 
 export default function GoalDetail() {
+  const goBack = useGoBack();
   const { c } = useTheme();
   const { id } = useLocalSearchParams<{ id: string }>();
   const state = useLoadedState();

@@ -18,12 +18,13 @@ import {
 import { api } from '@/lib/api';
 import { showBanner } from '@/lib/banner';
 import { errorMessage } from '@/lib/http';
-import { goBack } from '@/lib/nav';
+import { useGoBack } from '@/lib/nav';
 import { STATE_KEY, useLoadedState } from '@/lib/queries';
 import { addDays, hhmm, localDate } from '@/lib/time';
 import { Button, Card, Field, Screen, SectionTitle, Sheet, T, TopBar } from '@/ui';
 
 export default function EditGoal() {
+  const goBack = useGoBack();
   const { id } = useLocalSearchParams<{ id: string }>();
   const state = useLoadedState();
   const qc = useQueryClient();

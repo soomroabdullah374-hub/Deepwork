@@ -26,6 +26,7 @@ jest.mock('../../../modules/deepwork-call', () => ({
   forgetPressed: (ids: string[]) => {
     mockPressed = mockPressed.filter((p) => !ids.includes(p.id));
   },
+  installedVersion: () => null, // as in a browser: there is nothing to update
 }));
 
 function load() {

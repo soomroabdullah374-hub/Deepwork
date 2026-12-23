@@ -44,6 +44,7 @@ internal object Notes {
   private const val CONFIRM_ID = 7004
   private const val BRAND = 0xFFB8532F.toInt()
   private const val GROUP = "deepwork_group"
+  private const val NAME_LENGTH = 24
   val VIBRATION = longArrayOf(0, 350, 200, 350)
 
   fun manager(context: Context): NotificationManager? = context.getSystemService(NotificationManager::class.java)
@@ -239,14 +240,19 @@ internal object Notes {
     return post(context, null, RING_ID, note)
   }
 
-  fun missedCall(context: Context, alarm: Alarm, why: String) {
+  /** `again`: that a second call comes, or nothing; `why`: what kept this one from ringing. */
+  fun missedCall(context: Context, alarm: Alarm, again: String, why: String = "") {
     val now = Clock.now()
     val words = Store.words(context)
-    val body = listOf(alarm.title(now, words), alarm.body(now, words), why).filter { it.isNotEmpty() }.joinToString("\n")
+    val title = alarm.title(now, words)
+    val body = alarm.body(now, words)
+    // folded, a phone shows a single line: what it was about, and what comes next
+    val line = listOf(short(title), again.ifEmpty { body }).filter { it.isNotEmpty() }.joinToString(" · ")
+    val all = listOf(title, body, listOf(why, again).filter { it.isNotEmpty() }.joinToString(" ")).filter { it.isNotEmpty() }.joinToString("\n")
     val builder = builder(context, REMINDERS)
       .setContentTitle(words["missed"])
-      .setContentText(alarm.title(now, words))
-      .setStyle(Notification.BigTextStyle().bigText(body))
+      .setContentText(line)
+      .setStyle(Notification.BigTextStyle().bigText(all))
       .setContentIntent(openApp(context, alarm, "open", alarm.url))
       .setAutoCancel(true)
       .setCategory(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Notification.CATEGORY_MISSED_CALL else Notification.CATEGORY_CALL)
@@ -256,6 +262,10 @@ internal object Notes {
       .addAction(button(context, words["ok"], press(context, alarm, "ok")))
     post(context, tag(alarm), NOTE_ID, builder.build())
   }
+
+  /** A long name cut after a whole word. */
+  private fun short(name: String): String =
+    if (name.length <= NAME_LENGTH) name else name.take(NAME_LENGTH).substringBeforeLast(' ').trimEnd(',', '.', ':', '-', ' ') + "…"
 
   // ----- the running session ---------------------------------------------------------------------
 

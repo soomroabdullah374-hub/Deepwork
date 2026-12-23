@@ -7,7 +7,7 @@ import { Pressable, View } from 'react-native';
 import { DayLines } from '@/features/day';
 import { errorMessage } from '@/lib/http';
 import { blocksOn, overlapCount } from '@/lib/model';
-import { goBack } from '@/lib/nav';
+import { useGoBack } from '@/lib/nav';
 import { useLoadedState, useNow, useWeek } from '@/lib/queries';
 import { ringsAhead } from '@/lib/rings';
 import { fonts, useTheme } from '@/lib/theme';
@@ -16,6 +16,7 @@ import type { Block } from '@/lib/types';
 import { Button, Chip, IconButton, Screen, T, WeekGrid } from '@/ui';
 
 export default function Schedule() {
+  const goBack = useGoBack();
   const { c, scheme } = useTheme();
   const { date } = useLocalSearchParams<{ date?: string }>();
   const state = useLoadedState();
