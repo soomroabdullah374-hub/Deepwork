@@ -1,28 +1,27 @@
-name: Voice try
+name: Phone try
 
-# Tries whether a recording can be spoken into the virtual phone's microphone, with the last
-# app that was built for the phone test.
+# A quick try of a few parts of the phone test beside a test that is running, with the last
+# app that was built for it.
 
 on:
   push:
     branches: ['claude/**']
-    paths: ['.github/workflows/voice-try.yml', 'scripts/phone/microphone.py']
+    paths: ['.github/workflows/voice-try.yml']
 
 permissions:
   contents: read
 
 jobs:
   try:
-    name: Voice, API ${{ matrix.api }} ${{ matrix.audio }}
+    name: Try API ${{ matrix.api }}, ${{ matrix.group }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { api: 30, audio: '-noaudio' }
-          - { api: 30, audio: '' }
-          - { api: 34, audio: '' }
+          - { api: 30, group: 'asleep', only: 'buttons,restart,timer_end' }
+          - { api: 34, group: 'asleep', only: 'buttons,restart,timer_end' }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache/restore@v4
@@ -50,7 +49,5 @@ jobs:
           cores: 4
           ram-size: 4096M
           disable-animations: false
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot ${{ matrix.audio }} -no-boot-anim -camera-back none -timezone Asia/Karachi -grpc 8554
-          script: |
-            grep -B 40 "rpc injectAudio" "$ANDROID_HOME/emulator/lib/emulator_controller.proto" || true
-            python3 scripts/phone/run.py --apk deepwork.apk --out out --group voice
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -timezone Asia/Karachi -grpc 8554
+          script: python3 scripts/phone/run.py --apk deepwork.apk --out out --group ${{ matrix.group }} --only "${{ matrix.only }}"

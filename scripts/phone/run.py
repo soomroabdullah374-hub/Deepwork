@@ -1340,6 +1340,11 @@ def start_over() -> None:
             break
         p.back()
     p.launch()
+    for a in p.plan():
+        # saved, but it broke off before anyone took note of it
+        key = (a.get('group') or '').rsplit('@', 1)[0]
+        if a['id'].startswith('start:') and a['at'] / 1000 < p.now() + 5400 and key not in [x.key for x in MADE]:
+            MADE.append(Item(a['title'].removeprefix("It's time: "), a['at'] / 1000, None, None, key, p.now()))
     for item in list(MADE):
         try:
             remove(item)
