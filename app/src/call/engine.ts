@@ -32,6 +32,8 @@ export interface CallIo {
   send(): void;
   cancel(): void;
   ask(turn: { clip: string; history: CallLine[]; pending: CallPending | null }): Promise<CallTurn>;
+  /** The plan of a day (today when null), as it is read out. */
+  plan(date: string | null): Line;
   /** The server changed the plan. */
   changed(): void;
   /** Closes the call; with a url the app opens there. */
@@ -175,13 +177,18 @@ export function startCall({ io, language, opening, online, show }: {
         history = [...history, { who: 'user', text: turn.heard }];
         set({ heard: turn.heard });
       }
+      const { action } = turn;
       if (turn.changed) {
-        set({ saved: [...view.saved, turn.action?.type ?? 'change'] });
+        set({ saved: [...view.saved, action?.type ?? 'change'] });
         io.changed();
-        if (turn.action?.type === 'start' && turn.action.block_id) url = `deepwork://focus/${turn.action.block_id}`;
       }
-      if (turn.reply) await say({ text: turn.reply.text, tts: turn.reply.voice });
+      if (action?.type === 'start' && action.ok && action.block_id) url = `deepwork://focus/${action.block_id}`;
+      if (turn.reply) await say({ text: turn.reply.text, tts: turn.reply.voice, language: turn.reply.language });
       if (over(mine)) return;
+      if (action?.type === 'plan') {
+        await say(io.plan(action.date ?? null));
+        if (over(mine)) return;
+      }
       if (turn.end_call) return finish();
     }
   };

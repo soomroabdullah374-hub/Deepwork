@@ -278,6 +278,103 @@ begin
     'FAIL F12: delete_my_account left rows';
 end $$;
 
+-- F14–F16: a deleted series keeps what was done, one more session for a goal, enough free times
+select set_config('request.jwt.claims', '{"sub":"test-user-history"}', false);
+do $$
+declare
+  s jsonb; r jsonb; g uuid; c uuid; o uuid; n int; d text; v_run uuid; v_today date; v_done uuid; v_next uuid;
+begin
+  s := app_state(now() - interval '7 days', now() + interval '14 days', 'Tester', 'Asia/Karachi');
+  v_today := (now() at time zone 'Asia/Karachi')::date;
+
+  -- F14: a weekly series with sessions already done
+  r := save_commitment('{"title":"Quran","focus":true,"weekdays":[0,1,2,3,4,5,6],"start_time":"05:00","duration_min":30}');
+  c := (r ->> 'commitment_id')::uuid;
+  insert into calendar_blocks (kind, commitment_id, title, period, slot_start, status, minutes_done, planned_min)
+  values ('session', c, 'Quran', tstzrange(now() - interval '50 hours', now() - interval '49 hours', '[)'), now() - interval '50 hours', 'done', 30, 30)
+  returning id into v_done;
+  insert into calendar_blocks (kind, commitment_id, title, period, slot_start, status)
+  values ('session', c, 'Quran', tstzrange(now() - interval '26 hours', now() - interval '25 hours', '[)'), now() - interval '26 hours', 'missed');
+  select id into v_next from calendar_blocks where commitment_id = c and lower(period) > now() order by lower(period) limit 1;
+  assert v_next is not null, 'FAIL F14: nothing booked';
+
+  -- through the assistant, and back
+  v_run := pg_temp.run(jsonb_build_array(jsonb_build_object('index', 0, 'type', 'delete_commitment', 'status', 'ok', 'scope', 'series', 'commitment_id', c)));
+  select count(*) into n from calendar_blocks where commitment_id = c;
+  perform assistant_apply(v_run, array[0]);
+  assert not exists (select 1 from calendar_blocks where commitment_id = c and lower(period) > now()), 'FAIL F14: the coming ones stayed';
+  assert exists (select 1 from calendar_blocks where id = v_done), 'FAIL F14: the assistant deleted what was done';
+  perform assistant_undo(v_run);
+  assert (select count(*) from calendar_blocks where commitment_id = c) = n and exists (select 1 from calendar_blocks where id = v_next), 'FAIL F14: undo did not bring the series back';
+  s := app_state(now() - interval '7 days', now() + interval '14 days');
+  assert jsonb_array_length(s -> 'commitments') = 1, 'FAIL F14: undo left it hidden';
+
+  -- by hand
+  assert delete_commitment(c) ->> 'deleted' = c::text, 'FAIL F14: delete';
+  s := app_state(now() - interval '7 days', now() + interval '14 days');
+  assert jsonb_array_length(s -> 'commitments') = 0, 'FAIL F14: a deleted series is still listed';
+  assert (select count(*) from jsonb_array_elements(s -> 'blocks') b where (b ->> 'starts_at')::timestamptz > now()) = 0,
+    'FAIL F14: a deleted series was booked again';
+  assert (select count(*) from jsonb_array_elements(s -> 'blocks') b where b ->> 'title' = 'Quran') = 2, 'FAIL F14: its history is gone';
+  assert (my_insights(28) -> 'sessions' ->> 'done')::int = 1, 'FAIL F14: insights forgot the work';
+  assert delete_commitment(c) is null, 'FAIL F14: deleted twice';
+  begin
+    perform save_commitment(jsonb_build_object('id', c, 'title', 'Back again', 'weekdays', '[1]'::jsonb, 'start_time', '05:00', 'duration_min', 30));
+    raise exception 'FAIL F14: a deleted series could be edited';
+  exception when no_data_found then null;
+  end;
+  -- its time is free for something else
+  r := save_commitment('{"title":"Gym","weekdays":[0,1,2,3,4,5,6],"start_time":"05:00","duration_min":30}');
+  o := (r ->> 'commitment_id')::uuid;
+  -- nothing done in this one: it goes completely
+  assert delete_commitment(o) ->> 'deleted' = o::text, 'FAIL F14: delete an unused series';
+  assert not exists (select 1 from commitments where id = o), 'FAIL F14: an unused series was kept';
+  -- something planned once is deleted with everything, also after it was done
+  r := start_focus('{"minutes":25,"title":"Wrong one"}');
+  o := (r ->> 'commitment_id')::uuid;
+  perform block_action((r ->> 'id')::uuid, 'finish', '{"minutes":25}');
+  assert delete_commitment(o) ->> 'deleted' = o::text, 'FAIL F14: delete a one-off';
+  assert not exists (select 1 from calendar_blocks where commitment_id = o), 'FAIL F14: a one-off was kept';
+  raise notice 'PASS F14: deleting a series keeps what was done, frees the rest, and can be undone';
+
+  -- F15: one more session for a goal, outside its rhythm
+  r := create_goal(jsonb_build_object('title', 'Portfolio', 'deadline', (v_today + 40)::text, 'milestones', '[]'::jsonb,
+         'rule', '{"weekdays":[1],"start_time":"03:00","duration_min":75}'::jsonb));
+  g := (r ->> 'goal_id')::uuid;
+  r := add_session(jsonb_build_object('goal_id', g, 'starts_at', now() + interval '30 hours'));
+  assert r ->> 'title' = 'Portfolio' and r ->> 'kind' = 'session' and (r ->> 'goal_id')::uuid = g
+     and (r ->> 'ends_at')::timestamptz - (r ->> 'starts_at')::timestamptz = interval '75 minutes', format('FAIL F15: %s', r);
+  begin
+    perform add_session(jsonb_build_object('goal_id', g, 'starts_at', now() + interval '31 hours', 'minutes', 30));
+    raise exception 'FAIL F15: two sessions at one time';
+  exception when exclusion_violation then
+    get stacked diagnostics d = pg_exception_detail;
+    assert d::jsonb ->> 'title' = 'Portfolio', format('FAIL F15: detail %s', d);
+  end;
+  begin
+    perform add_session(jsonb_build_object('goal_id', g, 'starts_at', now() - interval '3 hours', 'minutes', 30));
+    raise exception 'FAIL F15: a session in the past';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    perform add_session(jsonb_build_object('goal_id', gen_random_uuid(), 'starts_at', now() + interval '50 hours'));
+    raise exception 'FAIL F15: a session for nobody''s goal';
+  exception when no_data_found then null;
+  end;
+  raise notice 'PASS F15: one more session for a goal, checked like the rest';
+
+  -- F16: a call offers "tomorrow, same time", which is far down the list of free quarter hours
+  select count(*) into n from free_slots(30, now(), now() + interval '48 hours', 150, null, 15);
+  assert n > 60, format('FAIL F16: only %s free times', n);
+  raise notice 'PASS F16: free times reach through tomorrow';
+
+  -- one-offs of long ago are no longer sent to the phone; their sessions stay in the calendar
+  insert into commitments (title, focus, start_time, duration_min, one_off_date) values ('Long ago', true, '10:00', 30, v_today - 60);
+  s := app_state(now() - interval '7 days', now() + interval '14 days');
+  assert not exists (select 1 from jsonb_array_elements(s -> 'commitments') x where x ->> 'title' = 'Long ago'), 'FAIL F16: old one-offs pile up';
+  perform delete_my_account();
+end $$;
+
 -- F13: without signing in there is nothing, and the workers are out of reach
 do $$
 begin

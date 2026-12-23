@@ -293,7 +293,8 @@ export interface CallTurn {
   /** Nothing that sounded like words. */
   silent?: boolean;
   reply?: { text: string; voice: string; language: 'en' | 'ur-Latn' };
-  action?: { type: string; ok: boolean; block_id?: string | null };
+  /** `plan`: read out the plan of `date` next; `start`: `block_id` runs now. */
+  action?: { type: string; ok: boolean; block_id?: string | null; date?: string | null };
   changed?: boolean;
   pending: CallPending | null;
   end_call?: boolean;

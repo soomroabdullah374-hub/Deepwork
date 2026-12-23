@@ -127,6 +127,7 @@ create table commitments (
   lead_min      int check (lead_min between 0 and 240),       -- null: the profile's default
   call_lead_min int check (call_lead_min between 0 and 240),  -- null: the profile's default
   created_by    text not null default 'app' check (created_by in ('app', 'assistant')),
+  deleted_at    timestamptz,          -- a weekly series that ended but was used: kept for its past
   created_at    timestamptz not null default now(),
   updated_at    timestamptz not null default now(),
   unique (id, user_id),

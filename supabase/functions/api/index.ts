@@ -62,27 +62,12 @@ import {
   localDate,
   localTime,
   localToUtc,
-  minutesBetween,
   partOfDay,
   weekdayOf,
   WEEKDAYS_LONG,
 } from '../_shared/time.ts';
 import { transcribe, transcribeQuick } from '../_shared/assistant/stt.ts';
-import {
-  callContext,
-  type CallLine,
-  type CallReply,
-  callReply,
-  actionKey,
-  askedMove,
-  doneFrom,
-  fallbackLine,
-  holdRepeat,
-  matchOffered,
-  offeredFrom,
-  pickFreeTimes,
-  runCallAction,
-} from '../_shared/assistant/call.ts';
+import { type CallLine, type CallSubject, callTurn } from '../_shared/assistant/call.ts';
 import { speak } from '../_shared/assistant/tts.ts';
 import {
   guessReplyLanguage,
@@ -971,31 +956,41 @@ route('POST', '/assistant/undo', async (ctx) => {
   return json(await db.rpc('assistant_undo', { p_run: runId }));
 });
 
-// ───────────────────────── reminder call
-// One turn of the call the phone rings with when a session's reminder went unanswered:
-// what they said (a recorded clip, or text) → the agent's reply, and the change it made.
-// The first turn has nothing said yet: the agent opens the call. The app keeps the
-// conversation and sends it back every turn.
+// ───────────────────────── the call
+// One turn of a call: what they said (a recorded clip, or text) → the agent's reply, and the
+// change it made. The app keeps the conversation and sends it back every turn.
 
 function callHistory(value: unknown): CallLine[] {
   return (Array.isArray(value) ? value : [])
     .map((l) => l as { who?: unknown; text?: unknown })
     .filter((l) => (l.who === 'agent' || l.who === 'user') && typeof l.text === 'string' && l.text.trim())
     .slice(-16)
-    .map((l) => ({ who: l.who as CallLine['who'], text: String(l.text).trim().slice(0, 400) }));
+    .map((l) => ({ who: l.who as CallLine['who'], text: String(l.text).trim().slice(0, 600) }));
+}
+
+/** What the phone rang for. Before 2.0 the app only called about a session, and sent just its id. */
+function callSubject(body: Record<string, unknown>, state: AppState): CallSubject {
+  const older = body.about === undefined;
+  const about = older ? 'block' : body.about;
+  if (about === 'day' || about === 'test') return { about, block: null, note: null };
+  if (about === 'note') {
+    const saved = state.reminders.find((r) => r.id === body.reminder_id)?.title;
+    const note = (typeof body.title === 'string' ? body.title.trim() : '') || saved || '';
+    return { about, block: null, note: note.slice(0, 120) || null };
+  }
+  if (about !== 'block') throw new HttpError(400, 'invalid', 'What is the call about?');
+  const id = uuid(typeof body.block_id === 'string' ? body.block_id : undefined, 'session');
+  const block = state.blocks.find((b) => b.id === id && (!older || b.kind === 'session')) ?? null;
+  if (!block && older) throw new HttpError(404, 'not_found', 'That session is no longer on your calendar.');
+  // it was removed or booked anew after the phone set this call: then talk about the day
+  return { about: block ? 'block' : 'day', block, note: null };
 }
 
 route('POST', '/call/turn', async (ctx) => {
   const { me, db } = await user(ctx);
   const body = await readJson<Record<string, unknown>>(ctx.req);
-  const blockId = uuid(typeof body.block_id === 'string' ? body.block_id : undefined, 'session');
   const state = await loadState(ctx, db, me);
-  const block = state.blocks.find((b) => b.id === blockId && b.kind === 'session');
-  if (!block) throw new HttpError(404, 'not_found', 'That session is no longer on your calendar.');
-  const romanUrdu = state.profile.language === 'ur-Latn';
-  const language = romanUrdu ? 'ur-Latn' : 'en';
-  const now = new Date();
-  const history = callHistory(body.history);
+  const subject = callSubject(body, state);
 
   let said = typeof body.said === 'string' ? body.said.trim().slice(0, 500) : '';
   if (!said && typeof body.audio === 'string' && body.audio) {
@@ -1003,117 +998,27 @@ route('POST', '/call/turn', async (ctx) => {
     const audio = Uint8Array.from(atob(body.audio), (ch) => ch.charCodeAt(0));
     const t = await transcribeQuick(audio, {
       mime: typeof body.mime === 'string' ? body.mime : 'audio/mp4',
-      urdu: romanUrdu,
-      keyterms: state.goals.map((g) => g.title),
+      urdu: state.profile.language === 'ur-Latn',
+      keyterms: [...new Set([...state.goals.map((g) => g.title), ...state.commitments.map((c) => c.title)])].slice(0, 20),
     });
     said = t.text.trim();
     // nothing that sounded like words: the app asks again or hangs up
     if (!said) return json({ heard: '', silent: true, pending: null });
   }
 
-  const length = minutesBetween(block.starts_at, block.ends_at);
-  const free = await db
-    .rpc<{ starts_at: string }[]>('free_slots', {
-      p_duration_min: length,
-      p_from: now.toISOString(),
-      p_to: new Date(now.getTime() + 36 * 3_600_000).toISOString(),
-      p_limit: 150,
-      p_ignore: block.id,
-      p_step_min: 15,
-    })
-    .catch(() => []);
-  // times offered on the last turn: the app keeps the call's pending state and sends it back
-  const offered = offeredFrom(body.pending);
-  const done = doneFrom(body.pending); // what this call already changed
-  const context = callContext(state, block, now, pickFreeTimes(free.map((f) => f.starts_at), block), offered);
-
-  let reply: CallReply;
-  let checked = false; // the agent didn't move it, so the app is checking the time they asked for
-  try {
-    reply = await callReply(context, history, said || null);
-    reply = { ...reply, action: holdRepeat(matchOffered(reply.action, offered, said || null), done, said || null) };
-    const asked = askedMove(reply, offered, said || null);
-    if (asked) {
-      reply = { ...reply, action: asked };
-      checked = true;
-    }
-  } catch (err) {
-    if (err instanceof HttpError && (err.code === 'ai_not_configured' || err.code === 'ai_auth')) throw err;
-    const line = fallbackLine(romanUrdu);
-    return json({ heard: said, reply: { text: line.text, voice: line.voice, language }, changed: false, pending: null, end_call: true });
-  }
-  let outcome = await runCallAction(reply.action, { db, state, block, now });
-  const offeredNext = outcome.offered ?? [];
-  if (checked && outcome.changed) {
-    // the time they asked for was free after all: say it's done, not what the agent thought
-    const moved = reply.action;
-    try {
-      const said2 = await callReply(
-        context,
-        history,
-        said || null,
-        `Note: they asked for ${moved.date} ${moved.time}; that time was free, so the session HAS been moved there. Say in a few words that it is done (action none).`,
-      );
-      reply = { ...said2, action: moved };
-    } catch {
-      const line = romanUrdu ? 'Theek hai, session wahan kar diya.' : "Done, I've moved the session there.";
-      reply = { ...reply, reply: line, reply_voice: romanUrdu ? 'ٹھیک ہے، سیشن وہاں کر دیا۔' : line };
-    }
-  }
-  if (!outcome.ok && outcome.problem) {
-    // Tell the agent what went wrong: it explains, or picks something that works.
-    const failed = reply.action.type;
-    try {
-      reply = await callReply(
-        context,
-        history,
-        said || null,
-        `Note: your action "${failed}" was NOT done, and it can't be done like that: ${outcome.problem}. Don't offer that again. In one or two short sentences say why and suggest one option that works (a free time, if there is one), then wait for their answer: action "none", end_call false. Only if they already chose something else that works, do that instead.`,
-      );
-      if (reply.action.type === 'none') {
-        // they have a question to answer now: stay on the line
-        reply = { ...reply, end_call: false };
-        outcome = { ...outcome, ok: true };
-      } else {
-        outcome = await runCallAction(reply.action, { db, state, block, now });
-      }
-    } catch {
-      // keep the first reply's problem
-    }
-    if (!outcome.ok) {
-      reply = {
-        ...reply,
-        action: { ...reply.action, type: 'none' },
-        end_call: false,
-        reply: romanUrdu ? 'Maaf kijiye, yeh nahi ho saka. Koi aur time bataiye?' : "Sorry, I couldn't do that. Another time?",
-        reply_voice: romanUrdu ? 'معاف کیجیے، یہ نہیں ہو سکا۔ کوئی اور ٹائم بتائیے؟' : "Sorry, I couldn't do that. Another time?",
-      };
-    }
-  }
-  const line = outcome.say ?? { text: reply.reply, voice: reply.reply_voice || reply.reply };
-  return json({
-    heard: reply.heard || said,
-    reply: { text: line.text, voice: line.voice, language },
-    action: {
-      type: reply.action.type,
-      ok: outcome.ok,
-      minutes: reply.action.minutes ?? null,
-      date: reply.action.date ?? null,
-      time: reply.action.time ?? null,
-    },
-    changed: outcome.changed,
-    // kept by the app until the next turn: the free times just offered (so a bare "aath
-    // baje" means one of them) and what this call already changed (so "theek hai" doesn't
-    // change it again)
-    pending: pendingNext(outcome.changed ? [] : offeredNext, outcome.changed ? actionKey(reply.action) : null, done),
-    end_call: reply.end_call,
-  });
+  return json(
+    await callTurn({
+      db,
+      state,
+      now: new Date(),
+      subject,
+      history: callHistory(body.history),
+      said: said || null,
+      pending: body.pending,
+      readsPlan: body.about !== undefined,
+    }),
+  );
 });
-
-function pendingNext(offered: string[], doneNow: string | null, done: string[]) {
-  const all = doneNow ? [...done, doneNow] : done;
-  return offered.length || all.length ? { run_id: '', summary: '', offered, done: all } : null;
-}
 
 async function speakRoute(ctx: Ctx, text: string, language: string): Promise<Response> {
   await requireUser(ctx.req);

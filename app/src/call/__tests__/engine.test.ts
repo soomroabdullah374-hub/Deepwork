@@ -40,6 +40,7 @@ beforeEach(() => {
     send: jest.fn(),
     cancel: jest.fn(() => recordings[recordings.length - 1]?.resolve(undefined)),
     ask: jest.fn(async () => turn()),
+    plan: jest.fn((date: string | null) => same(`Plan of ${date ?? 'today'}. Kuch badalna hai?`)),
     changed: jest.fn(),
     hangUp: jest.fn(),
   } as unknown as jest.Mocked<CallIo>;
@@ -85,6 +86,47 @@ describe('a call', () => {
     await talk();
     await jest.advanceTimersByTimeAsync(2000);
     expect(io.hangUp).toHaveBeenCalledWith('deepwork://focus/b7');
+  });
+
+  it('opens the timer too when that session was already running', async () => {
+    io.ask.mockResolvedValueOnce(turn({ action: { type: 'start', ok: true, block_id: 'b7' }, changed: false, end_call: true }));
+    await begin();
+    await talk();
+    expect(io.changed).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(2000);
+    expect(io.hangUp).toHaveBeenCalledWith('deepwork://focus/b7');
+  });
+
+  it('reads out the day you ask about, and listens again', async () => {
+    io.ask
+      .mockResolvedValueOnce(turn({ heard: 'kal ka plan?', reply: { text: 'Ji, suniye.', voice: '-', language: 'ur-Latn' }, action: { type: 'plan', ok: true, date: '2026-10-26' } }))
+      .mockResolvedValueOnce(turn({ heard: 'and today?', reply: { text: 'Sure.', voice: 'Sure.', language: 'en' }, action: { type: 'plan', ok: true, date: null } }));
+    await begin();
+    await talk();
+    expect(spoken.slice(1)).toEqual(['Ji, suniye.', 'Plan of 2026-10-26. Kuch badalna hai?']);
+    await jest.advanceTimersByTimeAsync(400);
+    expect(view().phase).toBe('listening');
+    // the server hears what was read out, so "the second one" makes sense
+    await talk();
+    expect(io.ask.mock.calls[1][0].history.map((h) => h.text)).toContain('Plan of 2026-10-26. Kuch badalna hai?');
+    expect(spoken.slice(3)).toEqual(['Sure.', 'Plan of today. Kuch badalna hai?']);
+    // and each line in its own language
+    expect(io.speak.mock.calls.map(([l]) => l.language)).toEqual([undefined, 'ur-Latn', undefined, 'en', undefined]);
+  });
+
+  it('a tap during the plan stops it', async () => {
+    io.ask.mockResolvedValueOnce(turn({ action: { type: 'plan', ok: true, date: null } }));
+    await begin();
+    io.speak.mockImplementationOnce(async (l) => void spoken.push(l.text)).mockImplementationOnce((l) => new Promise((resolve) => {
+      spoken.push(l.text);
+      speaking = () => resolve();
+    }));
+    await talk();
+    expect(view()).toMatchObject({ phase: 'speaking', said: 'Plan of today. Kuch badalna hai?' });
+    call.tap();
+    await flush();
+    await jest.advanceTimersByTimeAsync(400);
+    expect(view().phase).toBe('listening');
   });
 
   it('asks once whether you are there, then leaves it', async () => {

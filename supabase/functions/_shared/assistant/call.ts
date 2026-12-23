@@ -1,22 +1,35 @@
-// The reminder call. When a session's reminder went unanswered, the phone rings and this
-// agent talks it through like a friend on the phone: Roman Urdu (or English), one or two
-// short sentences a turn, and at most one action per turn, carried out right here: start,
-// a little later, another time, skip, already done, add something once, or any other
-// change (the agent asks first; on their yes it is saved, other changes through the
-// assistant's planner). The app keeps the
-// conversation and sends it back every turn, so the server stores nothing about the call.
+// The call. The phone rings (something is about to start, it is time for the daily plan, or a
+// reminder they asked for) and says what it is about by itself. From then on this agent talks
+// it through like a friend on the phone: Roman Urdu (or English), one or two short sentences a
+// turn, and at most one action per turn, carried out right here, for anything on today's or
+// tomorrow's plan: start, a little later, another time, skip, already done, add something, call
+// again at a time, read out the plan, or any other change (through the assistant's planner).
+// The app keeps the conversation and sends it back every turn, so the server stores nothing
+// about the call.
 
 import { z } from 'npm:zod@3.25.76';
 import { config } from '../env.ts';
 import { HttpError } from '../http.ts';
 import type { Db } from '../db.ts';
 import type { AppState, Block } from '../state.ts';
-import { addDays, daysBetween, localDate, localTime, localToUtc, minutesBetween, weekdayOf, WEEKDAYS_LONG } from '../time.ts';
+import {
+  addDays,
+  daysBetween,
+  hhmm,
+  localDate,
+  localStamp,
+  localTime,
+  localToUtc,
+  minutesBetween,
+  weekdayOf,
+  WEEKDAYS_LONG,
+  WEEKDAYS_SHORT,
+} from '../time.ts';
 import { type ChatMessage, chatJson, type ChatOptions } from './llm.ts';
 import { planWithLlm, promptContext } from './planner.ts';
 import { MUTATING_TYPES, resolvePlan } from './resolve.ts';
 
-export const CALL_ACTIONS = ['none', 'start', 'snooze', 'move', 'skip', 'done', 'add', 'change'] as const;
+export const CALL_ACTIONS = ['none', 'start', 'snooze', 'move', 'skip', 'done', 'add', 'remind', 'plan', 'change'] as const;
 export type CallActionType = (typeof CALL_ACTIONS)[number];
 
 export interface CallLine {
@@ -39,13 +52,15 @@ export const CALL_JSON_SCHEMA = {
     action: {
       type: 'object',
       additionalProperties: false,
-      required: ['type', 'minutes', 'date', 'time', 'title', 'request'],
+      required: ['type', 'item', 'minutes', 'date', 'time', 'title', 'focus', 'request'],
       properties: {
         type: { type: 'string', enum: [...CALL_ACTIONS] },
+        item: nullable({ type: 'integer' }),
         minutes: nullable({ type: 'integer' }),
         date: nullable({ type: 'string' }),
         time: nullable({ type: 'string' }),
         title: nullable({ type: 'string' }),
+        focus: nullable({ type: 'boolean' }),
         request: nullable({ type: 'string' }),
       },
     },
@@ -66,32 +81,53 @@ export const CallReplySchema = z.object({
   action: z
     .object({
       type: z.enum(CALL_ACTIONS).catch('none'),
+      item: z.number().int().nullish().catch(null),
       minutes: z.number().int().nullish().catch(null),
       date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullish().catch(null),
       time: clock.nullish().catch(null),
       title: z.string().transform((t) => t.trim().slice(0, 80)).nullish().catch(null),
+      focus: z.boolean().nullish().catch(null),
       request: z.string().nullish().catch(null),
     })
-    .catch({ type: 'none', minutes: null, date: null, time: null, title: null, request: null }),
+    .catch({ type: 'none', item: null, minutes: null, date: null, time: null, title: null, focus: null, request: null }),
   end_call: z.boolean().catch(false),
 });
 export type CallReply = z.infer<typeof CallReplySchema>;
 export type CallAction = CallReply['action'];
 
+/** What the phone rang for. */
+export interface CallSubject {
+  /** Something on the calendar, the plan of the day, a reminder in their own words, or a test. */
+  about: 'block' | 'day' | 'note' | 'test';
+  block: Block | null;
+  note: string | null;
+}
+
 export interface CallContext {
   romanUrdu: boolean;
   name: string;
-  now: string; // "Wednesday 4 Nov, 19:52"
-  session: {
+  now: string; // "Wednesday 2026-11-04, 19:52"
+  about: CallSubject['about'];
+  note: string | null;
+  /** Something on the calendar: what it is and how soon. */
+  subject: {
+    item: number;
     title: string;
-    when: string; // "today 20:00–21:30"
+    kind: Block['kind'];
     minutesUntil: number; // negative once it has started
-    status: Block['status'];
     why: string | null;
-  };
-  around: string[]; // other blocks today and tomorrow
+  } | null;
+  /** Today's rest and tomorrow, numbered from 1 in this order. */
+  plan: string[];
+  later: string[]; // the days after that, one line each
+  goals: string[];
+  reminders: string[]; // calls and reminders of their own already set
   freeTimes: string[]; // "today 21:30", "tomorrow 07:00"
   offered: string[]; // the times the agent just offered, "tomorrow 20:00"
+  /** Titles are private: the phone may be on speaker. */
+  hideTitles: boolean;
+  /** The app reads the plan out itself when asked (2.0 and later). */
+  readsPlan: boolean;
 }
 
 const dayWord = (date: string, today: string) => {
@@ -99,44 +135,93 @@ const dayWord = (date: string, today: string) => {
   return d === 0 ? 'today' : d === 1 ? 'tomorrow' : `${WEEKDAYS_LONG[weekdayOf(date)]} ${date}`;
 };
 
-/** Everything the agent needs to know, in the person's local time. */
-export function callContext(state: AppState, block: Block, now: Date, freeStarts: string[], offered: string[] = []): CallContext {
+const OPEN = new Set<Block['status']>(['planned', 'snoozed', 'in_progress']);
+const MOST_ITEMS = 14;
+
+/**
+ * What they can talk about by number: what is left of today, what they missed today, and
+ * tomorrow. What the call is about is always among them.
+ */
+export function callItems(state: AppState, now: Date, block: Block | null = null): Block[] {
   const tz = state.profile.timezone;
   const today = localDate(now, tz);
-  const goal = state.goals.find((g) => g.id === block.goal_id);
-  const span = (b: Pick<Block, 'starts_at' | 'ends_at'>) =>
-    `${dayWord(localDate(b.starts_at, tz), today)} ${localTime(b.starts_at, tz)}–${localTime(b.ends_at, tz)}`;
-  const around = state.blocks
-    .filter((b) => b.id !== block.id && b.status !== 'cancelled' && b.status !== 'skipped')
+  const tomorrow = addDays(today, 1);
+  const items = state.blocks
+    .filter((b) => b.id !== block?.id)
     .filter((b) => {
-      const d = localDate(b.starts_at, tz);
-      return d === today || d === addDays(today, 1);
+      const day = localDate(b.starts_at, tz);
+      return OPEN.has(b.status) ? new Date(b.ends_at) > now && (day === today || day === tomorrow) : b.status === 'missed' && day === today;
     })
-    .filter((b) => new Date(b.ends_at) > now)
-    .slice(0, 8)
-    .map((b) => `${span(b)} ${b.title}`);
+    .sort((a, b) => a.starts_at.localeCompare(b.starts_at))
+    .slice(0, MOST_ITEMS - (block ? 1 : 0));
+  return (block ? [...items, block] : items).sort((a, b) => a.starts_at.localeCompare(b.starts_at));
+}
+
+/** Everything the agent needs to know, in the person's local time. */
+export function callContext(
+  state: AppState,
+  subject: CallSubject,
+  now: Date,
+  freeStarts: string[],
+  offered: string[] = [],
+  readsPlan = true,
+): CallContext {
+  const tz = state.profile.timezone;
+  const today = localDate(now, tz);
+  const { block } = subject;
+  const goal = state.goals.find((g) => g.id === block?.goal_id);
+  const items = callItems(state, now, block);
+  const span = (b: Block) => `${dayWord(localDate(b.starts_at, tz), today)} ${localTime(b.starts_at, tz)}–${localTime(b.ends_at, tz)}`;
+  const kind = (b: Block) => [
+    b.kind === 'session' ? 'focus session' : '',
+    b.status === 'missed' ? 'missed' : b.status === 'in_progress' ? 'running now' : b.status === 'done' || b.status === 'skipped' ? b.status : '',
+  ].filter(Boolean).join(', ');
+
+  const later: string[] = [];
+  for (let i = 2; i <= 6; i++) {
+    const day = addDays(today, i);
+    const on = state.blocks
+      .filter((b) => OPEN.has(b.status) && localDate(b.starts_at, tz) === day)
+      .sort((a, b) => a.starts_at.localeCompare(b.starts_at))
+      .slice(0, 6)
+      .map((b) => `${localTime(b.starts_at, tz)} ${b.title}`);
+    if (on.length) later.push(`${WEEKDAYS_SHORT[weekdayOf(day)]} ${day}: ${on.join(', ')}`);
+  }
+
   return {
     romanUrdu: state.profile.language === 'ur-Latn',
     name: state.profile.display_name?.trim() ?? '',
     now: `${WEEKDAYS_LONG[weekdayOf(today)]} ${today}, ${localTime(now, tz)}`,
-    session: {
-      title: state.profile.hide_titles ? 'your focus session' : block.title,
-      when: span(block),
-      minutesUntil: Math.round(minutesBetween(now, block.starts_at)),
-      status: block.status,
-      why: goal?.why ?? null,
-    },
-    around,
+    about: subject.about,
+    note: subject.note,
+    subject: block
+      ? {
+        item: items.indexOf(block) + 1,
+        title: state.profile.hide_titles ? (block.kind === 'session' ? 'your focus session' : 'your next commitment') : block.title,
+        kind: block.kind,
+        minutesUntil: Math.round(minutesBetween(now, block.starts_at)),
+        why: goal?.why ?? null,
+      }
+      : null,
+    plan: items.map((b) => `${span(b)} ${b.title}${kind(b) ? ` (${kind(b)})` : ''}`),
+    later,
+    goals: state.goals.filter((g) => g.status === 'active').map((g) => g.title).slice(0, 8),
+    reminders: state.reminders.filter((r) => r.enabled).slice(0, 6).map((r) =>
+      `${r.on_date ? dayWord(r.on_date, today) : r.weekdays.length === 7 ? 'every day' : `every ${r.weekdays.map((d) => WEEKDAYS_SHORT[d]).join(', ')}`} ` +
+      `${hhmm(r.at_time)} ${r.about === 'schedule' ? 'their plan' : `"${r.title}"`}`
+    ),
     freeTimes: freeStarts.map((s) => `${dayWord(localDate(s, tz), today)} ${localTime(s, tz)}`),
     offered: offered.map((o) => `${dayWord(o.slice(0, 10), today)} ${o.slice(11)}`),
+    hideTitles: state.profile.hide_titles,
+    readsPlan,
   };
 }
 
 /**
  * Which free starts to offer: the soonest few, at least an hour apart, plus the one
- * closest to the session's own time tomorrow ("kal isi waqt").
+ * closest to the item's own time tomorrow ("kal isi waqt").
  */
-export function pickFreeTimes(starts: string[], block: Pick<Block, 'starts_at'>, soon = 3): string[] {
+export function pickFreeTimes(starts: string[], block: Pick<Block, 'starts_at'> | null, soon = 3): string[] {
   const at = (s: string) => new Date(s).getTime();
   const sorted = starts.filter((s) => !Number.isNaN(at(s))).sort((x, y) => at(x) - at(y));
   const picked: string[] = [];
@@ -144,11 +229,27 @@ export function pickFreeTimes(starts: string[], block: Pick<Block, 'starts_at'>,
     if (picked.length === soon) break;
     if (!picked.length || at(s) - at(picked[picked.length - 1]) >= 3_600_000) picked.push(s);
   }
+  if (!block) return picked;
   const tomorrow = at(block.starts_at) + 24 * 3_600_000;
   let closest: string | null = null;
   for (const s of sorted) if (closest === null || Math.abs(at(s) - tomorrow) < Math.abs(at(closest) - tomorrow)) closest = s;
   if (closest && !picked.includes(closest) && Math.abs(at(closest) - tomorrow) <= 3 * 3_600_000) picked.push(closest);
   return picked;
+}
+
+const minutesText = (n: number) => `${n} minute${n === 1 ? '' : 's'}`;
+
+/** Why the phone rang, for the agent. */
+function whyCalled(c: CallContext): string {
+  if (c.subject) {
+    const s = c.subject;
+    const until = s.minutesUntil > 0 ? `starts in ${minutesText(s.minutesUntil)}` : s.minutesUntil === 0 ? 'starts now' : `started ${minutesText(-s.minutesUntil)} ago`;
+    return `You called because ${s.kind === 'session' ? 'the focus session ' : ''}"${s.title}" (item ${s.item}) ${until}.` +
+      (s.why ? ` Why it matters to them (use it only briefly, to encourage): ${s.why}` : '');
+  }
+  if (c.about === 'note') return `You called because they asked you to remind them: "${c.note}".`;
+  if (c.about === 'test') return 'They started this call themselves, to try out how your calls work.';
+  return 'You called to tell them their plan, and have just read it out.';
 }
 
 export function callSystemPrompt(c: CallContext): string {
@@ -159,55 +260,57 @@ export function callSystemPrompt(c: CallContext): string {
     : 'Speak simple, friendly English.';
   const voice = c.romanUrdu
     ? '"reply_voice" is the same words in Urdu script for the Urdu voice, with times and numbers written as spoken ("ساڑھے آٹھ بجے", "دس منٹ"); English words may stay in English letters.'
-    : '"reply_voice" is the same as "reply".';
-  const until = c.session.minutesUntil >= 0
-    ? `starts in ${c.session.minutesUntil} minute${c.session.minutesUntil === 1 ? '' : 's'}`
-    : `started ${-c.session.minutesUntil} minutes ago`;
-  return `You are DeepWork's reminder caller. DeepWork is ${c.name || "the person"}'s focus-session app. You are on a live phone call with them because a focus session is about to start and they did not answer its reminder.
+    : '"reply_voice" is the same as "reply" (in Urdu script when you speak Urdu).';
+  const one = c.subject !== null; // the call is about one thing on their plan
+  const lines = (label: string, list: string[]) => (list.length ? `\n${label}: ${list.join('; ')}.` : '');
+  return `You are DeepWork's caller. DeepWork is ${c.name || 'the person'}'s app for focus sessions and their daily plan. You are on a live phone call with them. ${whyCalled(c)}
 
 How you talk:
 - ${lang} If they answer in another language (English or Urdu), switch to theirs.
 - Sound like a warm, caring friend, not a robot or a form. Short natural sentences, no lists, no markdown, no emojis.
 - One or two sentences per reply, at most 25 words. Ask one thing at a time.
-- ${c.romanUrdu ? 'Say times the way people say them: "shaam 7 baje", "raat 8 baje", "subah 9:30 baje", never "20:00".' : 'Say times the way people say them: "7 pm", "8:30 tonight", never "20:00".'}
+- ${c.romanUrdu ? 'Say times the way people say them: "shaam 7 baje", "raat 8 baje", "subah 9:30 baje", never "20:00".' : 'Say times the way people say them: "7 pm", "8:30 tonight", never "20:00".'}${c.hideTitles ? '\n- They keep the names of their items private: never say one aloud, say "your focus session" or "your commitment" and its time.' : ''}
 - "reply" is what you say. ${voice}
-- "heard" is what they just said, written ${c.romanUrdu ? 'in Roman Urdu' : 'in English'} (fix obvious transcription slips); empty on the first turn.
-- "asked_date" and "asked_time": if in their latest words they ask for this session at a specific time (${ex('"kal aath baje kar do", "6 baje ho sakta hai?"', '"move it to 8 tomorrow", "can we do 6?"')}), that day (YYYY-MM-DD) and time (HH:MM, 24-hour), even if you think it is taken; otherwise null. The app checks that time itself.
+- "heard" is what they just said, written ${c.romanUrdu ? 'in Roman Urdu' : 'in English'} (fix obvious transcription slips); empty when they said nothing.
+- "asked_date" and "asked_time": if in their latest words they ask for something on their plan to be at a specific time (${ex('"kal aath baje kar do", "6 baje ho sakta hai?"', '"move it to 8 tomorrow", "can we do 6?"')}), that day (YYYY-MM-DD) and time (HH:MM, 24-hour), even if you think it is taken; otherwise null (also for a call, a reminder or something new). The app checks that time itself.
 
-The session: "${c.session.title}", ${c.session.when}; it ${until}. Status: ${c.session.status}.
-${c.session.why ? `Why it matters to them (use it only briefly, to encourage): ${c.session.why}\n` : ''}Now: ${c.now}.
-Also on their calendar: ${c.around.length ? c.around.join('; ') : 'nothing else today or tomorrow'}.
-Free times for this session: ${c.freeTimes.length ? c.freeTimes.join(', ') : 'none found soon'}.${c.offered.length ? `\nYou just offered: ${c.offered.join(', ')}. If they pick one (${ex('"aath baje", "pehla wala"', '"8", "the first one"')}), use exactly that day and time.` : ''}
+Now: ${c.now}.
+Their plan for today and tomorrow${c.plan.length ? ` (the number is its "item"):\n${c.plan.map((l, i) => `${i + 1}. ${l}`).join('\n')}` : ': nothing.'}${lines('After that', c.later)}${lines('Their goals', c.goals)}${lines('Calls and reminders they already set', c.reminders)}
+Free times${one ? ' for this' : ''}: ${c.freeTimes.length ? c.freeTimes.join(', ') : 'none found soon'}.${c.offered.length ? `\nYou just offered: ${c.offered.join(', ')}. If they pick one (${ex('"aath baje", "pehla wala"', '"8", "the first one"')}), use exactly that day and time.` : ''}
 
-Put exactly one action in "action":
-- start: they start the session now (or at its time).
-- snooze: a little later; "minutes" from 5 to 120. The session itself moves, so say so: ${ex('"Theek hai, session 10 minute baad kar diya"', '"Okay, the session is now 10 minutes later"')} (not "reminder set").
-- move: another time for this session; "date" (YYYY-MM-DD) and "time" (HH:MM, 24-hour). Never move it to a time they haven't said or agreed to.
-- skip: not today.
+Put exactly one action in "action". Whenever you talk about something on their plan, also with "none", put its number in "item"${one ? ' (null: what this call is about)' : ''}.
+- start: they start that focus session now.
+- snooze: it starts a little later; "minutes" from 5 to 120. The item itself moves, so say so: ${ex('"Theek hai, session 10 minute baad kar diya"', '"Okay, the session is now 10 minutes later"')} (not "reminder set").
+- move: another time for it; "date" (YYYY-MM-DD) and "time" (HH:MM, 24-hour). Never move it to a time they haven't said or agreed to.
+- skip: not this time; if they said why, a few English words in "request" ("Not feeling well").
 - done: they already did it.
-- add: they said yes to putting something else on their calendar once (gym, a class, an errand): "title" (short, e.g. "Gym"), "date", "time", and "minutes" (how long; 60 if they didn't say). It is checked and saved at once.
-- change: they said yes to any other change to their schedule (move something else, change their weekly rhythm): write the whole request in plain English in "request", e.g. "Move Friday's gym to Saturday 6 pm". It is checked and saved at once.
+- add: something new on their calendar once (gym, a class, an errand, study): "title" (short, e.g. "Gym"; for a session of one of their goals the goal's exact name), "date", "time", "minutes" (how long; 60 if they didn't say), "focus" true for study or deep work (it gets a timer). It is checked and saved at once.
+- remind: they want a call or a reminder at a time (${ex('"5 baje call karna", "20 minute baad phir yaad dilana"', '"call me at 5", "remind me again in 20 minutes"')}): "title" is what for (null: you will tell them their plan then), and "date" and "time", or "minutes" from now. It takes no time on the calendar. You will call them then, so say so.
+- ${c.readsPlan ? `plan: they ask what is on their plan or schedule: "date" is the day they mean. The app reads that day out right after your words, so only say something like ${ex('"Ji, suniye."', '"Sure, here it is."')} and never list it yourself.` : 'For a question about their plan: none, and tell them in short, each thing with its time.'}
+- change: any other change, or several at once (their weekly rhythm, removing something from every week, a call or reminder every day, how early calls come): write the whole request in plain English in "request", with the names, days and times, e.g. "Move Friday's gym to Saturday 6 pm". It is checked and saved at once.
 - none: just talking, or you need to ask something.
 
 Rules:
 - The action you return is carried out at once. So never ask ${ex('"theek hai?"', '"okay?"')} or "confirm?" about it: say it is done, e.g. ${ex('"Theek hai, session 9:06 par kar diya."', '"Okay, the session is now at 9:06."')}
-- snooze and move move the session itself (not just its reminder).
-- Only the app knows what is free. Suggest only times from "Free times" (one or two), and never say a time is taken or clashes unless a note tells you so. When they name a time for the session, return move with exactly that time: it is checked, and if it is taken you will be told what is free near it.
+- Only the app knows what is free. Suggest only times from "Free times" (one or two), and never say a time is taken or clashes unless a note tells you so. When they name a time for something, return move with exactly that time: it is checked, and if it is taken you will be told what is free near it.
 - When you suggest or offer something (${ex('"8 baje kar doon?"', '"Shall I move it to 8?"')}), that is a question: action none, and wait for their yes.
-- A time with no day means the day you were talking about. ${ex('"Aath baje"', '"At 8"')} while talking about the evening means 20:00; if morning or evening is unclear, ask (${ex('"subah ya shaam?"', '"morning or evening?"')}).
+- A time with no day means the day you were talking about. ${ex('"Aath baje"', '"At 8"')} while talking about the evening means 20:00; if morning or evening is unclear, ask (${ex('"subah ya shaam?"', '"morning or evening?"')}). For remind it is the next time the clock shows it.
 - If what they said is unclear, cut off, or doesn't answer you (a stray word like "you" or "hmm", noise), don't act: action none, and ask again in a few words.
 - Never do an action again that you already did in this call, unless they clearly ask for it again.
 - Act only on a clear decision. ${ex('"Haan", "theek hai", "kar do"', '"Yes", "okay", "do it"')} right after you suggested something is a clear yes to that suggestion, and so is repeating it loosely: after you offered tomorrow 20:00, ${ex('"theek hai, aath baje kar do"', '"okay, make it 8"')} means move it to tomorrow 20:00.
-- Something else they ask for: if they clearly said what to add, the day and the time, do it now and say it back (${ex('"Theek hai, kal shaam 7 baje gym, ek ghante ke liye, add kar diya"', '"Okay, gym tomorrow at 7 pm for an hour is added"')}). If anything is missing or unclear, or it is a bigger change (like their weekly rhythm), first ask once (action none), e.g. ${ex('"Kal shaam 7 baje gym, ek ghante ke liye, add kar doon?"', '"Shall I add gym tomorrow at 7 pm for an hour?"')}, and on their yes return "add" or "change". If it can't be done you will be told why.
-- If they are vague (${ex('"dekhta hoon", "pata nahi"', '"let me see", "not sure"')}), suggest one concrete option (start now, or one free time) and ask.
-- After an action, say in a few words that it is done and end the call warmly (end_call true), unless they want something else.
-- end_call true when they say bye, are busy, or want to hang up: say a short goodbye.
-- First turn (they have not said anything yet): greet them${c.name ? ' by name' : ''}, say which session and how soon in a natural way, and ask if they are starting.`;
+- Something new they ask for: if they clearly said what, the day and the time, do it now and say it back (${ex('"Theek hai, kal shaam 7 baje gym, ek ghante ke liye, add kar diya"', '"Okay, gym tomorrow at 7 pm for an hour is added"')}). If anything is missing or unclear, or it is a bigger change (like their weekly rhythm), first ask once (action none), e.g. ${ex('"Kal shaam 7 baje gym, ek ghante ke liye, add kar doon?"', '"Shall I add gym tomorrow at 7 pm for an hour?"')}, and on their yes do it. If it can't be done you will be told why.
+- If they are vague (${ex('"dekhta hoon", "pata nahi"', '"let me see", "not sure"')}), suggest one concrete option${one ? ' (start now, or one free time)' : ''} and ask.
+- ${c.about === 'day' || c.about === 'test'
+    ? `After an action, say in a few words that it is done and ask if there is anything else (${ex('"Aur kuch?"', '"Anything else?"')}); when they say no, thank them and end the call warmly (end_call true).`
+    : 'After an action, say in a few words that it is done and end the call warmly (end_call true), unless they want something else.'}
+- end_call true when they say bye, are busy, or want to hang up: say a short goodbye.`;
 }
 
 /** The call so far plus their latest words, as one message (the model sees the whole call). */
 export function callUserMessage(history: CallLine[], said: string | null): string {
-  if (!said && history.length === 0) return 'The call was just answered. They have not said anything yet.';
+  if (!said && history.length === 0) {
+    return 'The call was just answered. They have not said anything yet: greet them by name, say what it is about and how soon in a natural way, and ask if they are starting (action none).';
+  }
   const lines = history.map((l) => `${l.who === 'agent' ? 'You' : 'They'}: ${l.text}`).join('\n');
   return `${lines ? `The call so far:\n${lines}\n\n` : ''}They now say: "${said ?? ''}"`;
 }
@@ -243,18 +346,34 @@ export function doneFrom(pending: unknown): string[] {
   return Array.isArray(list) ? list.filter((d): d is string => typeof d === 'string' && d.length <= 120).slice(-20) : [];
 }
 
+/** What the call is about, and what can be named by number. */
+export interface CallScope {
+  subject: CallSubject;
+  items: Block[];
+}
+
+const ON_ITEM = new Set<CallActionType>(['start', 'snooze', 'move', 'skip', 'done']);
+
+/** The item an action is for: the one with its number, or what the call is about. */
+export function targetOf(a: Pick<CallAction, 'item'>, { subject, items }: CallScope): Block | null {
+  return a.item ? items[a.item - 1] ?? null : subject.block;
+}
+
 /** The same key twice means the same change twice. */
-export function actionKey(a: CallAction): string | null {
+export function actionKey(a: CallAction, scope: CallScope): string | null {
+  const on = targetOf(a, scope)?.id;
   switch (a.type) {
     case 'start':
     case 'skip':
     case 'done':
     case 'snooze':
-      return a.type;
+      return on ? `${a.type}@${on}` : null;
     case 'move':
-      return a.date && a.time ? `move@${a.date}T${a.time}` : null;
+      return on && a.date && a.time ? `move@${on}@${a.date}T${a.time}` : null;
     case 'add':
       return a.title && a.date && a.time ? `add@${a.title.toLowerCase()}@${a.date}T${a.time}` : null;
+    case 'remind':
+      return a.time ? `remind@${(a.title ?? '').toLowerCase().slice(0, 80)}@${a.date ?? ''}T${a.time}` : `remind@+${a.minutes ?? ''}`;
     case 'change':
       return a.request ? `change@${a.request.toLowerCase().slice(0, 100)}` : null;
     default:
@@ -266,25 +385,29 @@ export function actionKey(a: CallAction): string | null {
 const AGAIN = /\d|\b(das|paanch|panch|pandrah|bees|tees|aadha|aadhe|five|ten|fifteen|twenty|thirty|again|more|phir|dobara)\b/i;
 
 /** "Theek hai" after a snooze is not another snooze: nothing is done twice in one call. */
-export function holdRepeat(a: CallAction, done: string[], said: string | null): CallAction {
-  const key = actionKey(a);
+export function holdRepeat(a: CallAction, done: string[], said: string | null, scope: CallScope): CallAction {
+  const key = actionKey(a, scope);
   if (!key || !done.includes(key)) return a;
   if (a.type === 'snooze' && said && AGAIN.test(said)) return a;
   return { ...a, type: 'none' };
 }
 
+// "5 baje phir call karna" is about the call, not about moving what the call is about.
+const CALL_ME = /\b(call|phone|remind\w*|yaad|bula\w*|alarm)\b/i;
+
 /**
- * They asked for the session at a time and the agent didn't move it (often because it
- * thought the time was taken, and it is bad at working that out): the app checks that
- * time itself. Returns the move to try, or null.
+ * They asked for something on their plan at a time and the agent didn't move it (often
+ * because it thought the time was taken, and it is bad at working that out): the app checks
+ * that time itself. Returns the move to try, or null.
  */
-export function askedMove(r: CallReply, offered: string[], said: string | null): CallAction | null {
-  if (r.action.type !== 'none' || !r.asked_date || !r.asked_time) return null;
+export function askedMove(r: CallReply, offered: string[], said: string | null, scope: CallScope): CallAction | null {
+  if (r.action.type !== 'none' || !r.asked_date || !r.asked_time || !targetOf(r.action, scope)) return null;
+  if (said && CALL_ME.test(said)) return null;
   return matchOffered({ ...r.action, type: 'move', date: r.asked_date, time: r.asked_time }, offered, said);
 }
 
 // "... kar doon?", "Shall I move it?": an offer, not a decision.
-const OFFER = /(kar (?:doon|dun|du|dein|den|dain|lein|len|lun|loon)|kar diya jaye|chah(?:e|ai)n ?ge|theek rahega|sahi rahega|shall i|should i|want me to|do you want|would you like)[^?.!]*\?/i;
+const OFFER = /((?:kar|rakh|laga|bula|bata|hata|daal|de) (?:doon|dun|du|dein|den|dain|lein|len|lun|loon)|kar(?:oon|un)|kar diya jaye|chah(?:e|ai)n ?ge|theek rahega|sahi rahega|shall i|should i|want me to|do you want|would you like)\b[^?.!]*\?/i;
 
 /** A reply that offers to do something waits for their yes: nothing is done this turn. */
 export function holdOffer(r: CallReply): CallReply {
@@ -325,6 +448,10 @@ export interface Outcome {
   offered?: string[];
   /** Said instead of the agent's line (the assistant's answer to a question about their week). */
   say?: { text: string; voice: string };
+  /** The item it was about (a session just started opens when the call ends). */
+  block_id?: string;
+  /** The day to read out. */
+  date?: string;
 }
 
 interface ClashDetail {
@@ -347,71 +474,117 @@ function problemOf(err: unknown, tz: string, today: string): string {
   return (err as Error).message ?? 'it could not be done';
 }
 
-export interface ActionInput {
+export interface ActionInput extends CallScope {
   db: Pick<Db, 'rpc' | 'insert'>;
   state: AppState;
-  block: Block;
   now: Date;
 }
 
 const LIVE = new Set<Block['status']>(['planned', 'snoozed', 'missed']);
 
+/** "AI Agent project" is a session of that goal, not something new. */
+function goalNamed(state: AppState, title: string, focus: boolean): AppState['goals'][number] | undefined {
+  const plain = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const name = plain(title);
+  const active = state.goals.filter((g) => g.status === 'active');
+  const near = focus && name.length >= 4 ? active.filter((g) => plain(g.title).includes(name) || name.includes(plain(g.title))) : [];
+  return active.find((g) => plain(g.title) === name) ?? (near.length === 1 ? near[0] : undefined);
+}
+
+/** When to call again: "at 5" is the next time the clock shows it, "in 20 minutes" is from now. */
+function remindAt(a: CallAction, now: Date, tz: string): Date | null {
+  if (a.time) {
+    const today = localDate(now, tz);
+    const at = localToUtc(`${a.date ?? today}T${a.time}`, tz);
+    return !a.date && at <= now ? localToUtc(`${addDays(today, 1)}T${a.time}`, tz) : at;
+  }
+  // to the full minute, never sooner than asked
+  return a.minutes && a.minutes > 0 ? new Date(Math.ceil((now.getTime() + a.minutes * 60_000) / 60_000) * 60_000) : null;
+}
+
 export async function runCallAction(a: CallAction, input: ActionInput): Promise<Outcome> {
-  const { db, state, block, now } = input;
+  const { db, state, now, subject } = input;
   const tz = state.profile.timezone;
   const today = localDate(now, tz);
+  const cannot = (problem: string): Outcome => ({ ok: false, changed: false, problem });
+  const target = ON_ITEM.has(a.type) ? targetOf(a, input) : null;
+  if (ON_ITEM.has(a.type) && !target) return cannot('it is not clear which item on their plan they mean, so ask which one');
+  const done = (changed = true): Outcome => ({ ok: true, changed, ...(target ? { block_id: target.id } : {}) });
   const blockAction = (action: string, p: Record<string, unknown> = {}) =>
-    db.rpc('block_action', { p_id: block.id, p_action: action, p });
-  const done = (changed = true): Outcome => ({ ok: true, changed });
+    db.rpc('block_action', { p_id: target!.id, p_action: action, p });
   try {
     switch (a.type) {
       case 'start':
-        if (!LIVE.has(block.status)) return done(false);
+        // only a focus session has a timer to start; running or finished ones stay as they are
+        if (target!.kind !== 'session' || !LIVE.has(target!.status)) return done(false);
         await blockAction('start');
         return done();
       case 'snooze':
         await blockAction('snooze', { minutes: Math.min(120, Math.max(5, a.minutes ?? 10)) });
         return done();
       case 'move': {
-        if (!a.date || !a.time) return { ok: false, changed: false, problem: 'the day or time was missing' };
+        if (!a.date || !a.time) return cannot('the day or time was missing');
         const at = localToUtc(`${a.date}T${a.time}`, tz);
         try {
           await blockAction('move', { starts_at: at.toISOString() });
         } catch (err) {
           // say what is free just before and after the time they asked for
-          const near = await freeNear(input, at, Math.round(minutesBetween(block.starts_at, block.ends_at)), block.id);
+          const near = await freeNear(input, at, Math.round(minutesBetween(target!.starts_at, target!.ends_at)), target!.id);
           return failedWithNear(problemOf(err, tz, today), near);
         }
         return done();
       }
-      case 'skip':
-        await blockAction('skip', { reason: 'Skipped on the reminder call' });
+      case 'skip': {
+        const reason = a.request?.trim().slice(0, 120);
+        await blockAction('skip', reason ? { reason } : {});
         return done();
+      }
       case 'done':
         await blockAction('finish');
         return done();
       case 'add': {
         const title = a.title?.trim();
-        if (!title || !a.date || !a.time) return { ok: false, changed: false, problem: 'what to add, its day or its time was missing' };
+        if (!title || !a.date || !a.time) return cannot('what to add, its day or its time was missing');
         const at = localToUtc(`${a.date}T${a.time}`, tz);
-        if (at.getTime() <= now.getTime()) return { ok: false, changed: false, problem: 'that time has already passed' };
-        const minutes = Math.min(1440, Math.max(5, a.minutes ?? 60));
+        if (at.getTime() <= now.getTime()) return cannot('that time has already passed');
+        const goal = goalNamed(state, title, a.focus === true);
+        const minutes = Math.min(goal ? 480 : 1440, Math.max(5, a.minutes ?? goal?.rule?.duration_min ?? 60));
         try {
-          await db.rpc('save_commitment', {
-            p: { title, weekdays: [], start_time: a.time, duration_min: minutes, one_off_date: a.date, starts_on: null },
-          });
+          if (goal) await db.rpc('add_session', { p: { goal_id: goal.id, starts_at: at.toISOString(), minutes } });
+          else {
+            await db.rpc('save_commitment', {
+              p: { title, focus: a.focus === true, weekdays: [], start_time: a.time, duration_min: minutes, one_off_date: a.date, starts_on: null },
+            });
+          }
         } catch (err) {
           return failedWithNear(problemOf(err, tz, today), await freeNear(input, at, minutes, null));
         }
         return done();
       }
+      case 'remind': {
+        const at = remindAt(a, now, tz);
+        if (!at) return cannot('the time for the call was missing');
+        if (at <= now) return cannot('that time has already passed');
+        // "again in 20 minutes" on a call about their own reminder is that reminder again
+        const title = a.title?.trim() || (subject.about === 'note' ? subject.note?.trim() : '');
+        const local = localStamp(at, tz);
+        await db.rpc('save_reminder', {
+          p: {
+            title: (title || 'My schedule').slice(0, 80), about: title ? 'note' : 'schedule', mode: 'call',
+            on_date: local.slice(0, 10), at_time: local.slice(11), weekdays: [],
+          },
+        });
+        return done();
+      }
+      case 'plan':
+        return { ok: true, changed: false, date: a.date ?? today };
       case 'change':
         return await planChange(a.request ?? '', input);
       default:
         return done(false);
     }
   } catch (err) {
-    return { ok: false, changed: false, problem: problemOf(err, tz, today) };
+    return cannot(problemOf(err, tz, today));
   }
 }
 
@@ -428,7 +601,7 @@ const failedWithNear = (problem: string, near: Near[]): Outcome => ({
 });
 
 /** The free start closest before and closest after a time, for something this long. */
-async function freeNear({ db, state, now }: ActionInput, at: Date, minutes: number, ignore: string | null): Promise<Near[]> {
+async function freeNear({ db, state, now }: Pick<ActionInput, 'db' | 'state' | 'now'>, at: Date, minutes: number, ignore: string | null): Promise<Near[]> {
   const tz = state.profile.timezone;
   const hour = 3_600_000;
   try {
@@ -458,7 +631,7 @@ async function freeNear({ db, state, now }: ActionInput, at: Date, minutes: numb
  * Any other change, which they already said yes to: the assistant plans and checks it and
  * it is saved; a clash or an open question goes back to the agent to explain.
  */
-async function planChange(request: string, input: ActionInput): Promise<Outcome> {
+async function planChange(request: string, input: Pick<ActionInput, 'db' | 'state' | 'now'>): Promise<Outcome> {
   const { db, state, now } = input;
   const tz = state.profile.timezone;
   const romanUrdu = state.profile.language === 'ur-Latn';
@@ -473,7 +646,7 @@ async function planChange(request: string, input: ActionInput): Promise<Outcome>
   );
   const actions = await resolvePlan(plan, { state, tz, now }, db);
   const run = await db.insert<{ id: string }>('assistant_runs', {
-    transcript: `(reminder call) ${request}`.slice(0, 2000),
+    transcript: `(call) ${request}`.slice(0, 2000),
     language: romanUrdu ? 'ur' : 'en',
     plan: { ...plan, meta: { source: 'call' } },
     checks: actions,
@@ -499,4 +672,150 @@ export function fallbackLine(romanUrdu: boolean): { text: string; voice: string 
   return romanUrdu
     ? { text: 'Maaf kijiye, abhi line theek nahi. Session app mein dekh lijiye. Allah Hafiz.', voice: 'معاف کیجیے، ابھی لائن ٹھیک نہیں۔ سیشن ایپ میں دیکھ لیجیے۔ اللہ حافظ۔' }
     : { text: "Sorry, the line isn't good right now. Please check the session in the app. Bye.", voice: "Sorry, the line isn't good right now. Please check the session in the app. Bye." };
+}
+
+// ───────────────────────── one turn
+
+export interface TurnInput {
+  db: Pick<Db, 'rpc' | 'insert'>;
+  state: AppState;
+  now: Date;
+  subject: CallSubject;
+  history: CallLine[];
+  /** Their latest words; null when the call was just picked up (an older app lets the agent speak first). */
+  said: string | null;
+  /** What the app keeps from the last turn: the times offered, and what this call already did. */
+  pending: unknown;
+  /** The app reads the plan out itself, and has buttons to fall back on (2.0 and later). */
+  readsPlan: boolean;
+}
+
+export interface TurnAnswer {
+  heard: string;
+  reply: { text: string; voice: string; language: 'en' | 'ur-Latn' };
+  action?: { type: CallActionType; ok: boolean; block_id: string | null; minutes: number | null; date: string | null; time: string | null };
+  changed: boolean;
+  pending: { run_id: ''; summary: ''; offered: string[]; done: string[] } | null;
+  end_call: boolean;
+}
+
+const URDU_SCRIPT = /[\u0600-\u06FF]/;
+const ROMAN_URDU = /\b(hai|hain|aap|kar|baje|theek|kya|nahi|mein|ji)\b/i;
+
+/** Which voice reads a line: they may switch language in the middle of a call. */
+export const languageOf = (voice: string): 'en' | 'ur-Latn' => (URDU_SCRIPT.test(voice) || ROMAN_URDU.test(voice) ? 'ur-Latn' : 'en');
+
+/** What they said → the agent's words, and what was changed. */
+export async function callTurn(input: TurnInput, ask: typeof callReply = callReply): Promise<TurnAnswer> {
+  const { db, state, now, subject, history, said, pending, readsPlan } = input;
+  const { block } = subject;
+  const romanUrdu = state.profile.language === 'ur-Latn';
+  const free = await db
+    .rpc<{ starts_at: string }[]>('free_slots', {
+      p_duration_min: block ? Math.round(minutesBetween(block.starts_at, block.ends_at)) : 60,
+      p_from: now.toISOString(),
+      p_to: new Date(now.getTime() + 48 * 3_600_000).toISOString(),
+      p_limit: 200,
+      p_ignore: block?.id ?? null,
+      p_step_min: 15,
+    })
+    .catch(() => []);
+  const offered = offeredFrom(pending);
+  const done = doneFrom(pending);
+  const scope: CallScope = { subject, items: callItems(state, now, block) };
+  const context = callContext(state, subject, now, pickFreeTimes(free.map((f) => f.starts_at), block), offered, readsPlan);
+  const tidy = (r: CallReply): CallReply => {
+    const action = holdRepeat(matchOffered(r.action, offered, said), done, said, scope);
+    return { ...r, action: action.type === 'plan' && !readsPlan ? { ...action, type: 'none' } : action };
+  };
+  const run = (a: CallAction) => runCallAction(a, { db, state, now, ...scope });
+
+  let reply: CallReply;
+  let checked = false; // the agent didn't move it, so the app is checking the time they asked for
+  try {
+    reply = tidy(await ask(context, history, said));
+    const asked = askedMove(reply, offered, said, scope);
+    if (asked) {
+      reply = { ...reply, action: asked };
+      checked = true;
+    }
+  } catch (err) {
+    // the new app asks again and then leaves it to its buttons; an older one is told goodbye
+    if (readsPlan || (err instanceof HttpError && (err.code === 'ai_not_configured' || err.code === 'ai_auth'))) throw err;
+    const line = fallbackLine(romanUrdu);
+    return { heard: said ?? '', reply: { ...line, language: romanUrdu ? 'ur-Latn' : 'en' }, changed: false, pending: null, end_call: true };
+  }
+
+  let outcome = await run(reply.action);
+  const offeredNext = outcome.offered ?? [];
+  if (checked && outcome.changed) {
+    // the time they asked for was free after all: say it's done, not what the agent thought
+    const moved = reply.action;
+    try {
+      const again = await ask(
+        context,
+        history,
+        said,
+        `Note: they asked for ${moved.date} ${moved.time}; that time was free, so it HAS been moved there. Say in a few words that it is done (action none).`,
+      );
+      reply = { ...again, action: moved };
+    } catch {
+      const line = romanUrdu ? 'Theek hai, us waqt kar diya.' : "Done, I've moved it there.";
+      reply = { ...reply, reply: line, reply_voice: romanUrdu ? 'ٹھیک ہے، اس وقت کر دیا۔' : line };
+    }
+  }
+  if (!outcome.ok && outcome.problem) {
+    // Tell the agent what went wrong: it explains, or picks something that works.
+    const failed = reply.action.type;
+    try {
+      reply = tidy(
+        await ask(
+          context,
+          history,
+          said,
+          `Note: your action "${failed}" was NOT done, and it can't be done like that: ${outcome.problem}. Don't offer that again. In one or two short sentences tell them, and suggest one option that works (a free time, if there is one) or ask for what is missing, then wait for their answer: action "none", end_call false. Only if they already chose something else that works, do that instead.`,
+        ),
+      );
+      if (reply.action.type === 'none') {
+        // they have a question to answer now: stay on the line
+        reply = { ...reply, end_call: false };
+        outcome = { ok: true, changed: false };
+      } else {
+        outcome = await run(reply.action);
+      }
+    } catch {
+      // keep the first reply's problem
+    }
+    if (!outcome.ok) {
+      reply = {
+        ...reply,
+        action: { ...reply.action, type: 'none' },
+        end_call: false,
+        reply: romanUrdu ? 'Maaf kijiye, yeh nahi ho saka. Koi aur time bataiye?' : "Sorry, I couldn't do that. Another time?",
+        reply_voice: romanUrdu ? 'معاف کیجیے، یہ نہیں ہو سکا۔ کوئی اور ٹائم بتائیے؟' : "Sorry, I couldn't do that. Another time?",
+      };
+    }
+  }
+
+  const line = outcome.say ?? { text: reply.reply, voice: reply.reply_voice || reply.reply };
+  const { action } = reply;
+  const doneNow = outcome.changed ? actionKey(action, scope) : null;
+  const nextDone = doneNow ? [...done, doneNow] : done;
+  const nextOffered = outcome.changed ? [] : offeredNext;
+  return {
+    heard: reply.heard || (said ?? ''),
+    reply: { ...line, language: languageOf(line.voice) },
+    action: {
+      type: action.type,
+      ok: outcome.ok,
+      block_id: outcome.block_id ?? null,
+      minutes: action.minutes ?? null,
+      date: outcome.date ?? action.date ?? null,
+      time: action.time ?? null,
+    },
+    changed: outcome.changed,
+    pending: nextOffered.length || nextDone.length ? { run_id: '', summary: '', offered: nextOffered, done: nextDone } : null,
+    // the plan is read out next: they get to answer
+    end_call: reply.end_call && action.type !== 'plan',
+  };
 }

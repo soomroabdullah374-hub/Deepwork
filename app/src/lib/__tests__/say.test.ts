@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
-import { closing, opening, sayAt, sayDay, sayIn, sayLength, sayTime } from '../say';
+import { closing, opening, sayAt, sayDay, sayIn, sayLength, sayPlanFor, sayTime, tellPlan } from '../say';
 import type { PhoneAlarm } from '../plan';
 import type { AppState } from '../types';
 import { block, commitment, makeState, TZ } from './fixtures';
@@ -57,6 +57,35 @@ const urdu = (over: Partial<AppState> = {}): AppState => {
   const s = makeState(over);
   return { ...s, profile: { ...s.profile, language: 'ur-Latn' } };
 };
+
+describe('the plan of the day you ask about', () => {
+  const now = at('2026-10-25T17:15');
+  const plan = (date: string | null, state = makeState()) => sayPlanFor(state, date, now).map((l) => l.text).join(' ');
+
+  it('today, tomorrow or a weekday, exactly as it is on the calendar', () => {
+    expect(plan(null)).toBe('You have 1 thing today. At 6 PM, Cloud Data Engineering labs, for 1 hour.');
+    expect(plan('2026-10-26')).toBe('You have 2 things tomorrow. At 2 PM, Training class, until 5 PM. At 8 PM, Finish AI Agent portfolio project, for an hour and a half.');
+    const wed = makeState({ blocks: [block('w', 'commitment', 'Gym', '2026-10-28T07:00', '2026-10-28T08:00')] });
+    expect(plan('2026-10-28', wed)).toBe('You have 1 thing on Wednesday. At 7 AM, Gym, until 8 AM.');
+    const ur = sayPlanFor(urdu({ blocks: wed.blocks }), '2026-10-28', now);
+    expect(both(ur[0])).toEqual(['Budh ko aap ka 1 kaam hai.', 'بدھ کو آپ کا ایک کام ہے۔']);
+    expect(both(ur[1])).toEqual(['Subah 7 baje Gym, subah 8 baje tak.', 'صبح سات بجے Gym، صبح آٹھ بجے تک۔']);
+  });
+
+  it('says so when there is nothing, or when it is too far ahead', () => {
+    expect(plan('2026-10-30')).toBe('You have nothing planned on Friday.');
+    expect(plan(null, makeState({ blocks: [] }))).toBe('There is nothing on your plan for the rest of today.');
+    expect(plan('2026-12-25')).toContain('too far ahead');
+    expect(sayPlanFor(urdu(), '2026-10-30', now)[0].text).toBe('Jumma ko aap ke plan mein abhi kuch nahi hai.');
+    // a day that is over means today
+    expect(plan('2026-10-24')).toBe(plan(null));
+  });
+
+  it('on a call it ends with a question, so you know it is your turn', () => {
+    expect(tellPlan(makeState(), '2026-10-26', now).text).toMatch(/hour and a half\. Would you like to change anything\?$/);
+    expect(tellPlan(urdu(), '2026-10-26', now).tts).toMatch(/اس میں کچھ بدلنا ہے؟$/);
+  });
+});
 
 describe('what DeepWork says when you pick up', () => {
   it('tells the session, when it is, how long, and what comes after', () => {

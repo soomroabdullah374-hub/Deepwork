@@ -51,7 +51,8 @@ begin
 end $$;
 
 -- Marks missed sessions, keeps the 14-day horizon filled, then returns the profile,
--- goals (with plan, rhythm and progress), commitments, reminders still to come, blocks in
+-- goals (with plan, rhythm and progress), commitments (no one-offs of over a month ago),
+-- reminders still to come, blocks in
 -- [p_from, p_to), generator conflicts and the current streak.
 create or replace function app_state(p_from timestamptz, p_to timestamptz,
                                      p_display_name text default '', p_timezone text default null)
@@ -86,7 +87,9 @@ begin
         from goals g where g.user_id = v_uid),
     'commitments', (
       select coalesce(jsonb_agg(to_jsonb(c) - 'user_id' order by c.created_at), '[]')
-        from commitments c where c.user_id = v_uid),
+        from commitments c
+       where c.user_id = v_uid and c.deleted_at is null
+         and (c.one_off_date is null or c.one_off_date > (now() at time zone my_tz())::date - 31)),
     'reminders', (
       select coalesce(jsonb_agg(to_jsonb(r) - 'user_id' order by r.at_time, r.created_at), '[]')
         from reminders r
@@ -371,7 +374,7 @@ begin
             (p ->> 'lead_min')::int, (p ->> 'call_lead_min')::int)
     returning id into v_id;
   else
-    select * into v_old from commitments where id = v_id and user_id = v_uid for update;
+    select * into v_old from commitments where id = v_id and user_id = v_uid and deleted_at is null for update;
     if not found then
       raise exception 'commitment not found' using errcode = 'P0002';
     end if;
@@ -406,10 +409,26 @@ begin
   return jsonb_build_object('commitment_id', v_id);
 end $$;
 
+-- Something planned once goes completely. A weekly series ends today: all its coming times go,
+-- and what was done (or is running) stays in the calendar and in Insights.
 create or replace function delete_commitment(p_id uuid) returns jsonb
-language sql volatile security invoker set search_path = public, pg_temp as $$
-  delete from commitments where id = p_id and user_id = current_uid() returning jsonb_build_object('deleted', id)
-$$;
+language plpgsql volatile security invoker set search_path = public, pg_temp as $$
+declare c commitments;
+begin
+  select * into c from commitments where id = p_id and user_id = require_user() and deleted_at is null for update;
+  if not found then
+    return null;
+  end if;
+  delete from calendar_blocks
+   where commitment_id = c.id
+     and (c.one_off_date is not null or (upper(period) > now() and status not in ('done', 'in_progress')));
+  if exists (select 1 from calendar_blocks where commitment_id = c.id) then
+    update commitments set deleted_at = now() where id = c.id;
+  else
+    delete from commitments where id = c.id;
+  end if;
+  return jsonb_build_object('deleted', c.id);
+end $$;
 
 -- ───────────────────────── reminders ("call me at 5", "every morning tell me my day")
 -- p = {id?, title, about: note|schedule, mode: call|notify, at_time, on_date? | weekdays[], enabled?}
@@ -585,6 +604,37 @@ begin
   if p ? 'key' then
     update calendar_blocks set action_key = left(p ->> 'key', 120) where id = p_id;
   end if;
+  return block_json(b);
+end $$;
+
+-- One more session for a goal, outside its rhythm.
+-- p = {goal_id, starts_at, minutes? (its usual length), lead_min?, call_lead_min?}
+create or replace function add_session(p jsonb) returns jsonb
+language plpgsql volatile security invoker set search_path = public, pg_temp as $$
+declare
+  v_uid   text := require_user();
+  v_start timestamptz := (p ->> 'starts_at')::timestamptz;
+  v_end   timestamptz;
+  g       goals;
+  b       calendar_blocks;
+begin
+  select * into g from goals where id = (p ->> 'goal_id')::uuid and user_id = v_uid;
+  if not found then
+    raise exception 'goal not found' using errcode = 'P0002';
+  end if;
+  v_end := v_start + make_interval(mins => least(480, greatest(5, coalesce(
+             (p ->> 'minutes')::int, (select r.duration_min from schedule_rules r where r.goal_id = g.id), 60))));
+  if v_start is null or v_end <= now() then
+    raise exception 'Pick a time that has not passed yet.' using errcode = '22023';
+  end if;
+  begin
+    insert into calendar_blocks (user_id, kind, goal_id, title, period, lead_min, call_lead_min, created_by)
+    values (v_uid, 'session', g.id, g.title, tstzrange(v_start, v_end, '[)'),
+            (p ->> 'lead_min')::int, (p ->> 'call_lead_min')::int, 'app')
+    returning * into b;
+  exception when exclusion_violation then
+    perform raise_clash(v_start, v_end);
+  end;
   return block_json(b);
 end $$;
 

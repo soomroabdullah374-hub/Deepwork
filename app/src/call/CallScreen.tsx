@@ -17,7 +17,7 @@ import { ApiError } from '../lib/http';
 import { usePulse } from '../lib/motion';
 import type { PhoneAlarm } from '../lib/plan';
 import { useAppState } from '../lib/queries';
-import { opening } from '../lib/say';
+import { NO_PLAN, opening, tellPlan } from '../lib/say';
 import { start } from '../lib/start';
 import { refresh } from '../lib/sync';
 import { fonts, palette, screenPadding } from '../lib/theme';
@@ -177,7 +177,7 @@ export function CallScreen({ alarm }: { alarm: PhoneAlarm }) {
       online: () => online.current,
       show: setView,
       io: {
-        speak: (l) => speakReply({ text: l.text, tts: l.tts, language: lang }, { onPhone: true }).catch(() => undefined),
+        speak: (l) => speakReply({ text: l.text, tts: l.tts, language: l.language ?? lang }, { onPhone: true }).catch(() => undefined),
         hush: stopReply,
         record: () => latest.current.record(),
         send: () => latest.current.send(),
@@ -187,6 +187,11 @@ export function CallScreen({ alarm }: { alarm: PhoneAlarm }) {
             about, block_id: alarm.block_id, reminder_id: alarm.reminder_id, title: about === 'note' ? alarm.title : undefined,
             history, pending, audio: await clipBase64(clip), mime: 'audio/mp4',
           }),
+        plan: (date) => {
+          // the newest copy: something may have changed since the call began
+          const known = queryClient.getQueryData<AppState>(STATE_KEY) ?? plan;
+          return known ? tellPlan(known, date, new Date()) : NO_PLAN[lang];
+        },
         changed: () => {
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
           void fetchPlan();

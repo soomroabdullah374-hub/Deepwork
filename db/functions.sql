@@ -115,7 +115,7 @@ begin
   -- round up to the grid, measured from local midnight
   s := date_bin(v_step, v_from + v_step - interval '1 microsecond',
                 (date_trunc('day', v_from at time zone v_tz)) at time zone v_tz);
-  while s < p_to and n < least(p_limit, 50) loop
+  while s < p_to and n < least(p_limit, 200) loop
     if not in_quiet_hours(s, s + v_dur, v_tz, v_qs, v_qe)
        and not exists (
          select 1 from calendar_blocks b
@@ -168,7 +168,7 @@ begin
   if p_goal is null then
     for r in
       select cm.* from commitments cm
-       where cm.user_id = v_uid and (p_commitment is null or cm.id = p_commitment)
+       where cm.user_id = v_uid and cm.deleted_at is null and (p_commitment is null or cm.id = p_commitment)
        order by cm.created_at, cm.id
     loop
       for d in
@@ -499,7 +499,7 @@ begin
           v_id := v_block.id;
         else
           select * into v_cm from commitments
-           where id = (a ->> 'commitment_id')::uuid and user_id = v_uid for update;
+           where id = (a ->> 'commitment_id')::uuid and user_id = v_uid and deleted_at is null for update;
           if not found then
             raise exception 'commitment not found' using errcode = 'P0002';
           end if;
@@ -507,7 +507,7 @@ begin
             'op', 'restore_commitment', 'row', to_jsonb(v_cm),
             'blocks', (select coalesce(jsonb_agg(to_jsonb(b)), '[]'::jsonb)
                          from calendar_blocks b where b.commitment_id = v_cm.id));
-          delete from commitments where id = v_cm.id;
+          perform delete_commitment(v_cm.id);
           v_id := v_cm.id;
         end if;
 
@@ -655,8 +655,10 @@ begin
            set period = (op ->> 'period')::tstzrange, status = op ->> 'status'
          where id = (op ->> 'id')::uuid and user_id = v_uid;
       when 'restore_commitment' then
-        insert into commitments select * from jsonb_populate_record(null::commitments, op -> 'row');
-        insert into calendar_blocks select * from jsonb_populate_recordset(null::calendar_blocks, op -> 'blocks');
+        insert into commitments select * from jsonb_populate_record(null::commitments, op -> 'row')
+          on conflict (id) do update set deleted_at = null;
+        insert into calendar_blocks select * from jsonb_populate_recordset(null::calendar_blocks, op -> 'blocks')
+          on conflict (id) do nothing;  -- what was done never went away
       when 'restore_reminder' then
         insert into reminders select * from jsonb_populate_record(null::reminders, op -> 'row');
       when 'restore_rule' then

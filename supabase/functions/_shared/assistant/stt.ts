@@ -155,6 +155,9 @@ export function spokenText(segments: WhisperSegment[]): string {
   return kept.map((s) => s.text).join('').trim();
 }
 
+/** Over noise Whisper sometimes recites the words it was told to expect: "Gym, Training class". */
+export const recites = (text: string, prompt: string): boolean => text.includes(',') && plain(prompt).includes(plain(text));
+
 export async function transcribeQuick(
   audio: Uint8Array<ArrayBuffer>,
   opts: { mime?: string; urdu?: boolean; keyterms?: string[] } = {},
@@ -189,7 +192,8 @@ export async function transcribeQuick(
   const segments = out.segments ?? [];
   // how sure Whisper was, per segment (no words), to tune the silence test
   console.log('whisper', segments.map((s) => `${(s.no_speech_prob ?? 0).toFixed(2)}/${(s.avg_logprob ?? 0).toFixed(2)}/${s.text.trim().split(/\s+/).length}w`).join(' '));
-  const text = segments.length ? spokenText(segments) : (out.text ?? '').trim();
+  const spoken = segments.length ? spokenText(segments) : (out.text ?? '').trim();
+  const text = recites(spoken, prompt) ? '' : spoken;
   const kept = segments.filter((s) => text.includes(s.text.trim()));
   const confidence = kept.length ? Math.exp(kept.reduce((sum, s) => sum + (s.avg_logprob ?? 0), 0) / kept.length) : null;
   return { text, language: out.language ?? (opts.urdu ? 'ur' : null), confidence };

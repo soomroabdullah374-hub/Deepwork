@@ -10,6 +10,8 @@ export type ReplyLanguage = AssistantPlan['reply_language'];
 export interface Line {
   text: string;
   tts: string;
+  /** When it is not in the language of the profile (they switched on a call). */
+  language?: 'en' | 'ur-Latn';
 }
 
 /** What the next thing you say is taken as. */

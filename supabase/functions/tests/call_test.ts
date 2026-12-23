@@ -1,36 +1,51 @@
-import { assert, assertEquals, assertStringIncludes } from 'jsr:@std/assert@1';
+import { assert, assertEquals, assertRejects, assertStringIncludes } from 'jsr:@std/assert@1';
 import {
   actionKey,
   askedMove,
-  doneFrom,
-  holdRepeat,
   type CallAction,
   callContext,
+  callItems,
+  type CallReply,
   CallReplySchema,
+  type CallScope,
+  type CallSubject,
   callSystemPrompt,
+  callTurn,
+  callUserMessage,
+  doneFrom,
   holdOffer,
+  holdRepeat,
+  languageOf,
   matchOffered,
   offeredFrom,
   pickFreeTimes,
-  callUserMessage,
   runCallAction,
+  type TurnInput,
 } from '../_shared/assistant/call.ts';
 import { HttpError } from '../_shared/http.ts';
-import type { AppState } from '../_shared/state.ts';
-import { makeState, NOW, S_SUN25 } from './fixtures.ts';
+import type { AppState, Block } from '../_shared/state.ts';
+import { G_AI, G_CLOUD, makeState, NOW, S_MON26, S_SUN25 } from './fixtures.ts';
 
-// The call is about Sunday's Cloud lab at 18:00, 45 minutes after NOW (17:15 Karachi).
-const action = (a: Partial<CallAction>): CallAction => ({ type: 'none', minutes: null, date: null, time: null, title: null, request: null, ...a });
+// NOW is Sunday 25 October 2026, 17:15 in Karachi. On the plan: today 18:00 Cloud labs (1),
+// tomorrow 14:00 Training class (2) and 20:00 AI Agent project (3).
+const action = (a: Partial<CallAction>): CallAction => ({
+  type: 'none', item: null, minutes: null, date: null, time: null, title: null, focus: null, request: null, ...a,
+});
+const reply = (over: Partial<CallReply> = {}): CallReply => ({
+  heard: '', reply: 'Okay.', reply_voice: 'Okay.', asked_date: null, asked_time: null, action: action({}), end_call: false, ...over,
+});
 
 function fakeCallDb(opts: { clash?: boolean; free?: string[] } = {}) {
   const calls: { fn: string; args: Record<string, unknown> }[] = [];
   return {
     calls,
+    /** What was changed, without the lookups. */
+    changes: () => calls.filter((c) => c.fn !== 'free_slots'),
     // deno-lint-ignore require-await
     async rpc<T>(fn: string, args: Record<string, unknown> = {}): Promise<T> {
       calls.push({ fn, args });
       if (fn === 'free_slots') return (opts.free ?? []).map((starts_at) => ({ starts_at })) as T;
-      const busy = (fn === 'block_action' && (args.p_action === 'move' || args.p_action === 'snooze')) || fn === 'save_commitment';
+      const busy = (fn === 'block_action' && (args.p_action === 'move' || args.p_action === 'snooze')) || fn === 'save_commitment' || fn === 'add_session';
       if (opts.clash && busy) {
         throw new HttpError(409, 'clash', 'That time is taken.', {
           with: { title: 'Training class', starts_at: '2026-10-26T09:00:00Z', ends_at: '2026-10-26T12:00:00Z' },
@@ -46,26 +61,80 @@ function fakeCallDb(opts: { clash?: boolean; free?: string[] } = {}) {
   };
 }
 
+const DAY: CallSubject = { about: 'day', block: null, note: null };
+const aboutBlock = (block: Block): CallSubject => ({ about: 'block', block, note: null });
+
 function setup(romanUrdu = false) {
   const state: AppState = makeState();
   if (romanUrdu) state.profile = { ...state.profile, language: 'ur-Latn' };
   const block = state.blocks.find((b) => b.id === S_SUN25)!;
-  return { state, block };
+  const scope: CallScope = { subject: aboutBlock(block), items: callItems(state, NOW, block) };
+  const day: CallScope = { subject: DAY, items: callItems(state, NOW) };
+  return { state, block, scope, day };
 }
 
-Deno.test('the call knows the session, the time left and what else is on', () => {
+Deno.test('the call knows what it is about, the time left and what else is on', () => {
   const { state, block } = setup(true);
-  const c = callContext(state, block, NOW, ['2026-10-25T16:30:00Z']);
+  const c = callContext(state, aboutBlock(block), NOW, ['2026-10-25T16:30:00Z']);
   assertEquals(c.romanUrdu, true);
-  assertEquals(c.session.minutesUntil, 45);
-  assertEquals(c.session.when, 'today 18:00–19:00');
+  assertEquals(c.subject, { item: 1, title: 'Cloud Data Engineering labs', kind: 'session', minutesUntil: 45, why: null });
+  assertEquals(c.plan, [
+    'today 18:00–19:00 Cloud Data Engineering labs (focus session)',
+    'tomorrow 14:00–17:00 Training class',
+    'tomorrow 20:00–21:30 Finish AI Agent portfolio project (focus session)',
+  ]);
+  assertEquals(c.later[0], 'Tue 2026-10-27: 09:00 Write the freelance case study, 14:00 Training class');
   assertEquals(c.freeTimes, ['today 21:30']);
-  assert(!c.around.some((line) => line.includes('Cloud Data Engineering labs')), 'the session itself is not "also on"');
   const prompt = callSystemPrompt(c);
   assertStringIncludes(prompt, 'Roman Urdu');
-  assertStringIncludes(prompt, 'starts in 45 minutes');
+  assertStringIncludes(prompt, 'You called because the focus session "Cloud Data Engineering labs" (item 1) starts in 45 minutes.');
+  assertStringIncludes(prompt, '2. tomorrow 14:00–17:00 Training class');
   assertStringIncludes(prompt, 'Urdu script');
   assertStringIncludes(callSystemPrompt({ ...c, romanUrdu: false }), 'simple, friendly English');
+});
+
+Deno.test('a call about the day, a reminder or nothing has the whole plan too', () => {
+  const { state } = setup();
+  state.reminders = [
+    { id: 'r1', title: 'Take medicine', about: 'note', mode: 'call', at_time: '21:00:00', on_date: null, weekdays: [0, 1, 2, 3, 4, 5, 6], enabled: true, created_by: 'app', created_at: '' },
+    { id: 'r2', title: 'My schedule', about: 'schedule', mode: 'call', at_time: '17:30:00', on_date: '2026-10-26', weekdays: [], enabled: true, created_by: 'app', created_at: '' },
+    { id: 'r3', title: 'Off', about: 'note', mode: 'call', at_time: '08:00:00', on_date: null, weekdays: [1], enabled: false, created_by: 'app', created_at: '' },
+  ] as AppState['reminders'];
+  const day = callSystemPrompt(callContext(state, DAY, NOW, []));
+  assertStringIncludes(day, 'You called to tell them their plan');
+  assertStringIncludes(day, '1. today 18:00–19:00 Cloud Data Engineering labs (focus session)');
+  assertStringIncludes(day, 'Calls and reminders they already set: every day 21:00 "Take medicine"; tomorrow 17:30 their plan.');
+  assertStringIncludes(day, 'ask if there is anything else');
+  const note = callSystemPrompt(callContext(state, { about: 'note', block: null, note: 'Call the doctor' }, NOW, []));
+  assertStringIncludes(note, 'asked you to remind them: "Call the doctor"');
+  assertStringIncludes(note, 'end the call warmly');
+  assertStringIncludes(callSystemPrompt(callContext(state, { about: 'test', block: null, note: null }, NOW, [])), 'to try out how your calls work');
+  // an empty calendar is fine as well
+  assertStringIncludes(callSystemPrompt(callContext({ ...state, blocks: [], goals: [], reminders: [] }, DAY, NOW, [])), 'Their plan for today and tomorrow: nothing.');
+});
+
+Deno.test('what they missed today can be named, what is over or far off is not in the list', () => {
+  const { state, block } = setup();
+  const missed = { ...block, id: 'missed', title: 'Morning reading', status: 'missed' as const, starts_at: '2026-10-25T04:00:00Z', ends_at: '2026-10-25T05:00:00Z' };
+  const done = { ...missed, id: 'done', title: 'Walk', status: 'done' as const };
+  const running = { ...missed, id: 'running', title: 'Reading', status: 'in_progress' as const, starts_at: '2026-10-25T12:00:00Z', ends_at: '2026-10-25T12:45:00Z' };
+  state.blocks = [...state.blocks, missed, done, running];
+  const c = callContext(state, DAY, NOW, []);
+  assertEquals(c.plan.slice(0, 3), [
+    'today 09:00–10:00 Morning reading (focus session, missed)',
+    'today 17:00–17:45 Reading (focus session, running now)',
+    'today 18:00–19:00 Cloud Data Engineering labs (focus session)',
+  ]);
+  // what the call is about is always in it, also when it is over
+  assert(callItems(state, NOW, done).includes(done));
+});
+
+Deno.test('names they keep private are not spoken', () => {
+  const { state, block } = setup();
+  state.profile = { ...state.profile, hide_titles: true };
+  const prompt = callSystemPrompt(callContext(state, aboutBlock(block), NOW, []));
+  assertStringIncludes(prompt, 'never say one aloud');
+  assertStringIncludes(prompt, '"your focus session" (item 1)');
 });
 
 Deno.test('the first turn opens the call; later turns carry the whole call', () => {
@@ -80,37 +149,59 @@ Deno.test('model output is normalised, not thrown away', () => {
   const r = CallReplySchema.parse({
     heard: 'das minute baad',
     reply: '  Theek hai, das minute baad.  ',
-    action: { type: 'later', minutes: 10, date: null, time: '8:30', request: null },
+    action: { type: 'later', item: '2', minutes: 10, date: null, time: '8:30', request: null },
     end_call: 'yes',
   });
   assertEquals(r.reply, 'Theek hai, das minute baad.');
   assertEquals(r.action.type, 'none');
+  assertEquals(r.action.item, null);
   assertEquals(r.action.time, '08:30');
   assertEquals(r.end_call, false);
   assertEquals(r.reply_voice, '');
 });
 
-Deno.test('start, later, skip and done go straight to the session', async () => {
-  const { state, block } = setup();
+Deno.test('start, later, skip and done go straight to what the call is about', async () => {
+  const { state, block, scope } = setup();
   for (const [a, expected] of [
     [action({ type: 'start' }), { p_action: 'start', p: {} }],
     [action({ type: 'snooze', minutes: 200 }), { p_action: 'snooze', p: { minutes: 120 } }],
     [action({ type: 'snooze' }), { p_action: 'snooze', p: { minutes: 10 } }],
-    [action({ type: 'skip' }), { p_action: 'skip', p: { reason: 'Skipped on the reminder call' } }],
+    [action({ type: 'skip' }), { p_action: 'skip', p: {} }],
+    [action({ type: 'skip', request: 'Not feeling well' }), { p_action: 'skip', p: { reason: 'Not feeling well' } }],
     [action({ type: 'done' }), { p_action: 'finish', p: {} }],
   ] as const) {
     const db = fakeCallDb();
-    const out = await runCallAction(a, { db, state, block, now: NOW });
-    assertEquals(out.ok, true);
-    assertEquals(out.changed, true);
+    const out = await runCallAction(a, { db, state, now: NOW, ...scope });
+    assertEquals(out, { ok: true, changed: true, block_id: block.id });
     assertEquals(db.calls, [{ fn: 'block_action', args: { p_id: block.id, ...expected } }]);
   }
 });
 
-Deno.test('another time is local time; a taken time comes back as a problem to explain', async () => {
-  const { state, block } = setup();
+Deno.test('anything on the plan can be named by its number', async () => {
+  const { state, scope, day } = setup();
+  const training = day.items[1];
+  assertEquals([training.title, day.items[2].id], ['Training class', S_MON26]);
   const db = fakeCallDb();
-  const out = await runCallAction(action({ type: 'move', date: '2026-10-25', time: '21:30' }), { db, state, block, now: NOW });
+  assertEquals(await runCallAction(action({ type: 'skip', item: 2 }), { db, state, now: NOW, ...scope }), { ok: true, changed: true, block_id: training.id });
+  await runCallAction(action({ type: 'snooze', item: 3, minutes: 30 }), { db, state, now: NOW, ...day });
+  assertEquals(db.calls.map((c) => [c.args.p_id, c.args.p_action]), [[training.id, 'skip'], [S_MON26, 'snooze']]);
+
+  // a class has no timer: starting it is fine and changes nothing
+  const none = fakeCallDb();
+  assertEquals(await runCallAction(action({ type: 'start', item: 2 }), { db: none, state, now: NOW, ...day }), { ok: true, changed: false, block_id: training.id });
+  // on a call about the day it has to be clear which one is meant
+  for (const item of [null, 9]) {
+    const out = await runCallAction(action({ type: 'skip', item }), { db: none, state, now: NOW, ...day });
+    assertEquals(out.ok, false);
+    assertStringIncludes(out.problem!, 'which item');
+  }
+  assertEquals(none.calls, []);
+});
+
+Deno.test('another time is local time; a taken time comes back as a problem to explain', async () => {
+  const { state, block, scope } = setup();
+  const db = fakeCallDb();
+  const out = await runCallAction(action({ type: 'move', date: '2026-10-25', time: '21:30' }), { db, state, now: NOW, ...scope });
   assertEquals(out.ok, true);
   assertEquals(db.calls[0].args, { p_id: block.id, p_action: 'move', p: { starts_at: '2026-10-25T16:30:00.000Z' } });
 
@@ -119,7 +210,7 @@ Deno.test('another time is local time; a taken time comes back as a problem to e
     clash: true,
     free: ['2026-10-26T03:00:00Z', '2026-10-26T04:00:00Z', '2026-10-26T06:00:00Z', '2026-10-26T07:00:00Z'],
   });
-  const clash = await runCallAction(action({ type: 'move', date: '2026-10-26', time: '10:00' }), { db: busy, state, block, now: NOW });
+  const clash = await runCallAction(action({ type: 'move', date: '2026-10-26', time: '10:00' }), { db: busy, state, now: NOW, ...scope });
   assertEquals(clash.ok, false);
   assertEquals(clash.changed, false);
   assertEquals(clash.problem, 'that time is taken by Training class (tomorrow 14:00–17:00); free near then: tomorrow 09:00, tomorrow 11:00');
@@ -128,18 +219,19 @@ Deno.test('another time is local time; a taken time comes back as a problem to e
   assertEquals([asked.p_duration_min, asked.p_ignore, asked.p_step_min], [60, block.id, 15]);
 
   // nothing free nearby: just the clash
-  const full = await runCallAction(action({ type: 'move', date: '2026-10-26', time: '10:00' }), { db: fakeCallDb({ clash: true }), state, block, now: NOW });
+  const full = await runCallAction(action({ type: 'move', date: '2026-10-26', time: '10:00' }), { db: fakeCallDb({ clash: true }), state, now: NOW, ...scope });
   assertEquals(full.problem, 'that time is taken by Training class (tomorrow 14:00–17:00)');
 
-  const missing = await runCallAction(action({ type: 'move', date: '2026-10-26' }), { db, state, block, now: NOW });
+  const missing = await runCallAction(action({ type: 'move', date: '2026-10-26' }), { db, state, now: NOW, ...scope });
   assertEquals(missing.ok, false);
 });
 
 Deno.test('a session that is already done is not started again', async () => {
   const { state, block } = setup();
+  const over = { ...block, status: 'done' as const };
   const db = fakeCallDb();
-  const out = await runCallAction(action({ type: 'start' }), { db, state, block: { ...block, status: 'done' }, now: NOW });
-  assertEquals(out, { ok: true, changed: false });
+  const out = await runCallAction(action({ type: 'start' }), { db, state, now: NOW, subject: aboutBlock(over), items: [over] });
+  assertEquals(out, { ok: true, changed: false, block_id: block.id });
   assertEquals(db.calls.length, 0);
 });
 
@@ -166,21 +258,23 @@ Deno.test('free times on offer: the soonest an hour apart, and the one nearest t
   // every 15 minutes free: an hour apart, not 21:30, 21:45, 22:00
   const quarterHours = ['2026-10-25T16:30:00Z', '2026-10-25T16:45:00Z', '2026-10-25T17:00:00Z', '2026-10-25T17:30:00Z', '2026-10-26T02:00:00Z'];
   assertEquals(pickFreeTimes(quarterHours, block), ['2026-10-25T16:30:00Z', '2026-10-25T17:30:00Z', '2026-10-26T02:00:00Z']);
+  // a call that is not about one thing: just the soonest
+  assertEquals(pickFreeTimes(spread, null), spread.slice(0, 3));
 });
 
-Deno.test('adding something once is saved straight away as a one-off commitment', async () => {
-  const { state, block } = setup();
+Deno.test('adding something once is saved straight away', async () => {
+  const { state, scope } = setup();
   const db = fakeCallDb();
   const gym = action({ type: 'add', title: 'Gym', date: '2026-10-26', time: '19:00', minutes: null });
-  assertEquals(await runCallAction(gym, { db, state, block, now: NOW }), { ok: true, changed: true });
+  assertEquals(await runCallAction(gym, { db, state, now: NOW, ...scope }), { ok: true, changed: true });
   assertEquals(db.calls, [{
     fn: 'save_commitment',
-    args: { p: { title: 'Gym', weekdays: [], start_time: '19:00', duration_min: 60, one_off_date: '2026-10-26', starts_on: null } },
+    args: { p: { title: 'Gym', focus: false, weekdays: [], start_time: '19:00', duration_min: 60, one_off_date: '2026-10-26', starts_on: null } },
   }]);
 
   // a taken time: what is in the way, and the free times either side for that length
   const busy = fakeCallDb({ clash: true, free: ['2026-10-26T08:00:00Z', '2026-10-26T12:30:00Z', '2026-10-26T15:00:00Z'] });
-  const out = await runCallAction(action({ ...gym, minutes: 45 }), { db: busy, state, block, now: NOW });
+  const out = await runCallAction(action({ ...gym, minutes: 45 }), { db: busy, state, now: NOW, ...scope });
   assertEquals(out.ok, false);
   assertEquals(out.problem, 'that time is taken by Training class (tomorrow 14:00–17:00); free near then: tomorrow 17:30, tomorrow 20:00');
   const asked = busy.calls.find((c) => c.fn === 'free_slots')!.args;
@@ -189,23 +283,83 @@ Deno.test('adding something once is saved straight away as a one-off commitment'
   // nothing is saved without a title, a day and a time, or in the past
   for (const bad of [{ title: null }, { date: null }, { time: '16:00', date: '2026-10-25' }]) {
     const none = fakeCallDb();
-    const r = await runCallAction(action({ ...gym, ...bad }), { db: none, state, block, now: NOW });
+    const r = await runCallAction(action({ ...gym, ...bad }), { db: none, state, now: NOW, ...scope });
     assertEquals(r.ok, false);
     assertEquals(none.calls.length, 0);
   }
 });
 
+Deno.test('study gets a timer, and one more session for a goal counts for that goal', async () => {
+  const { state, day } = setup();
+  const run = async (a: Partial<CallAction>) => {
+    const db = fakeCallDb();
+    await runCallAction(action({ type: 'add', date: '2026-10-26', time: '10:00', ...a }), { db, state, now: NOW, ...day });
+    return db.calls[0];
+  };
+  const study = await run({ title: 'Read chapter 3', focus: true, minutes: 45 });
+  assertEquals([study.fn, (study.args.p as Record<string, unknown>).focus], ['save_commitment', true]);
+  // the goal's own name, or a clear part of it for deep work; the goal's usual length
+  const named = await run({ title: 'finish ai agent portfolio project' });
+  assertEquals(named, { fn: 'add_session', args: { p: { goal_id: G_AI, starts_at: '2026-10-26T05:00:00.000Z', minutes: 90 } } });
+  const part = await run({ title: 'Cloud data engineering', focus: true, minutes: 30 });
+  assertEquals(part.args, { p: { goal_id: G_CLOUD, starts_at: '2026-10-26T05:00:00.000Z', minutes: 30 } });
+  // but a class that merely shares a word is a commitment
+  assertEquals((await run({ title: 'Portfolio review with Ali' })).fn, 'save_commitment');
+});
+
+Deno.test('"call me at 5" sets a call and takes no time on the calendar', async () => {
+  const { state, scope, day } = setup();
+  const remind = async (a: Partial<CallAction>, on: CallScope = day, now = NOW) => {
+    const db = fakeCallDb();
+    const out = await runCallAction(action({ type: 'remind', ...a }), { db, state, now, ...on });
+    return { out, p: db.calls[0]?.args.p as Record<string, unknown> | undefined, fn: db.calls[0]?.fn };
+  };
+  // it is 17:15: "at 7" is today, "at 5" is tomorrow, and a named day stands
+  const seven = await remind({ title: 'Call the doctor', time: '19:00' });
+  assertEquals(seven.fn, 'save_reminder');
+  assertEquals(seven.out, { ok: true, changed: true });
+  assertEquals(seven.p, { title: 'Call the doctor', about: 'note', mode: 'call', on_date: '2026-10-25', at_time: '19:00', weekdays: [] });
+  assertEquals((await remind({ title: 'Medicine', time: '17:00' })).p!.on_date, '2026-10-26');
+  assertEquals((await remind({ title: 'Medicine', date: '2026-10-28', time: '17:00' })).p!.on_date, '2026-10-28');
+  // for nothing in particular: DeepWork tells the plan then, like a schedule call set in the app
+  const plan = await remind({ time: '20:00' });
+  assertEquals([plan.p!.about, plan.p!.title], ['schedule', 'My schedule']);
+  // "in 20 minutes": never a minute early
+  const soon = await remind({ minutes: 20 }, scope, new Date('2026-10-25T12:15:20Z'));
+  assertEquals([soon.p!.on_date, soon.p!.at_time], ['2026-10-25', '17:36']);
+  // over midnight
+  assertEquals((await remind({ minutes: 60 }, day, new Date('2026-10-25T18:30:00Z'))).p!.on_date, '2026-10-26');
+  // "again in 10 minutes" on a call about their own reminder is about the same thing
+  const again = await remind({ minutes: 10 }, { subject: { about: 'note', block: null, note: 'Take medicine' }, items: [] });
+  assertEquals([again.p!.about, again.p!.title], ['note', 'Take medicine']);
+  // no time, or a time that is over
+  assertStringIncludes((await remind({ title: 'x' })).out.problem!, 'missing');
+  assertStringIncludes((await remind({ title: 'x', date: '2026-10-25', time: '09:00' })).out.problem!, 'passed');
+});
+
+Deno.test('asked for the plan, the app gets the day to read out', async () => {
+  const { state, day } = setup();
+  const db = fakeCallDb();
+  assertEquals(await runCallAction(action({ type: 'plan', date: '2026-10-26' }), { db, state, now: NOW, ...day }), { ok: true, changed: false, date: '2026-10-26' });
+  assertEquals((await runCallAction(action({ type: 'plan' }), { db, state, now: NOW, ...day })).date, '2026-10-25');
+  assertEquals(db.calls, []);
+});
+
 Deno.test('a reply that offers something waits for the yes', () => {
-  const reply = (text: string, type: CallAction['type']) =>
-    CallReplySchema.parse({ heard: '', reply: text, reply_voice: '', action: action({ type, date: '2026-10-26', time: '20:45' }), end_call: true });
-  const held = holdOffer(reply('Kal 7 baje gym hai, 8:45 baje free hai, kya 8:45 par kar dein?', 'move'));
-  assertEquals([held.action.type, held.end_call], ['none', false]);
-  assertEquals(holdOffer(reply('Shall I move it to 8:45 tonight?', 'move')).action.type, 'none');
-  assertEquals(holdOffer(reply('Gym add kar doon?', 'add')).action.type, 'none');
+  const held = (text: string, type: CallAction['type']) =>
+    holdOffer(CallReplySchema.parse({ heard: '', reply: text, reply_voice: '', action: action({ type, date: '2026-10-26', time: '20:45' }), end_call: true }));
+  const offer = held('Kal 7 baje gym hai, 8:45 baje free hai, kya 8:45 par kar dein?', 'move');
+  assertEquals([offer.action.type, offer.end_call], ['none', false]);
+  assertEquals(held('Shall I move it to 8:45 tonight?', 'move').action.type, 'none');
+  assertEquals(held('Gym add kar doon?', 'add').action.type, 'none');
+  assertEquals(held('5 baje call karun?', 'remind').action.type, 'none');
+  assertEquals(held('Kal 7 baje rakh doon?', 'add').action.type, 'none');
   // done and said so: it stays done, even with a question after it
-  assertEquals(holdOffer(reply('Theek hai, kal shaam 8 baje kar diya.', 'move')).action.type, 'move');
-  assertEquals(holdOffer(reply('Theek hai, das minute baad kar diya. Aur kuch?', 'snooze')).action.type, 'snooze');
-  assertEquals(holdOffer(reply('Theek hai, kal 8 baje kar lete hain.', 'move')).action.type, 'move');
+  assertEquals(held('Theek hai, kal shaam 8 baje kar diya.', 'move').action.type, 'move');
+  assertEquals(held('Theek hai, das minute baad kar diya. Aur kuch?', 'snooze').action.type, 'snooze');
+  assertEquals(held('Theek hai, kal 8 baje kar lete hain.', 'move').action.type, 'move');
+  assertEquals(held('Theek hai, 5 baje call karunga. Aur kuch?', 'remind').action.type, 'remind');
+  assertEquals(held('Okay, I will call you at 5. Anything else?', 'remind').action.type, 'remind');
 });
 
 Deno.test('"aath baje" after offering 6 or 8 pm tomorrow is the 8 pm that was offered', () => {
@@ -214,7 +368,7 @@ Deno.test('"aath baje" after offering 6 or 8 pm tomorrow is the 8 pm that was of
   assertEquals(offeredFrom(null), []);
   assertEquals(offeredFrom({ run_id: 'x' }), []);
 
-  const move = (date: string, time: string) => action({ type: 'move', date, time });
+  const move = (date: string, time: string) => action({ type: 'move', item: 2, date, time });
   // the model put today, or the morning: the 8 o'clock on offer is tomorrow evening
   assertEquals(matchOffered(move('2026-10-25', '20:00'), offered, 'Theek hai, aath baje kar do'), move('2026-10-26', '20:00'));
   assertEquals(matchOffered(move('2026-10-26', '08:00'), offered, 'aath baje'), move('2026-10-26', '20:00'));
@@ -231,55 +385,171 @@ Deno.test('"aath baje" after offering 6 or 8 pm tomorrow is the 8 pm that was of
 
 Deno.test('the times just offered are in the prompt', () => {
   const { state, block } = setup(true);
-  const c = callContext(state, block, NOW, [], ['2026-10-26T18:00', '2026-10-26T20:00']);
+  const c = callContext(state, aboutBlock(block), NOW, [], ['2026-10-26T18:00', '2026-10-26T20:00']);
   assertEquals(c.offered, ['tomorrow 18:00', 'tomorrow 20:00']);
   assertStringIncludes(callSystemPrompt(c), 'You just offered: tomorrow 18:00, tomorrow 20:00.');
   assert(!callSystemPrompt({ ...c, offered: [] }).includes('You just offered'));
 });
 
 Deno.test('a time they asked for is checked by the app, not judged by the agent', () => {
-  const reply = (over: Record<string, unknown>) =>
+  const { scope, day } = setup();
+  const said = (over: Record<string, unknown>) =>
     CallReplySchema.parse({ heard: '', reply: '8 baje free nahi, 9 baje?', reply_voice: '', action: action({}), end_call: false, ...over });
   // the agent wrongly thought 8 pm was taken: the app tries it
-  assertEquals(askedMove(reply({ asked_date: '2026-10-26', asked_time: '20:00' }), [], 'kal aath baje kar do'), action({ type: 'move', date: '2026-10-26', time: '20:00' }));
-  // a bare "aath baje" after offering 6 or 8 pm tomorrow is the 8 pm offered
   assertEquals(
-    askedMove(reply({ asked_date: '2026-10-25', asked_time: '8:00' }), ['2026-10-26T18:00', '2026-10-26T20:00'], 'aath baje kar do'),
+    askedMove(said({ asked_date: '2026-10-26', asked_time: '20:00' }), [], 'kal aath baje kar do', scope),
     action({ type: 'move', date: '2026-10-26', time: '20:00' }),
   );
+  // a bare "aath baje" after offering 6 or 8 pm tomorrow is the 8 pm offered
+  assertEquals(
+    askedMove(said({ asked_date: '2026-10-25', asked_time: '8:00' }), ['2026-10-26T18:00', '2026-10-26T20:00'], 'aath baje kar do', scope),
+    action({ type: 'move', date: '2026-10-26', time: '20:00' }),
+  );
+  // about the day it needs the item; a call at a time is not a move
+  const eight = { asked_date: '2026-10-26', asked_time: '20:00' };
+  assertEquals(askedMove(said(eight), [], 'kal aath baje kar do', day), null);
+  assertEquals(askedMove(said({ ...eight, action: action({ item: 2 }) }), [], 'class aath baje kar do', day)?.item, 2);
+  assertEquals(askedMove(said(eight), [], 'kal aath baje mujhe phir call karna', scope), null);
+  assertEquals(askedMove(said(eight), [], 'yaad dilana kal aath baje', scope), null);
   // nothing asked, or the agent already acted: nothing to check
-  assertEquals(askedMove(reply({}), [], 'theek hai'), null);
-  assertEquals(askedMove(reply({ asked_date: '2026-10-26', asked_time: null }), [], 'kal'), null);
-  assertEquals(askedMove(reply({ asked_date: '2026-10-26', asked_time: '20:00', action: action({ type: 'move', date: '2026-10-26', time: '20:00' }) }), [], 'x'), null);
+  assertEquals(askedMove(said({}), [], 'theek hai', scope), null);
+  assertEquals(askedMove(said({ asked_date: '2026-10-26', asked_time: null }), [], 'kal', scope), null);
+  assertEquals(askedMove(said({ ...eight, action: action({ type: 'move', date: '2026-10-26', time: '20:00' }) }), [], 'x', scope), null);
   // what the model reports is cleaned like the rest of its answer
-  assertEquals(reply({ asked_date: 'tomorrow', asked_time: '8' }).asked_date, null);
-  assertEquals(reply({ asked_time: '8:30' }).asked_time, '08:30');
+  assertEquals(said({ asked_date: 'tomorrow', asked_time: '8' }).asked_date, null);
+  assertEquals(said({ asked_time: '8:30' }).asked_time, '08:30');
 });
 
 Deno.test('an English call gets English examples, a Roman Urdu call Roman Urdu ones', () => {
-  const { state, block } = setup();
-  const english = callSystemPrompt(callContext(state, block, NOW, [], ['2026-10-26T20:00']));
-  assertEquals(english.match(/\b(theek hai|kar diya|kar doon|baje|subah|shaam|haan|dekhta|pehla wala)\b/gi), null);
-  assertStringIncludes(english, 'Shall I move it to 8?');
-  const urdu = callSystemPrompt(callContext(setup(true).state, block, NOW, [], ['2026-10-26T20:00']));
-  assertStringIncludes(urdu, 'Theek hai, session 10 minute baad kar diya');
-  assertStringIncludes(urdu, 'subah ya shaam?');
+  const urduWords = /\b(theek hai|kar diya|kar doon|baje|subah|shaam|haan|dekhta|pehla wala|suniye|aur kuch)\b/gi;
+  for (const about of ['block', 'day'] as const) {
+    const { state, block } = setup();
+    const on = about === 'day' ? DAY : aboutBlock(block);
+    const english = callSystemPrompt(callContext(state, on, NOW, [], ['2026-10-26T20:00']));
+    assertEquals(english.match(urduWords), null);
+    assertStringIncludes(english, 'Shall I move it to 8?');
+    const urdu = callSystemPrompt(callContext(setup(true).state, on, NOW, [], ['2026-10-26T20:00']));
+    assertStringIncludes(urdu, 'Theek hai, session 10 minute baad kar diya');
+    assertStringIncludes(urdu, 'subah ya shaam?');
+  }
 });
 
 Deno.test('nothing is done twice in one call because they said "theek hai"', () => {
-  const done = doneFrom({ run_id: '', summary: '', offered: [], done: ['snooze', 'add@gym@2026-10-26T19:00', 7] });
-  assertEquals(done, ['snooze', 'add@gym@2026-10-26T19:00']);
+  const { block, scope, day } = setup();
+  const done = doneFrom({ run_id: '', summary: '', offered: [], done: [`snooze@${block.id}`, 'add@gym@2026-10-26T19:00', 7] });
+  assertEquals(done, [`snooze@${block.id}`, 'add@gym@2026-10-26T19:00']);
   assertEquals(doneFrom(null), []);
   const snooze = action({ type: 'snooze', minutes: 10 });
-  assertEquals(holdRepeat(snooze, done, 'Theek hai').type, 'none');
-  assertEquals(holdRepeat(snooze, done, 'theek hai, kar do').type, 'none');
-  // but more time is more time
-  assertEquals(holdRepeat(snooze, done, 'aur das minute de do').type, 'snooze');
-  assertEquals(holdRepeat(snooze, done, 'give me 10 more minutes').type, 'snooze');
+  assertEquals(holdRepeat(snooze, done, 'Theek hai', scope).type, 'none');
+  assertEquals(holdRepeat(snooze, done, 'theek hai, kar do', scope).type, 'none');
+  assertEquals(holdRepeat({ ...snooze, item: 1 }, done, 'theek hai', day).type, 'none');
+  // but more time is more time, and another item is another change
+  assertEquals(holdRepeat(snooze, done, 'aur das minute de do', scope).type, 'snooze');
+  assertEquals(holdRepeat(snooze, done, 'give me 10 more minutes', scope).type, 'snooze');
+  assertEquals(holdRepeat({ ...snooze, item: 2 }, done, 'class bhi', scope).type, 'snooze');
   // the same gym again is held; a different change goes ahead
   const gym = action({ type: 'add', title: 'Gym', date: '2026-10-26', time: '19:00' });
-  assertEquals(actionKey(gym), 'add@gym@2026-10-26T19:00');
-  assertEquals(holdRepeat(gym, done, 'haan').type, 'none');
-  assertEquals(holdRepeat(action({ type: 'move', date: '2026-10-26', time: '20:00' }), done, 'haan').type, 'move');
-  assertEquals(holdRepeat(action({ type: 'start' }), [], 'haan').type, 'start');
+  assertEquals(actionKey(gym, scope), 'add@gym@2026-10-26T19:00');
+  assertEquals(holdRepeat(gym, done, 'haan', scope).type, 'none');
+  assertEquals(holdRepeat(action({ type: 'move', date: '2026-10-26', time: '20:00' }), done, 'haan', scope).type, 'move');
+  assertEquals(holdRepeat(action({ type: 'start' }), [], 'haan', scope).type, 'start');
+  const call = action({ type: 'remind', title: 'Medicine', time: '20:00' });
+  assertEquals(holdRepeat(call, [actionKey(call, day)!], 'theek hai', day).type, 'none');
+});
+
+Deno.test('the voice follows the language of the line', () => {
+  assertEquals(languageOf('ٹھیک ہے، کل شام۔'), 'ur-Latn');
+  assertEquals(languageOf('Theek hai, kal shaam 8 baje kar diya.'), 'ur-Latn');
+  assertEquals(languageOf('Okay, the session is now at 9:06.'), 'en');
+});
+
+// ───────────────────────── whole turns, with an agent that says what it is told
+
+function turn(input: Partial<TurnInput> & { said?: string | null }, answers: (Partial<CallReply> | Error)[], romanUrdu = false) {
+  const { state, block } = setup(romanUrdu);
+  const db = fakeCallDb();
+  const notes: (string | undefined)[] = [];
+  const ask: Parameters<typeof callTurn>[1] = (_context, _history, _said, note) => {
+    notes.push(note);
+    const next = answers.shift();
+    if (!next) throw new Error('asked too often');
+    return next instanceof Error ? Promise.reject(next) : Promise.resolve(reply(next));
+  };
+  const full: TurnInput = { db, state, now: NOW, subject: aboutBlock(block), history: [], said: 'haan', pending: null, readsPlan: true, ...input };
+  return { db, notes, run: () => callTurn(full, ask) };
+}
+
+Deno.test('a turn: said, done, and remembered', async () => {
+  const t = turn({ said: 'das minute baad' }, [{
+    heard: 'das minute baad', reply: 'Theek hai, session 10 minute baad kar diya.', reply_voice: 'ٹھیک ہے، سیشن دس منٹ بعد کر دیا۔',
+    action: action({ type: 'snooze', minutes: 10 }), end_call: true,
+  }], true);
+  assertEquals(await t.run(), {
+    heard: 'das minute baad',
+    reply: { text: 'Theek hai, session 10 minute baad kar diya.', voice: 'ٹھیک ہے، سیشن دس منٹ بعد کر دیا۔', language: 'ur-Latn' },
+    action: { type: 'snooze', ok: true, block_id: S_SUN25, minutes: 10, date: null, time: null },
+    changed: true,
+    pending: { run_id: '', summary: '', offered: [], done: [`snooze@${S_SUN25}`] },
+    end_call: true,
+  });
+});
+
+Deno.test('a turn: "that is taken", says the agent, but the app checks and it was free', async () => {
+  const t = turn({ said: 'move it to nine' }, [
+    { reply: 'Nine is taken, how about ten?', asked_date: '2026-10-25', asked_time: '21:00' },
+    { reply: 'Done, it is at nine now.', end_call: true },
+  ]);
+  const out = await t.run();
+  assertEquals(out.reply.text, 'Done, it is at nine now.');
+  assertEquals([out.action?.type, out.action?.time, out.changed], ['move', '21:00', true]);
+  assertStringIncludes(t.notes[1]!, 'HAS been moved');
+  assertEquals(t.db.changes().map((c) => c.args.p_action), ['move']);
+});
+
+Deno.test('a turn: a taken time is explained, and the free ones near it are remembered', async () => {
+  const db = fakeCallDb({ clash: true, free: ['2026-10-26T08:00:00Z', '2026-10-26T12:30:00Z'] });
+  const t = turn({ db, said: 'move it to three tomorrow' }, [
+    { reply: 'Okay, moved.', action: action({ type: 'move', date: '2026-10-26', time: '15:00' }), end_call: true },
+    { reply: 'Your class is then. Is half past five okay?', end_call: true },
+  ]);
+  const out = await t.run();
+  assertEquals(out.reply.text, 'Your class is then. Is half past five okay?');
+  assertEquals([out.action?.type, out.changed, out.end_call], ['none', false, false]);
+  assertEquals(out.pending?.offered, ['2026-10-26T13:00', '2026-10-26T17:30']);
+  assertStringIncludes(t.notes[1]!, 'taken by Training class');
+});
+
+Deno.test('a turn: when explaining fails too, it says sorry and stays on the line', async () => {
+  const t = turn({ db: fakeCallDb({ clash: true }), said: 'kal teen baje' }, [
+    { action: action({ type: 'move', date: '2026-10-26', time: '15:00' }), end_call: true },
+    new HttpError(502, 'ai_failed', 'no'),
+  ], true);
+  const out = await t.run();
+  assertEquals([out.reply.text, out.reply.language], ['Maaf kijiye, yeh nahi ho saka. Koi aur time bataiye?', 'ur-Latn']);
+  assertEquals([out.action?.type, out.changed, out.end_call], ['none', false, false]);
+});
+
+Deno.test('a turn: the plan is read out by the app, and the call goes on after it', async () => {
+  const asked = { reply: 'Sure, here it is.', reply_voice: 'Sure, here it is.', action: action({ type: 'plan', date: '2026-10-26' }), end_call: true };
+  const out = await turn({ subject: DAY, said: 'what is on tomorrow' }, [asked]).run();
+  assertEquals([out.action?.type, out.action?.date, out.end_call, out.changed], ['plan', '2026-10-26', false, false]);
+  // an older app can't: the agent's words have to do
+  assertEquals((await turn({ readsPlan: false, said: 'what is on tomorrow' }, [asked]).run()).action?.type, 'none');
+});
+
+Deno.test('a turn: no AI is an error for the new app (it has buttons), a goodbye for the old one', async () => {
+  const down = () => new HttpError(502, 'ai_failed', 'The call agent could not answer.');
+  await assertRejects(() => turn({}, [down()]).run(), HttpError);
+  const old = await turn({ readsPlan: false }, [down()]).run();
+  assertEquals([old.end_call, old.changed], [true, false]);
+  await assertRejects(() => turn({ readsPlan: false }, [new HttpError(503, 'ai_not_configured', 'no key')]).run(), HttpError);
+});
+
+Deno.test('a turn: "theek hai" after a change does not do it again', async () => {
+  const pending = { run_id: '', summary: '', offered: [], done: [`snooze@${S_SUN25}`] };
+  const t = turn({ said: 'theek hai', pending }, [{ reply: 'Okay, bye.', action: action({ type: 'snooze', minutes: 10 }), end_call: true }]);
+  const out = await t.run();
+  assertEquals([out.action?.type, out.changed, out.end_call], ['none', false, true]);
+  assertEquals(out.pending?.done, pending.done);
+  assertEquals(t.db.changes(), []);
 });

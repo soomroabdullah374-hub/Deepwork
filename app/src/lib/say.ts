@@ -24,7 +24,7 @@ const same = (text: string): Line => ({ text, tts: text });
 
 /** Fills `{name}` in both copies of a sentence. */
 function fill(text: string, tts: string, parts: Record<string, Line | string> = {}): Line {
-  const put = (sentence: string, side: keyof Line) =>
+  const put = (sentence: string, side: 'text' | 'tts') =>
     sentence.replace(/\{(\w+)\}/g, (_, key: string) => {
       const part = parts[key] ?? '';
       return typeof part === 'string' ? part : part[side];
@@ -203,24 +203,16 @@ function aboutBlock(state: AppState, block: Block, now: Date): Line[] {
   return lines;
 }
 
-/** The day as it is read out: every item with its time and how long. */
-export function sayDayPlan(state: AppState, now: Date): Line[] {
+/** Those items, read out one by one with their time and how long. */
+function readOut(state: AppState, items: Block[], day: Line, now: Date): Line[] {
   const { profile } = state;
   const language = profile.language;
   const urdu = language === 'ur-Latn';
   const tz = profile.timezone;
-  const { items, today } = dayToTell(state, now);
-  if (!items.length) {
-    return [today
-      ? urdu ? { text: 'Aaj ab aap ke plan mein kuch nahi hai.', tts: 'آج اب آپ کے پلان میں کچھ نہیں ہے۔' } : same('There is nothing on your plan for the rest of today.')
-      : urdu ? { text: 'Kal ke liye abhi kuch nahi hai.', tts: 'کل کے لیے ابھی کچھ نہیں ہے۔' } : same('There is nothing on your plan for tomorrow yet.')];
-  }
   const n = items.length;
   const lines: Line[] = [urdu
-    ? fill(`{day} aap ${n === 1 ? 'ka' : 'ke'} {n} kaam ${n === 1 ? 'hai' : 'hain'}.`, `{day} آپ ${n === 1 ? 'کا' : 'کے'} {n} کام ${n === 1 ? 'ہے' : 'ہیں'}۔`, {
-      day: today ? { text: 'Aaj', tts: 'آج' } : { text: 'Kal', tts: 'کل' }, n: number(n),
-    })
-    : same(`You have ${n} thing${n === 1 ? '' : 's'} ${today ? 'today' : 'tomorrow'}.`)];
+    ? capital(fill(`{day} aap ${n === 1 ? 'ka' : 'ke'} {n} kaam ${n === 1 ? 'hai' : 'hain'}.`, `{day} آپ ${n === 1 ? 'کا' : 'کے'} {n} کام ${n === 1 ? 'ہے' : 'ہیں'}۔`, { day, n: number(n) }))
+    : same(`You have ${n} thing${n === 1 ? '' : 's'} ${day.text}.`)];
   for (const b of items.slice(0, READ_OUT)) {
     const title = shownTitle(b, profile);
     const at = capital(sayAt(localTime(b.starts_at, tz), language));
@@ -241,6 +233,43 @@ export function sayDayPlan(state: AppState, now: Date): Line[] {
   }
   return lines;
 }
+
+const nothingLeft = (language: CallLanguage): Line =>
+  language === 'en' ? same('There is nothing on your plan for the rest of today.') : { text: 'Aaj ab aap ke plan mein kuch nahi hai.', tts: 'آج اب آپ کے پلان میں کچھ نہیں ہے۔' };
+
+/** The day worth telling now: the rest of today, or tomorrow once today is over. */
+export function sayDayPlan(state: AppState, now: Date): Line[] {
+  const { language, timezone } = state.profile;
+  const { items, today, date } = dayToTell(state, now);
+  if (items.length) return readOut(state, items, sayDay(date, localDate(now, timezone), language), now);
+  if (today) return [nothingLeft(language)];
+  return [language === 'en' ? same('There is nothing on your plan for tomorrow yet.') : { text: 'Kal ke liye abhi kuch nahi hai.', tts: 'کل کے لیے ابھی کچھ نہیں ہے۔' }];
+}
+
+/** How far ahead the plan is booked. */
+const BOOKED_DAYS = 14;
+
+/** The day they asked about ("kal ka plan kya hai?"); null or a day that is over: today. */
+export function sayPlanFor(state: AppState, asked: string | null | undefined, now: Date): Line[] {
+  const { language, timezone } = state.profile;
+  const urdu = language === 'ur-Latn';
+  const today = localDate(now, timezone);
+  const date = asked && asked > today ? asked : today;
+  const items = agenda(state, date, now);
+  const day = sayDay(date, today, language);
+  if (items.length) return readOut(state, items, day, now);
+  if (date === today) return [nothingLeft(language)];
+  if (daysBetween(today, date) >= BOOKED_DAYS) {
+    return [urdu
+      ? { text: 'Itna aage ka plan abhi nahi bana. Main agle do hafte tak ka bata sakta hoon.', tts: 'اتنا آگے کا پلان ابھی نہیں بنا۔ میں اگلے دو ہفتے تک کا بتا سکتا ہوں۔' }
+      : same("That is too far ahead. I can tell you your plan for the next two weeks.")];
+  }
+  return [urdu ? capital(fill('{day} aap ke plan mein abhi kuch nahi hai.', '{day} آپ کے پلان میں ابھی کچھ نہیں ہے۔', { day })) : same(`You have nothing planned ${day.text}.`)];
+}
+
+/** The answer to "what is on my plan?" on a call: the day, and then it is their turn. */
+export const tellPlan = (state: AppState, asked: string | null | undefined, now: Date): Line =>
+  join(...sayPlanFor(state, asked, now), ASK.changeDay[state.profile.language]);
 
 /** The first thing DeepWork says on a call. */
 export function opening(call: PhoneAlarm, state: AppState | null, now: Date): Line {
@@ -303,6 +332,12 @@ export const NO_INTERNET: Record<CallLanguage, Line> = {
 export const NO_MICROPHONE: Record<CallLanguage, Line> = {
   en: same("DeepWork may not use the microphone yet, so I can't hear you. Please use the buttons below."),
   'ur-Latn': { text: 'DeepWork ko microphone ki ijazat nahi hai, is liye aap ki awaaz nahi aa rahi. Neeche ke button se bata dein.', tts: 'ڈیپ ورک کو مائیکروفون کی اجازت نہیں ہے، اس لیے آپ کی آواز نہیں آ رہی۔ نیچے کے بٹن سے بتا دیں۔' },
+};
+
+/** Asked for the plan on a phone that has never loaded it. */
+export const NO_PLAN: Record<CallLanguage, Line> = {
+  en: same("I don't have your plan on this phone yet. Please open the app once."),
+  'ur-Latn': { text: 'Aap ka plan abhi is phone par nahi hai. Ek dafa app khol lein.', tts: 'آپ کا پلان ابھی اس فون پر نہیں ہے۔ ایک دفعہ ایپ کھول لیں۔' },
 };
 
 /** The server had trouble once: ask again. */
