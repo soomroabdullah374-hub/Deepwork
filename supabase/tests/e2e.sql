@@ -96,10 +96,10 @@ begin
   ok := r.status = 409 and pg_temp.j(r.content) -> 'error' ->> 'code' = 'clash';
   info := pg_temp.j(r.content) -> 'error' ->> 'message'; return next;
 
-  -- ── new goal flow
+  -- ── new goal flow: like the app, without the time of day, which is picked after the steps
   r := pg_temp.call('POST', v_api || '/goals/draft-plan', v_jwt, jsonb_build_object(
          'title', 'Finish AI Agent portfolio project', 'deadline', (v_today + 50)::text,
-         'rule', jsonb_build_object('weekdays', jsonb_build_array(1, 3, 6), 'start_time', '20:00', 'duration_min', 90)));
+         'rule', jsonb_build_object('weekdays', jsonb_build_array(1, 3, 6), 'duration_min', 90)));
   b := pg_temp.j(r.content);
   step := 'draft milestones'; status := r.status; ok := r.status = 200 and jsonb_array_length(b -> 'milestones') >= 2;
   info := format('source=%s milestones=%s sessions=%s hours=%s', b ->> 'source', jsonb_array_length(b -> 'milestones'),
@@ -186,7 +186,7 @@ begin
   -- ── a goal that starts later, and freer lengths
   r := pg_temp.call('POST', v_api || '/goals/draft-plan', v_jwt, jsonb_build_object(
          'title', 'Read twelve books', 'start_date', (v_today + 9)::text, 'deadline', (v_today + 30)::text,
-         'rule', jsonb_build_object('weekdays', jsonb_build_array(0, 1, 2, 3, 4, 5, 6), 'start_time', '06:00', 'duration_min', 30)));
+         'rule', jsonb_build_object('weekdays', jsonb_build_array(0, 1, 2, 3, 4, 5, 6), 'duration_min', 30)));
   b := pg_temp.j(r.content);
   step := 'draft counts from the start date'; status := r.status;
   ok := r.status = 200 and (b -> 'capacity' ->> 'sessions')::int = 22;

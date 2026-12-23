@@ -126,10 +126,12 @@ export default function NewGoal() {
     }
   };
 
+  // the steps are optional: they can be added on the goal's page at any time
+  const noSteps = !milestones.some((m) => m.title.trim());
   const canContinue = [
     title.trim().length >= 3,
     Boolean(deadline && deadline > today && deadline >= start),
-    milestones.some((m) => m.title.trim()),
+    !drafting,
     rhythm.weekdays.length > 0 && !checking && (check?.clashes.length ?? 0) === 0,
   ][step];
 
@@ -161,7 +163,7 @@ export default function NewGoal() {
       <Screen
         footer={
           step < 3 ? (
-            <Button label="Continue" iconRight="arrowRight" disabled={!canContinue} onPress={() => setStep(step + 1)} />
+            <Button label={step === 2 && noSteps ? 'Continue without steps' : 'Continue'} iconRight="arrowRight" disabled={!canContinue} onPress={() => setStep(step + 1)} />
           ) : (
             <Button label="Create goal" disabled={!canContinue} loading={create.isPending} onPress={submit} />
           )

@@ -37,7 +37,7 @@ export default function Reminders() {
         <T variant="h1">My reminders</T>
         <T tone="secondary">For what needs no time on your calendar: a phone call, medicine, a bill. Your phone notifies you and calls you before each one.</T>
       </View>
-      {!profile.notifications_enabled ? <T tone="danger">Reminders and calls are off in Settings, so none of these come.</T> : null}
+      {!profile.notifications_enabled ? <T tone="danger">Notifications and calls are off in Settings, so none of these come.</T> : null}
 
       <Rows>
         <Row
