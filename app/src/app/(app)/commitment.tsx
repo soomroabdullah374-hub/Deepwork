@@ -54,6 +54,10 @@ export default function CommitmentScreen() {
   const [length, setLength] = useState(existing?.duration_min ?? 60);
   // a one-time commitment's date; the first default is the next time `start` comes round
   const [onceDate, setOnceDate] = useState<string | null>(existing?.one_off_date ?? date ?? null);
+  const oneOffDate = useMemo(
+    () => onceDate ?? (timeToMinutes(start) > localMinutes(new Date(), tz) ? today : addDays(today, 1)),
+    [onceDate, start, today, tz],
+  );
   const [check, setCheck] = useState<CommitmentCheck | null>(null);
   const [checking, setChecking] = useState(false);
   const { style: shakeStyle, shake } = useShake();
@@ -73,10 +77,6 @@ export default function CommitmentScreen() {
     ),
   );
 
-  const oneOffDate = useMemo(
-    () => onceDate ?? (timeToMinutes(start) > localMinutes(new Date(), tz) ? today : addDays(today, 1)),
-    [onceDate, start, today, tz],
-  );
   const hasDays = weekly === 'once' || days.length > 0;
 
   const key = `${weekly}|${days.join(',')}|${start}|${length}|${oneOffDate}`;

@@ -1,6 +1,7 @@
 // Pure functions that turn the app state into what the screens show. No React here,
 // so they are unit-tested directly.
 
+import { agenda } from './agenda';
 import type { AppState, Block, Goal, Profile, Rule } from './types';
 import {
   addDays,
@@ -47,17 +48,17 @@ export function missedSessions(state: AppState, now: Date): Block[] {
     .sort((a, b) => b.starts_at.localeCompare(a.starts_at));
 }
 
-/** "One session left today, and one to reschedule." */
+/** "One session left today, two other things planned and one to reschedule." */
 export function todaySummary(state: AppState, now: Date): string {
-  const tz = state.profile.timezone;
-  const today = localDate(now, tz);
-  const left = state.blocks.filter(
-    (b) => isOpenSession(b) && localDate(b.starts_at, tz) === today && new Date(b.ends_at) > now,
-  ).length;
+  const today = localDate(now, state.profile.timezone);
+  const left = agenda(state, today, now);
+  const sessions = left.filter((b) => b.kind === 'session').length;
+  const others = left.length - sessions;
   const missed = missedSessions(state, now).length;
-  const first = left === 0 ? 'No sessions left today' : `${numberWord(left)} ${plural(left, 'session')} left today`;
-  if (missed === 0) return `${first}.`;
-  return `${first}, and ${numberWord(missed).toLowerCase()} to reschedule.`;
+  const parts = [sessions === 0 ? 'No sessions left today' : `${numberWord(sessions)} ${plural(sessions, 'session')} left today`];
+  if (others) parts.push(`${numberWord(others).toLowerCase()} other ${plural(others, 'thing')} planned`);
+  if (missed) parts.push(`${numberWord(missed).toLowerCase()} to reschedule`);
+  return `${parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0]}.`;
 }
 
 /** The session the Up next card shows: running now, or the next one still to come. */

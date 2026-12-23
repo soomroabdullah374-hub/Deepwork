@@ -3,7 +3,7 @@
 import Svg, { Circle, Path, Rect } from 'react-native-svg';
 import { useTheme } from '@/lib/theme';
 
-const paths: Record<string, (fill: string) => React.ReactNode> = {
+const paths = {
   calendar: () => (
     <>
       <Rect x={3} y={4.5} width={18} height={17} rx={3} />
@@ -136,7 +136,7 @@ const paths: Record<string, (fill: string) => React.ReactNode> = {
       <Path d="M2.5 12h19M12 2.5c2.6 2.8 3.8 6 3.8 9.5S14.6 18.7 12 21.5C9.4 18.7 8.2 15.5 8.2 12S9.4 5.3 12 2.5z" />
     </>
   ),
-};
+} satisfies Record<string, (fill: string) => React.ReactNode>;
 
 export type IconName = keyof typeof paths;
 

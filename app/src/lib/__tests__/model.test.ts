@@ -1,7 +1,7 @@
 import { describe, expect, it } from '@jest/globals';
 import {
-  cadenceLetters, dayRibbon, goalProgress, greeting, missedSessions, nextSession, nudgeTime,
-  overlapCount, sessionsBetween, shortLabel, todaySummary, weekStats,
+  cadenceLetters, dayRibbon, daySpan, goalProgress, greeting, hourSpan, missedSessions, nextSession,
+  overlapCount, sessionsBetween, shortLabel, timeBefore, todaySummary, usualTimes, weekStats,
 } from '../model';
 import { block, makeState, NOW, TZ } from './fixtures';
 
@@ -12,7 +12,13 @@ describe('Today', () => {
   });
 
   it('summarises what is left and what to reschedule', () => {
-    expect(todaySummary(makeState(), NOW)).toBe('One session left today, and one to reschedule.');
+    const state = makeState();
+    expect(todaySummary(state, NOW)).toBe('One session left today and one to reschedule.');
+    state.blocks.push(block('gym', 'commitment', 'Gym', '2026-10-25T18:00', '2026-10-25T19:00'), block('tea', 'commitment', 'Tea', '2026-10-25T21:30', '2026-10-25T22:00'));
+    expect(todaySummary(state, NOW)).toBe('One session left today, two other things planned and one to reschedule.');
+    // what is over, skipped or on another day does not count
+    state.blocks = [block('early', 'commitment', 'Walk', '2026-10-25T07:00', '2026-10-25T08:00'), { ...block('no', 'session', 'No', '2026-10-25T20:00', '2026-10-25T21:00'), status: 'skipped' }];
+    expect(todaySummary(state, NOW)).toBe('No sessions left today.');
   });
 
   it('picks the next open session and the missed one', () => {
@@ -21,10 +27,14 @@ describe('Today', () => {
     expect(missedSessions(state, NOW).map((b) => b.id)).toEqual(['s_sat24']);
   });
 
-  it('places blocks on the 06–24 ribbon', () => {
+  it('places blocks on the ribbon, from 6 in the morning or from midnight when something is earlier', () => {
     const r = dayRibbon(makeState().blocks, NOW, TZ);
-    expect(r.nowLabel).toBe('17:15');
+    expect(r.hours[0]).toBe(6);
     expect(r.now).toBeCloseTo((17.25 - 6) / 18, 5);
+    const early = dayRibbon([...makeState().blocks, block('fajr', 'commitment', 'Fajr', '2026-10-25T05:00', '2026-10-25T05:20')], NOW, TZ);
+    expect(early.hours[0]).toBe(0);
+    expect(early.now).toBeCloseTo(17.25 / 24, 5);
+    expect(early.items.map((i) => i.block.id)).toContain('fajr');
     expect(r.items.map((i) => i.block.id)).toEqual(['done1', 's_sun25']);
   });
 });
@@ -34,8 +44,21 @@ describe('Goals', () => {
     const g = makeState().goals[0];
     expect(goalProgress(g)).toBeCloseTo(0.4);
     expect(cadenceLetters(g.rule!.weekdays)).toBe('M · W · S');
-    expect(nudgeTime(g.rule!)).toBe('19:50');
-    expect(nudgeTime({ start_time: '00:05', lead_min: 10 })).toBe('23:55');
+  });
+
+  it('reminds at its own time, else at the usual one', () => {
+    const { profile } = makeState();
+    const usual = { ...profile, default_lead_min: 30, default_call_min: 10 };
+    expect(usualTimes({ lead_min: null, call_lead_min: null }, usual)).toEqual({ lead: 30, call: 10 });
+    expect(usualTimes({ lead_min: 5, call_lead_min: 0 }, usual)).toEqual({ lead: 5, call: 0 });
+    expect(timeBefore('20:00:00', 30)).toBe('19:30');
+    expect(timeBefore('00:05', 10)).toBe('23:55');
+  });
+
+  it('draws a week wide enough for what is in it', () => {
+    expect(hourSpan([])).toEqual([8, 22]);
+    expect(hourSpan([{ startMin: 5 * 60 + 30, endMin: 6 * 60 }, { startMin: 22 * 60, endMin: 23 * 60 + 15 }])).toEqual([4, 24]); // in steps of two hours
+    expect(daySpan(block('late', 'commitment', 'Shift', '2026-10-25T22:00', '2026-10-26T06:00'), TZ).startMin).toBe(22 * 60);
   });
 
   it('counts the sessions a rhythm gives before a deadline', () => {

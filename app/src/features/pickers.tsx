@@ -288,25 +288,26 @@ function Stepper({ label, value, onMinus, onPlus }: { label: string; value: numb
   );
 }
 
-/** A tile like "Lasts 1h 30m": common lengths, any length typed ("1h 40m", "dedh ghanta"), or steppers. */
-export function DurationTile({
-  label,
-  title,
-  value,
-  onChange,
-  presets,
-  min,
-  max,
-}: {
-  label: string;
+interface LengthChoice {
   title: string;
+  hint?: string;
   value: number;
   onChange: (minutes: number) => void;
   presets: number[];
   min: number;
   max: number;
-}) {
-  const [open, setOpen] = useState(false);
+}
+
+/** Pick a length: common ones, any length typed ("1h 40m", "dedh ghanta"), or steppers. */
+export function DurationSheet({ visible, onClose, ...choice }: LengthChoice & { visible: boolean; onClose: () => void }) {
+  return (
+    <Sheet visible={visible} onClose={onClose}>
+      {visible ? <LengthPick {...choice} onClose={onClose} /> : null}
+    </Sheet>
+  );
+}
+
+function LengthPick({ title, hint, value, onChange, presets, min, max, onClose }: LengthChoice & { onClose: () => void }) {
   const [draft, setDraft] = useState(value);
   const [typed, setTyped] = useState('');
   const set = (m: number) => {
@@ -328,45 +329,46 @@ export function DurationTile({
   };
   return (
     <>
-      <Tile
-        label={label}
-        value={durationLabel(value)}
+      <T variant="h2">{title}</T>
+      {hint ? <T tone="secondary">{hint}</T> : null}
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+        {presets.map((o) => (
+          <Chip key={o} label={durationLabel(o)} mono selected={o === draft} tone="kiln" onPress={() => set(o)} />
+        ))}
+      </View>
+      <Field
+        label="Or type it"
+        value={typed}
+        onChangeText={onType}
+        placeholder="1h 40m, 95 min, dedh ghanta…"
+        autoCapitalize="none"
+        autoCorrect={false}
+        returnKeyType="done"
+        hint={typedHint}
+      />
+      <View style={{ flexDirection: 'row', gap: 10 }}>
+        <Stepper label="Hours" value={Math.floor(draft / 60)} onMinus={() => set(draft - 60)} onPlus={() => set(draft + 60)} />
+        <Stepper label="Minutes" value={draft % 60} onMinus={() => set(draft - 5)} onPlus={() => set(draft + 5)} />
+      </View>
+      <T variant="caption" tone="secondary">{`Anything from ${durationLabel(min)} to ${durationLabel(max)}.`}</T>
+      <Button
+        label={`Use ${durationLabel(draft)}`}
         onPress={() => {
-          setDraft(value);
-          setTyped('');
-          setOpen(true);
+          onChange(draft);
+          onClose();
         }}
       />
-      <Sheet visible={open} onClose={() => setOpen(false)}>
-        <T variant="h2">{title}</T>
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-          {presets.map((o) => (
-            <Chip key={o} label={durationLabel(o)} mono selected={o === draft} tone="kiln" onPress={() => set(o)} />
-          ))}
-        </View>
-        <Field
-          label="Or type it"
-          value={typed}
-          onChangeText={onType}
-          placeholder="1h 40m, 95 min, dedh ghanta…"
-          autoCapitalize="none"
-          autoCorrect={false}
-          returnKeyType="done"
-          hint={typedHint}
-        />
-        <View style={{ flexDirection: 'row', gap: 10 }}>
-          <Stepper label="Hours" value={Math.floor(draft / 60)} onMinus={() => set(draft - 60)} onPlus={() => set(draft + 60)} />
-          <Stepper label="Minutes" value={draft % 60} onMinus={() => set(draft - 5)} onPlus={() => set(draft + 5)} />
-        </View>
-        <T variant="caption" tone="secondary">{`Anything from ${durationLabel(min)} to ${durationLabel(max)}.`}</T>
-        <Button
-          label={`Use ${durationLabel(draft)}`}
-          onPress={() => {
-            onChange(draft);
-            setOpen(false);
-          }}
-        />
-      </Sheet>
+    </>
+  );
+}
+
+/** A tile like "Lasts 1h 30m" that opens the length sheet. */
+export function DurationTile({ label, ...choice }: LengthChoice & { label: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Tile label={label} value={durationLabel(choice.value)} onPress={() => setOpen(true)} />
+      <DurationSheet visible={open} onClose={() => setOpen(false)} {...choice} />
     </>
   );
 }

@@ -1,14 +1,19 @@
 // [01] Today (light) · [02] Today (dark) · [03] Today first run.
 
 import { router } from 'expo-router';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { RefreshControl, ScrollView, View } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import Svg, { Circle } from 'react-native-svg';
-import { api } from '@/lib/api';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { phoneAvailable } from '../../../../modules/deepwork-call';
+import { BlockRow, FocusNowSheet, RingRow } from '@/features/day';
+import { callMeNow, usePhoneSetup, useRingLog } from '@/features/phone';
+import { agenda, dayToTell, shownTitle } from '@/lib/agenda';
 import { showBanner } from '@/lib/banner';
-import { errorMessage } from '@/lib/http';
+import { clockAt, clockRange } from '@/lib/clock';
 import {
+  blocksOn,
   currentMilestone,
   goalById,
   goalProgress,
@@ -16,14 +21,18 @@ import {
   missedSessions,
   nextSession,
   todaySummary,
+  weekStats,
 } from '@/lib/model';
 import { usePulse, useRise } from '@/lib/motion';
-import { useAppState, useChange, useLoadedState, useNow } from '@/lib/queries';
+import { useAppState, useLoadedState, useNow } from '@/lib/queries';
+import { type Ring, ringsAhead } from '@/lib/rings';
+import { whyNot } from '@/lib/session';
+import { ringTrouble } from '@/lib/setup';
+import { act } from '@/lib/sync';
 import { fonts, screenPadding, useTheme } from '@/lib/theme';
-import { dayLabel, localDate, localTime, longDay, relativeIn, WEEKDAYS_LONG, weekdayOf } from '@/lib/time';
+import { dayLabel, lengthLabel, localDate, longDay, mondayOf, relativeIn, WEEKDAYS_LONG, weekdayOf } from '@/lib/time';
 import type { AppState, Block } from '@/lib/types';
-import { Avatar, BrandRow, Button, Card, DayRibbon, Icon, onInk, RingFlag, T, TAB_BAR_SPACE } from '@/ui';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Avatar, BrandRow, Button, Card, DayRibbon, Icon, onInk, ProgressBar, RingFlag, Rows, SectionTitle, T, TAB_BAR_SPACE } from '@/ui';
 
 function Rise({ i, children }: { i: number; children: React.ReactNode }) {
   return <Animated.View style={useRise(i)}>{children}</Animated.View>;
@@ -40,14 +49,19 @@ function UpNext({ state, block, now }: { state: AppState; block: Block; now: Dat
   const goal = goalById(state, block.goal_id);
   const milestone = goal ? currentMilestone(goal) : null;
   const running = new Date(block.starts_at) <= now;
-  const snooze = useChange(() => api.blockAction(block.id, 'snooze', { minutes: 10 }));
+  const open = (start: boolean) => router.push({ pathname: '/focus/[id]', params: start ? { id: block.id, start: '1' } : { id: block.id } });
+  const snooze = () =>
+    act(block.id, 'snooze', { minutes: 10 }).then(
+      (b) => showBanner(`Now at ${clockAt((b ?? block).starts_at, tz)}. I remind you again.`),
+      (e) => showBanner(whyNot(e, state.profile), 'danger', 5000),
+    );
   const progress = goal ? goalProgress(goal) : 0;
   const size = 190;
   const r = 70;
   const circ = 2 * Math.PI * r;
   const label = block.status === 'in_progress' ? 'In progress' : running ? 'Up next · now' : `Up next · ${relativeIn(now, new Date(block.starts_at))}`;
   return (
-    <Card tone="ink" padded={false} style={{ padding: 20, gap: 10 }}>
+    <Card tone="ink" padded={false} style={{ padding: 20, gap: 10 }} onPress={() => router.push({ pathname: '/item/[id]', params: { id: block.id } })} accessibilityLabel={`${label}: ${shownTitle(block, state.profile)}`}>
       <View style={{ position: 'absolute', right: -60, top: -64, width: size, height: size }} accessibilityElementsHidden>
         <Svg width={size} height={size}>
           <Circle cx={size / 2} cy={size / 2} r={r} stroke="#30302E" strokeWidth={30} fill="none" />
@@ -71,29 +85,23 @@ function UpNext({ state, block, now }: { state: AppState; block: Block; now: Dat
         </T>
       </View>
       <T variant="h2" color={onInk.text} style={{ fontSize: 26, lineHeight: 32, marginRight: 70 }} numberOfLines={3}>
-        {state.profile.hide_titles ? 'Focus session' : (milestone?.title ?? block.title)}
+        {state.profile.hide_titles ? shownTitle(block, state.profile) : (milestone?.title ?? block.title)}
       </T>
       <T variant="bodySm" color={onInk.secondary}>
         {state.profile.hide_titles ? '' : `${block.title} · `}
         <T variant="bodySm" color={onInk.secondary} style={{ fontFamily: fonts.mono }}>
-          {`${localTime(block.starts_at, tz)}–${localTime(block.ends_at, tz)}`}
+          {clockRange(block.starts_at, block.ends_at, tz)}
         </T>
       </T>
       <View style={{ flexDirection: 'row', gap: 10, marginTop: 8 }}>
-        <Button label={block.status === 'in_progress' ? 'Continue' : 'Start now'} icon="play" style={{ flex: 1 }} onPress={() => router.push(`/focus/${block.id}`)} />
-        {block.status !== 'in_progress' ? (
-          <Button
-            label="Snooze"
-            variant="dark"
-            loading={snooze.isPending}
-            onPress={() =>
-              snooze.mutate(undefined, {
-                onSuccess: () => showBanner('Snoozed for 10 minutes.'),
-                onError: (e) => showBanner(errorMessage(e), 'danger'),
-              })
-            }
-          />
-        ) : null}
+        {block.status === 'in_progress' ? (
+          <Button label="Continue" icon="play" style={{ flex: 1 }} onPress={() => open(false)} />
+        ) : (
+          <>
+            <Button label="Start now" icon="play" style={{ flex: 1 }} onPress={() => open(true)} />
+            <Button label="In 10 min" variant="dark" onPress={snooze} />
+          </>
+        )}
       </View>
     </Card>
   );
@@ -106,14 +114,14 @@ function MissedCard({ state, block }: { state: AppState; block: Block }) {
   const today = localDate(new Date(), tz);
   const when = day === today ? "Today's" : `${WEEKDAYS_LONG[weekdayOf(day)]}'s`;
   return (
-    <Card onPress={() => router.push(`/move/${block.id}`)} accessibilityLabel={`${when} session was missed. Pick a free slot.`}>
+    <Card onPress={() => router.push({ pathname: '/item/[id]', params: { id: block.id } })} accessibilityLabel={`${when} session was missed. Move it, or say you did it.`}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
         <View style={{ width: 44, height: 44, borderRadius: 12, backgroundColor: c.sand, alignItems: 'center', justifyContent: 'center' }}>
           <Icon name="retry" size={20} color={c.mark} />
         </View>
         <View style={{ flex: 1, gap: 2 }}>
           <T variant="label" style={{ fontSize: 16 }}>{`${when} session was missed`}</T>
-          <T variant="caption" tone="secondary">{`${state.profile.hide_titles ? 'Focus session' : block.title} · pick a free slot`}</T>
+          <T variant="caption" tone="secondary">{`${shownTitle(block, state.profile)} · pick a free time, or say you did it`}</T>
         </View>
         <Icon name="chevronRight" size={20} color={c.textSecondary} />
       </View>
@@ -160,12 +168,86 @@ function Conflicts({ state }: { state: AppState }) {
       <View style={{ flexDirection: 'row', gap: 12, alignItems: 'center' }}>
         <Icon name="alert" size={20} color={c.danger} />
         <T variant="bodySm" style={{ flex: 1 }}>
-          {`${n} session${n === 1 ? '' : 's'} couldn't be placed: ${dayLabel(localDate(first.starts_at, tz)).slice(0, 3)} ${localTime(first.starts_at, tz)} clashes with ${first.clash_title ?? 'something'}. `}
+          {`${n} session${n === 1 ? '' : 's'} couldn't be placed: ${dayLabel(localDate(first.starts_at, tz)).slice(0, 3)} ${clockAt(first.starts_at, tz)} clashes with ${first.clash_title ?? 'something'}. `}
           <T variant="bodySm" tone="button">
             Pick another time?
           </T>
         </T>
       </View>
+    </Card>
+  );
+}
+
+/** Shown until the phone lets every reminder and call through. */
+function PhoneCard({ now }: { now: Date }) {
+  const { c } = useTheme();
+  const { missing } = usePhoneSetup();
+  const trouble = ringTrouble(useRingLog(), now.getTime());
+  if (!missing && !trouble) return null;
+  const text = trouble
+    ? trouble.kind === 'stopped'
+      ? `Your phone held back ${trouble.times === 1 ? 'a reminder' : `${trouble.times} reminders`}`
+      : `${trouble.times === 1 ? 'A reminder' : `${trouble.times} reminders`} could not be shown`
+    : `${missing} step${missing === 1 ? '' : 's'} until your phone really rings`;
+  return (
+    <Card tone="danger" onPress={() => router.push('/setup')} accessibilityLabel={`${text}. Open phone setup`}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+        <Icon name="phone" size={22} color={c.danger} />
+        <View style={{ flex: 1, gap: 2 }}>
+          <T variant="label" style={{ fontSize: 16 }}>
+            {text}
+          </T>
+          <T variant="caption" tone="secondary">
+            {trouble ? 'See why, and fix it in a minute.' : 'Phones stop apps to save battery. Tap to fix it.'}
+          </T>
+        </View>
+        <Icon name="chevronRight" size={20} color={c.textSecondary} />
+      </View>
+    </Card>
+  );
+}
+
+/** The day in order, with the times the phone reminds and calls. */
+function DayList({ state, rings, now }: { state: AppState; rings: Ring[]; now: Date }) {
+  const tz = state.profile.timezone;
+  const { date, today } = dayToTell(state, now);
+  const items = today ? blocksOn(state.blocks, date, tz).filter((b) => b.status !== 'cancelled') : agenda(state, date);
+  const alone = rings.filter((r) => !r.block_id && localDate(r.at, tz) === date);
+  const lines = [
+    ...items.map((b) => ({ at: new Date(b.starts_at).getTime(), row: <BlockRow key={b.id} block={b} profile={state.profile} rings={rings.filter((r) => r.block_id === b.id)} onPress={() => router.push({ pathname: '/item/[id]', params: { id: b.id } })} /> })),
+    ...alone.map((r) => ({ at: r.at, row: <RingRow key={r.id} ring={r} tz={tz} onPress={() => router.push('/reminders')} /> })),
+  ].sort((a, b) => a.at - b.at);
+  return (
+    <>
+      <SectionTitle right={<Button label="Week" variant="link" iconRight="chevronRight" onPress={() => router.push('/schedule')} />}>{today ? 'Today' : 'Tomorrow'}</SectionTitle>
+      {lines.length ? (
+        <Rows>{lines.map((l) => l.row)}</Rows>
+      ) : (
+        <Card onPress={() => router.push('/commitment')} accessibilityLabel="Nothing planned. Add a commitment">
+          <T tone="secondary">{today ? 'Nothing is planned today. Tap to add something.' : 'Nothing is planned tomorrow. Tap to add something.'}</T>
+        </Card>
+      )}
+    </>
+  );
+}
+
+function WeekTarget({ state, now }: { state: AppState; now: Date }) {
+  const { c } = useTheme();
+  const monday = mondayOf(localDate(now, state.profile.timezone));
+  const done = weekStats(state, state.blocks, monday, now).days.reduce((sum, d) => sum + d.doneMin, 0);
+  const target = state.profile.weekly_target_min;
+  if (!target && !done) return null;
+  return (
+    <Card onPress={() => router.navigate('/insights')} accessibilityLabel={`${lengthLabel(done)} of deep work this week${target ? ` of ${lengthLabel(target)}` : ''}`} style={{ gap: 10 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 6 }}>
+        <T variant="label" style={{ fontSize: 16 }}>
+          {lengthLabel(done)}
+        </T>
+        <T variant="bodySm" tone="secondary">
+          {target ? `of ${lengthLabel(target)} this week` : 'of deep work this week'}
+        </T>
+      </View>
+      {target ? <ProgressBar progress={done / target} color={done >= target ? c.success : undefined} /> : null}
     </Card>
   );
 }
@@ -177,11 +259,13 @@ export default function Today() {
   const query = useAppState();
   const now = useNow();
   const [refreshing, setRefreshing] = useState(false);
+  const [starting, setStarting] = useState(false);
   const tz = state.profile.timezone;
   const today = localDate(now, tz);
   const next = nextSession(state, now);
   const missed = missedSessions(state, now)[0];
-  const firstRun = state.goals.length === 0;
+  const rings = useMemo(() => ringsAhead(state, now), [state, now]);
+  const firstRun = !state.goals.length && !state.commitments.length && !state.reminders.length;
 
   return (
     <View style={{ flex: 1, backgroundColor: c.bg }}>
@@ -217,39 +301,29 @@ export default function Today() {
                 <T tone="secondary">{todaySummary(state, now)}</T>
               </View>
             </Rise>
-            <Rise i={1}>
-              <Card>
-                <DayRibbon
-                  blocks={state.blocks}
-                  now={now}
-                  tz={tz}
-                  onPressBlock={(b) => (b.kind === 'session' ? router.push(b.goal_id ? `/goal/${b.goal_id}` : '/today') : router.push('/schedule'))}
-                />
-              </Card>
-            </Rise>
-            <Conflicts state={state} />
+            <PhoneCard now={now} />
             {next ? (
-              <Rise i={2}>
+              <Rise i={1}>
                 <UpNext state={state} block={next} now={now} />
               </Rise>
-            ) : (
-              <Rise i={2}>
-                <Card>
-                  <T variant="cardTitle">Nothing else planned today.</T>
-                  <T tone="secondary" style={{ marginTop: 4 }}>
-                    Enjoy the gap, or add a session with the mic.
-                  </T>
-                </Card>
-              </Rise>
-            )}
-            {missed ? (
-              <Rise i={3}>
-                <MissedCard state={state} block={missed} />
-              </Rise>
             ) : null}
+            <Rise i={2}>
+              <View style={{ flexDirection: 'row', gap: 10 }}>
+                <Button label="Deep work now" icon="play" variant={next ? 'secondary' : 'primary'} style={{ flex: 1 }} onPress={() => setStarting(true)} />
+                {phoneAvailable ? <Button label="Call me" icon="phone" variant="secondary" onPress={callMeNow} /> : null}
+              </View>
+            </Rise>
+            <Conflicts state={state} />
+            {missed ? <MissedCard state={state} block={missed} /> : null}
+            <Card>
+              <DayRibbon blocks={state.blocks} now={now} tz={tz} onPressBlock={(b) => router.push({ pathname: '/item/[id]', params: { id: b.id } })} />
+            </Card>
+            <DayList state={state} rings={rings} now={now} />
+            <WeekTarget state={state} now={now} />
           </>
         )}
       </ScrollView>
+      <FocusNowSheet visible={starting} onClose={() => setStarting(false)} />
     </View>
   );
 }

@@ -2,20 +2,18 @@
 // see its details; the list underneath tells the picked day in words.
 
 import { router, useLocalSearchParams } from 'expo-router';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Pressable, View } from 'react-native';
-import { shownTitle } from '@/lib/agenda';
-import { clockRange } from '@/lib/clock';
+import { BlockRow } from '@/features/day';
 import { errorMessage } from '@/lib/http';
-import { blocksOn, holdsTime, overlapCount } from '@/lib/model';
+import { blocksOn, overlapCount } from '@/lib/model';
 import { goBack } from '@/lib/nav';
 import { useLoadedState, useNow, useWeek } from '@/lib/queries';
+import { ringsAhead } from '@/lib/rings';
 import { fonts, useTheme } from '@/lib/theme';
 import { addDays, dayLabel, localDate, mondayOf, WEEKDAYS_SHORT, weekdayOf } from '@/lib/time';
 import type { Block } from '@/lib/types';
-import { Button, Card, Chip, Icon, IconButton, Screen, T, WeekGrid } from '@/ui';
-
-const STATUS: Partial<Record<Block['status'], string>> = { done: 'Done', missed: 'Missed', skipped: 'Skipped', in_progress: 'Running' };
+import { Button, Chip, IconButton, Rows, Screen, T, WeekGrid } from '@/ui';
 
 export default function Schedule() {
   const { c, scheme } = useTheme();
@@ -36,6 +34,7 @@ export default function Schedule() {
   });
   const clashes = overlapCount(week) + (monday === thisMonday ? state.conflicts.length : 0);
   const items = blocksOn(week, picked, tz).filter((b) => b.status !== 'cancelled');
+  const rings = useMemo(() => ringsAhead(state, now), [state, now]);
   const open = (b: Block) => router.push({ pathname: '/item/[id]', params: inState ? { id: b.id } : { id: b.id, week: monday } });
   const inkText = scheme === 'light' ? '#FAF9F5' : '#141413';
 
@@ -119,33 +118,11 @@ export default function Schedule() {
       {items.length === 0 ? (
         <T tone="secondary">{other.isLoading && !inState ? 'Loading…' : 'Nothing on this day.'}</T>
       ) : (
-        <Card padded={false}>
-          {items.map((b, i) => (
-            <Pressable
-              key={b.id}
-              onPress={() => open(b)}
-              accessibilityRole="button"
-              accessibilityLabel={`${b.title}, ${clockRange(b.starts_at, b.ends_at, tz)}`}
-              style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 56, paddingHorizontal: 16, borderTopWidth: i ? 1 : 0, borderColor: c.line, opacity: pressed ? 0.7 : holdsTime(b) ? 1 : 0.6 })}
-            >
-              <View style={{ width: 4, height: 28, borderRadius: 2, backgroundColor: b.kind === 'session' ? c.mark : c.lineStrong }} />
-              <View style={{ flex: 1 }}>
-                <T variant="label" numberOfLines={1} style={{ fontSize: 15 }}>
-                  {shownTitle(b, state.profile)}
-                </T>
-                <T variant="caption" tone="secondary" style={{ fontFamily: fonts.mono }}>
-                  {clockRange(b.starts_at, b.ends_at, tz)}
-                </T>
-              </View>
-              {STATUS[b.status] ? (
-                <T variant="caption" tone={b.status === 'missed' ? 'danger' : b.status === 'done' ? 'success' : 'secondary'}>
-                  {STATUS[b.status]}
-                </T>
-              ) : null}
-              <Icon name="chevronRight" size={16} color={c.textSecondary} />
-            </Pressable>
+        <Rows>
+          {items.map((b) => (
+            <BlockRow key={b.id} block={b} profile={state.profile} rings={rings.filter((r) => r.block_id === b.id)} onPress={() => open(b)} />
           ))}
-        </Card>
+        </Rows>
       )}
     </Screen>
   );

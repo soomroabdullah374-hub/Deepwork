@@ -1,88 +1,33 @@
-// [15] Settings: profile, planning, reminders and look, reminder calls, your data.
+// [15] Settings: how and when DeepWork reminds and calls, the day, looks, your data.
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import Constants from 'expo-constants';
 import { File, Paths } from 'expo-file-system';
 import { router } from 'expo-router';
 import * as Sharing from 'expo-sharing';
-import { type ReactNode, useEffect, useState } from 'react';
-import { AppState as AppStatus, Linking, Pressable, ScrollView, View } from 'react-native';
+import { useState } from 'react';
+import { ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { TimeTile } from '@/features/pickers';
+import { usePhoneSetup } from '@/features/phone';
+import { DurationSheet, durationLabel, MinutesSheet, TimeSheet, TimeTile } from '@/features/pickers';
 import { api } from '@/lib/api';
 import { forgetAccount } from '@/lib/auth';
 import { showBanner } from '@/lib/banner';
-import { callsAvailable, canRingFullScreen, openFullScreenSettings, ringIn } from '@/lib/calls';
+import { clock } from '@/lib/clock';
 import { errorMessage } from '@/lib/http';
 import { overlapCount } from '@/lib/model';
-import { askPermission, clearReminders, hasPermission, syncReminders } from '@/lib/notifications';
-import { setTheme } from '@/lib/prefs';
+import { type PhonePrefs, setPhonePrefs, setTheme, usePhonePrefs } from '@/lib/prefs';
 import { STATE_KEY, useLoadedState } from '@/lib/queries';
-import { fonts, screenPadding, type ThemePreference, useTheme } from '@/lib/theme';
-import { deviceTimeZone, hhmm, localTime, zoneLabel } from '@/lib/time';
+import { replan } from '@/lib/sync';
+import { screenPadding, type ThemePreference, useTheme } from '@/lib/theme';
+import { deviceTimeZone, hhmm, lengthLabel, zoneLabel } from '@/lib/time';
 import type { AppState, Profile } from '@/lib/types';
-import { Avatar, Button, Card, Field, Icon, type IconName, IconButton, Segmented, Sheet, Switch, T, TAB_BAR_SPACE } from '@/ui';
+import { Avatar, Button, Card, Field, Group, IconButton, Row, Segmented, Sheet, Switch, T, TAB_BAR_SPACE } from '@/ui';
 
-function Group({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <View style={{ gap: 8 }}>
-      <T variant="eyebrow" tone="secondary" style={{ marginLeft: 4 }}>
-        {title}
-      </T>
-      <Card padded={false}>{children}</Card>
-    </View>
-  );
-}
+type Page = 'profile' | 'lead' | 'call' | 'daily' | 'briefing' | 'evening' | 'target' | 'quiet' | 'delete';
 
-function Row({
-  label,
-  caption,
-  value,
-  icon,
-  onPress,
-  right,
-  first,
-  danger,
-}: {
-  label: string;
-  caption?: string;
-  value?: string;
-  icon?: IconName;
-  onPress?: () => void;
-  right?: ReactNode;
-  first?: boolean;
-  danger?: boolean;
-}) {
-  const { c } = useTheme();
-  const body = (
-    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 56, paddingHorizontal: 16, paddingVertical: 10, borderTopWidth: first ? 0 : 1, borderColor: c.line }}>
-      {icon ? <Icon name={icon} size={20} color={danger ? c.danger : c.mark} /> : null}
-      <View style={{ flex: 1 }}>
-        <T variant="body" tone={danger ? 'danger' : 'text'} style={{ fontFamily: fonts.uiMedium }}>
-          {label}
-        </T>
-        {caption ? (
-          <T variant="caption" tone="secondary">
-            {caption}
-          </T>
-        ) : null}
-      </View>
-      {value ? (
-        <T variant="bodySm" tone="secondary" style={{ fontFamily: /\d/.test(value) ? fonts.mono : fonts.ui }}>
-          {value}
-        </T>
-      ) : null}
-      {right}
-      {onPress && !right ? <Icon name="chevronRight" size={18} color={c.textSecondary} /> : null}
-    </View>
-  );
-  if (!onPress) return body;
-  return (
-    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={label} style={({ pressed }) => ({ opacity: pressed ? 0.75 : 1 })}>
-      {body}
-    </Pressable>
-  );
-}
+const before = (minutes: number) => (minutes ? `${lengthLabel(minutes)} before` : 'Off');
+const at = (time: string | null) => (time ? clock(time) : 'Off');
 
 export default function Settings() {
   const { c } = useTheme();
@@ -90,42 +35,23 @@ export default function Settings() {
   const state = useLoadedState();
   const qc = useQueryClient();
   const p = state.profile;
-  const [sheet, setSheet] = useState<null | 'profile' | 'quiet' | 'briefing' | 'delete'>(null);
+  const phone = usePhonePrefs();
+  const { checks, missing } = usePhoneSetup();
+  const [page, setPage] = useState<Page | null>(null);
   const [name, setName] = useState(p.display_name);
   const [quiet, setQuiet] = useState({ start: hhmm(p.quiet_start), end: hhmm(p.quiet_end) });
-  const [briefing, setBriefing] = useState(p.briefing_at ? hhmm(p.briefing_at) : '07:30');
   const [confirm, setConfirm] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
   const health = useQuery({ queryKey: ['health'], queryFn: api.health, staleTime: 10 * 60_000 });
-  const permission = useQuery({ queryKey: ['notif-permission'], queryFn: hasPermission });
   const clashes = overlapCount(state.blocks) + state.conflicts.length;
   const deviceTz = deviceTimeZone();
-  // Android 14+ asks once before an app may ring over the lock screen; check again on return
-  const [canRing, setCanRing] = useState(() => canRingFullScreen());
-  useEffect(() => {
-    const sub = AppStatus.addEventListener('change', (s) => s === 'active' && setCanRing(canRingFullScreen()));
-    return () => sub.remove();
-  }, []);
+  const on = p.notifications_enabled;
+  const mine = state.reminders.filter((r) => r.enabled).length;
+  const close = () => setPage(null);
 
-  const testCall = () => {
-    if (!callsAvailable) {
-      showBanner('Reminder calls ring on Android phones.', 'danger');
-      return;
-    }
-    const next = state.blocks
-      .filter((b) => b.kind === 'session' && (b.status === 'planned' || b.status === 'snoozed') && new Date(b.ends_at) > new Date())
-      .sort((a, b) => a.starts_at.localeCompare(b.starts_at))[0];
-    if (!next) {
-      showBanner('Add a goal first: the call talks about your next session.');
-      return;
-    }
-    ringIn(10, { id: next.id, title: 'DeepWork', body: `${p.hide_titles ? 'Your focus session' : next.title} · ${localTime(next.starts_at, p.timezone)}` });
-    showBanner('Ringing in 10 seconds. Lock the phone to see the call screen.');
-  };
-
-  const save = async (patch: Partial<Profile> & { onboarded?: boolean }, message?: string) => {
+  const save = async (patch: Partial<Profile>, message?: string) => {
     const previous = qc.getQueryData<AppState>(STATE_KEY);
-    if (previous) qc.setQueryData<AppState>(STATE_KEY, { ...previous, profile: { ...previous.profile, ...patch } as Profile });
+    if (previous) qc.setQueryData<AppState>(STATE_KEY, { ...previous, profile: { ...previous.profile, ...patch } });
     try {
       await api.updateProfile(patch);
       await qc.invalidateQueries({ queryKey: STATE_KEY });
@@ -135,22 +61,9 @@ export default function Settings() {
       showBanner(errorMessage(err), 'danger');
     }
   };
-
-  const toggleNotifications = async (on: boolean) => {
-    if (on) {
-      const granted = await askPermission();
-      if (!granted) {
-        showBanner('Notifications are blocked for DeepWork. Allow them in system settings.', 'danger');
-        Linking.openSettings().catch(() => undefined);
-      }
-      permission.refetch();
-      await save({ notifications_enabled: true });
-      const fresh = qc.getQueryData<AppState>(STATE_KEY);
-      if (fresh) syncReminders(fresh).catch(() => undefined);
-    } else {
-      await save({ notifications_enabled: false });
-      await clearReminders();
-    }
+  const savePhone = (patch: Partial<PhonePrefs>) => {
+    setPhonePrefs(patch);
+    void replan();
   };
 
   const exportData = async () => {
@@ -185,8 +98,9 @@ export default function Settings() {
     }
   };
 
-  const version = Constants.expoConfig?.version ?? '1.0.0';
+  const version = Constants.expoConfig?.version ?? '';
   const assistantReady = health.data?.llm.configured && health.data.speech_to_text.configured;
+  const toggle = (label: string, value: boolean, change: (value: boolean) => void) => <Switch label={label} value={value} onChange={change} />;
 
   return (
     <View style={{ flex: 1, backgroundColor: c.bg }}>
@@ -201,43 +115,92 @@ export default function Settings() {
             </T>
             <T variant="caption" tone="secondary">{`${p.timezone} · ${zoneLabel(p.timezone)}`}</T>
           </View>
-          <IconButton icon="pencil" label="Edit profile" onPress={() => setSheet('profile')} />
+          <IconButton icon="pencil" label="Edit profile" onPress={() => setPage('profile')} />
         </Card>
 
-        <Group title="Planning">
-          <Row first label="My schedule" icon="calendar" value={clashes ? `${clashes} clash${clashes === 1 ? '' : 'es'}` : 'No overlaps'} onPress={() => router.push('/schedule')} />
+        <Group title="Reminders and calls">
+          {checks ? (
+            <Row
+              icon={missing ? 'alert' : 'shield'}
+              danger={missing > 0}
+              label="Phone setup"
+              caption={missing ? `${missing} thing${missing === 1 ? '' : 's'} can keep your phone quiet. Tests and what rang.` : 'Everything in order. Tests and what rang.'}
+              onPress={() => router.push('/setup')}
+            />
+          ) : null}
           <Row
-            label="Assistant auto-apply"
-            caption="Only when every check passes"
-            icon="mic"
-            right={<Switch label="Assistant auto-apply" value={p.assistant_auto_apply} onChange={(v) => save({ assistant_auto_apply: v })} />}
+            icon="bell"
+            label="Reminders and calls"
+            caption={on ? undefined : 'Off: nothing reminds you and nothing rings'}
+            right={toggle('Reminders and calls', on, (v) => save({ notifications_enabled: v }))}
           />
-          <Row
-            label="Speak replies"
-            caption="The assistant answers out loud"
-            icon="speaker"
-            right={<Switch label="Speak replies" value={p.speak_replies} onChange={(v) => save({ speak_replies: v })} />}
-          />
+          {on ? <Row label="Remind me" caption="The usual time, for everything on your calendar" value={before(p.default_lead_min)} onPress={() => setPage('lead')} /> : null}
+          {on ? (
+            <Row
+              label="Call me about"
+              below={
+                <Segmented
+                  compact
+                  value={p.call_for}
+                  onChange={(call_for) => save({ call_for })}
+                  options={[
+                    { value: 'all', label: 'Everything' },
+                    { value: 'focus', label: 'Deep work' },
+                    { value: 'off', label: 'Nothing' },
+                  ]}
+                />
+              }
+            />
+          ) : null}
+          {on && p.call_for !== 'off' ? <Row label="Call me" caption="The usual time" value={before(p.default_call_min)} onPress={() => setPage('call')} /> : null}
+          {on && p.call_for !== 'off' ? (
+            <Row
+              label="When to call"
+              below={
+                <Segmented
+                  compact
+                  value={p.call_mode}
+                  onChange={(call_mode) => save({ call_mode })}
+                  options={[
+                    { value: 'missed', label: 'If I miss the reminder' },
+                    { value: 'always', label: 'Every time' },
+                  ]}
+                />
+              }
+            />
+          ) : null}
+          {on ? <Row icon="alarm" label="My own reminders" caption="“Call me at 5 about the doctor”" value={mine ? String(mine) : undefined} onPress={() => router.push('/reminders')} /> : null}
         </Group>
 
-        <Group title="Reminders and look">
-          <Row
-            first
-            label="Notifications"
-            caption={p.notifications_enabled && permission.data === false ? 'Blocked in system settings' : undefined}
-            right={<Switch label="Notifications" value={p.notifications_enabled && permission.data !== false} onChange={toggleNotifications} />}
-          />
-          <Row label="Quiet hours" value={`${hhmm(p.quiet_start)}–${hhmm(p.quiet_end)}`} onPress={() => setSheet('quiet')} />
-          <Row label="Morning briefing" value={p.briefing_at ? hhmm(p.briefing_at) : 'Off'} onPress={() => setSheet('briefing')} />
-          <Row
-            label="Hide titles in reminders"
-            caption="Shows “Focus session” on the lock screen"
-            right={<Switch label="Hide titles in reminders" value={p.hide_titles} onChange={(v) => save({ hide_titles: v })} />}
-          />
+        {on ? (
+          <Group title="Your day">
+            <Row icon="phone" label="Daily call" caption="Rings and tells you your schedule, on days with something planned" value={at(p.daily_call_at)} onPress={() => setPage('daily')} />
+            <Row label="Morning note" caption="What the day holds" value={at(p.briefing_at)} onPress={() => setPage('briefing')} />
+            <Row label="Evening review" caption="What got done, and what comes tomorrow" value={at(p.evening_at)} onPress={() => setPage('evening')} />
+            <Row label="Quiet hours" caption="No follow-up questions in this time" value={`${clock(p.quiet_start)} – ${clock(p.quiet_end)}`} onPress={() => setPage('quiet')} />
+          </Group>
+        ) : null}
+
+        {on && checks ? (
+          <Group title="On this phone">
+            <Row label="Ring on silent" caption="Calls ring aloud even when the phone is silent" right={toggle('Ring on silent', phone.ringOnSilent, (ringOnSilent) => savePhone({ ringOnSilent }))} />
+            <Row label="Call a second time" caption="5 minutes later, if you did not answer" right={toggle('Call a second time', phone.callTwice, (callTwice) => savePhone({ callTwice }))} />
+            <Row label="Hide titles" caption="Shows “Focus session” on the lock screen" right={toggle('Hide titles', p.hide_titles, (hide_titles) => save({ hide_titles }))} />
+          </Group>
+        ) : null}
+
+        <Group title="Planning">
+          <Row icon="calendar" label="My schedule" value={clashes ? `${clashes} clash${clashes === 1 ? '' : 'es'}` : 'No overlaps'} onPress={() => router.push('/schedule')} />
+          <Row icon="target" label="Weekly target" caption="Hours of deep work" value={p.weekly_target_min ? durationLabel(p.weekly_target_min) : 'None'} onPress={() => setPage('target')} />
+          <Row icon="mic" label="Assistant applies by itself" caption="Only when every check passes" right={toggle('Assistant applies by itself', p.assistant_auto_apply, (assistant_auto_apply) => save({ assistant_auto_apply }))} />
+          <Row icon="speaker" label="Speak replies" caption="The assistant answers out loud" right={toggle('Speak replies', p.speak_replies, (speak_replies) => save({ speak_replies }))} />
+        </Group>
+
+        <Group title="Language and look">
           <Row
             label="Language"
-            caption="Reminders and assistant replies"
-            right={
+            caption="Reminders, calls and the assistant"
+            below={
               <Segmented
                 compact
                 value={p.language}
@@ -251,7 +214,7 @@ export default function Settings() {
           />
           <Row
             label="Theme"
-            right={
+            below={
               <Segmented<ThemePreference>
                 compact
                 value={p.theme}
@@ -269,47 +232,82 @@ export default function Settings() {
           />
         </Group>
 
-        <Group title="Reminder calls">
-          <Row
-            first
-            label="Call me if I miss a reminder"
-            caption="Rings like a phone call (no number needed) and you talk it through. Set when in each goal's rhythm: Call."
-            icon="phone"
-          />
-          {callsAvailable && !canRing ? (
-            <Row label="Allow calls on the lock screen" caption="Android needs your OK once" icon="alert" onPress={openFullScreenSettings} />
-          ) : null}
-          <Row label="Test call" caption="Rings in 10 seconds about your next session" icon="bell" onPress={testCall} />
-        </Group>
-
         <Group title="Your data">
-          <Row
-            first
-            label="Export everything (JSON)"
-            caption="Your plan lives with the app on this phone"
-            icon="download"
-            onPress={busy ? undefined : exportData}
-            value={busy === 'export' ? 'Preparing…' : undefined}
-          />
-          <Row label="Privacy policy" icon="shield" onPress={() => router.push('/privacy')} />
-          <Row label="Delete all my data" danger onPress={() => setSheet('delete')} />
+          <Row icon="download" label="Export everything (JSON)" caption="A copy of all your goals and sessions" onPress={busy ? undefined : exportData} value={busy === 'export' ? 'Preparing…' : undefined} />
+          <Row icon="shield" label="Privacy policy" onPress={() => router.push('/privacy')} />
+          <Row label="Delete all my data" danger onPress={() => setPage('delete')} />
         </Group>
 
         <T variant="caption" tone="secondary" align="center">
-          {`DeepWork ${version} · Assistant ${health.isLoading ? 'checking…' : assistantReady ? `ready (${health.data?.llm.provider})` : 'not set up yet'}`}
+          {`DeepWork ${version} · Assistant ${health.isLoading ? 'checking…' : assistantReady ? 'ready' : health.error ? 'not reachable right now' : 'not set up yet'}`}
         </T>
       </ScrollView>
 
-      <Sheet visible={sheet === 'profile'} onClose={() => setSheet(null)}>
+      <MinutesSheet
+        visible={page === 'lead'}
+        onClose={close}
+        title="Remind me before it starts"
+        hint="A goal, a commitment or a single session can have its own time."
+        value={p.default_lead_min}
+        onChange={(m) => save({ default_lead_min: m ?? 0 })}
+      />
+      <MinutesSheet
+        visible={page === 'call'}
+        onClose={close}
+        title="Call me before it starts"
+        hint="A goal, a commitment or a single session can have its own time."
+        value={p.default_call_min}
+        onChange={(m) => save({ default_call_min: m ?? 0 })}
+      />
+      <TimeSheet
+        visible={page === 'daily'}
+        onClose={close}
+        title="When should I call you?"
+        hint="DeepWork rings, tells you what is on your plan and changes it if you say so. Early in the day it tells today, late in the evening tomorrow."
+        value={hhmm(p.daily_call_at ?? '08:00')}
+        onChange={(daily_call_at) => save({ daily_call_at }, `DeepWork calls you at ${clock(daily_call_at)}.`)}
+        onOff={p.daily_call_at ? () => save({ daily_call_at: null }) : undefined}
+      />
+      <TimeSheet
+        visible={page === 'briefing'}
+        onClose={close}
+        title="Morning note"
+        hint="A short note on days with something planned: how much, and when the first starts."
+        value={hhmm(p.briefing_at ?? '07:30')}
+        onChange={(briefing_at) => save({ briefing_at })}
+        onOff={p.briefing_at ? () => save({ briefing_at: null }) : undefined}
+      />
+      <TimeSheet
+        visible={page === 'evening'}
+        onClose={close}
+        title="Evening review"
+        hint="A short note about what is still open today and what comes tomorrow."
+        value={hhmm(p.evening_at ?? '21:30')}
+        onChange={(evening_at) => save({ evening_at })}
+        onOff={p.evening_at ? () => save({ evening_at: null }) : undefined}
+      />
+      <DurationSheet
+        visible={page === 'target'}
+        onClose={close}
+        title="Deep work in a week"
+        hint="Today and Insights show how far you are."
+        value={p.weekly_target_min ?? 10 * 60}
+        presets={[300, 600, 900, 1200, 1500]}
+        min={30}
+        max={6000}
+        onChange={(weekly_target_min) => save({ weekly_target_min })}
+      />
+
+      <Sheet visible={page === 'profile'} onClose={close}>
         <T variant="h2">Your profile</T>
-        <Field label="Name" value={name} onChangeText={setName} placeholder="Your name" autoFocus />
+        <Field label="Name" value={name} onChangeText={setName} placeholder="Your name" hint="Calls greet you with it." autoFocus />
         {deviceTz !== p.timezone ? (
           <Button
             label={`Use this phone's time zone (${deviceTz})`}
             variant="secondary"
             onPress={() => {
               save({ timezone: deviceTz }, 'Time zone updated. Sessions keep their local times.');
-              setSheet(null);
+              close();
             }}
           />
         ) : (
@@ -320,14 +318,14 @@ export default function Settings() {
           disabled={!name.trim()}
           onPress={() => {
             save({ display_name: name.trim() });
-            setSheet(null);
+            close();
           }}
         />
       </Sheet>
 
-      <Sheet visible={sheet === 'quiet'} onClose={() => setSheet(null)}>
+      <Sheet visible={page === 'quiet'} onClose={close}>
         <T variant="h2">Quiet hours</T>
-        <T tone="secondary">No nudges in this window. The reminder at the very start of a session still comes through.</T>
+        <T tone="secondary">Follow-up questions and deadline notes wait until this time is over. Reminders and calls you planned still come.</T>
         <View style={{ flexDirection: 'row', gap: 10 }}>
           <TimeTile label="From" value={quiet.start} onChange={(start) => setQuiet({ ...quiet, start })} />
           <TimeTile label="Until" value={quiet.end} onChange={(end) => setQuiet({ ...quiet, end })} />
@@ -336,38 +334,15 @@ export default function Settings() {
           label="Save"
           onPress={() => {
             save({ quiet_start: quiet.start, quiet_end: quiet.end });
-            setSheet(null);
+            close();
           }}
         />
       </Sheet>
 
-      <Sheet visible={sheet === 'briefing'} onClose={() => setSheet(null)}>
-        <T variant="h2">Morning briefing</T>
-        <T tone="secondary">A short note on days with sessions: how many, and when the first one starts.</T>
-        <TimeTile label="Time" value={briefing} onChange={setBriefing} />
-        <Button
-          label="Save"
-          onPress={() => {
-            save({ briefing_at: briefing });
-            setSheet(null);
-          }}
-        />
-        {p.briefing_at ? (
-          <Button
-            label="Turn off"
-            variant="secondary"
-            onPress={() => {
-              save({ briefing_at: null });
-              setSheet(null);
-            }}
-          />
-        ) : null}
-      </Sheet>
-
-      <Sheet visible={sheet === 'delete'} onClose={() => setSheet(null)}>
+      <Sheet visible={page === 'delete'} onClose={close}>
         <T variant="h2">Delete all my data</T>
         <T tone="secondary">
-          This removes your goals, sessions, commitments and assistant history from DeepWork, right away, and the app starts fresh. It can't be undone. Export first if you want a copy.
+          This removes your goals, sessions, commitments, reminders and assistant history from DeepWork, right away, and the app starts fresh. It can&apos;t be undone. Export first if you want a copy.
         </T>
         <Field label="Type DELETE to confirm" value={confirm} onChangeText={setConfirm} autoCapitalize="characters" />
         <Button label="Delete everything" variant="danger" disabled={confirm.trim() !== 'DELETE'} loading={busy === 'delete'} onPress={deleteAccount} />

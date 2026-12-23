@@ -5,16 +5,16 @@ import { useState } from 'react';
 import { ScrollView, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { clockAt } from '@/lib/clock';
 import { cadenceLetters, daysLeft, goalNextSession, goalProgress, milestonesDone, startsLater } from '@/lib/model';
 import { useRise } from '@/lib/motion';
 import { useLoadedState, useNow } from '@/lib/queries';
 import { fonts, screenPadding, useTheme } from '@/lib/theme';
-import { localDate, localTime, shortDate, WEEKDAYS_SHORT, weekdayOf } from '@/lib/time';
+import { localDate, shortDate, WEEKDAYS_SHORT, weekdayOf } from '@/lib/time';
 import type { AppState, Goal, GoalStatus } from '@/lib/types';
 import { Card, Chip, IconButton, ProgressRing, Segmented, T, TAB_BAR_SPACE } from '@/ui';
 
 function GoalCard({ state, goal, index, now }: { state: AppState; goal: Goal; index: number; now: Date }) {
-  const { c } = useTheme();
   const rise = useRise(index);
   const tz = state.profile.timezone;
   const pct = goalProgress(goal);
@@ -40,7 +40,7 @@ function GoalCard({ state, goal, index, now }: { state: AppState; goal: Goal; in
                 <Chip
                   icon="clock"
                   tone={isToday ? 'ink' : 'sand'}
-                  label={`${isToday ? 'Today' : WEEKDAYS_SHORT[weekdayOf(nextDay as string)]} ${localTime(next.starts_at, tz)}`}
+                  label={`${isToday ? 'Today' : WEEKDAYS_SHORT[weekdayOf(nextDay as string)]} ${clockAt(next.starts_at, tz)}`}
                 />
               ) : (
                 <T variant="caption" tone="secondary">

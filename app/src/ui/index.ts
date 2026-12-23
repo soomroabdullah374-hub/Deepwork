@@ -7,6 +7,7 @@ export * from './Illustrations';
 export * from './Layout';
 export * from './Overlays';
 export * from './Ring';
+export * from './Rows';
 export * from './Schedule';
 export * from './TabBar';
 export * from './Text';

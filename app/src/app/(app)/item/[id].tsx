@@ -2,8 +2,8 @@
 // what can be done with it. Tapped reminders open here, and every block on the schedule.
 
 import { router, useLocalSearchParams } from 'expo-router';
-import { type ReactNode, useState } from 'react';
-import { Pressable, View } from 'react-native';
+import { useState } from 'react';
+import { View } from 'react-native';
 import { ringHistory } from '../../../../modules/deepwork-call';
 import { AlertTiles } from '@/features/pickers';
 import { RingList, StoryList } from '@/features/rings';
@@ -24,7 +24,7 @@ import { act } from '@/lib/sync';
 import { fonts, useTheme } from '@/lib/theme';
 import { dayLabel, lengthLabel, localDate, minutesBetween, relativeIn } from '@/lib/time';
 import type { Block } from '@/lib/types';
-import { Button, Card, Field, Icon, type IconName, Loading, Screen, SectionTitle, Sheet, T, TopBar } from '@/ui';
+import { Button, Card, Field, Icon, Loading, Row, Rows, Screen, SectionTitle, Sheet, T, TopBar } from '@/ui';
 
 function status(b: Block, now: Date): { text: string; tone: 'mark' | 'danger' | 'success' | 'secondary' } {
   const over = new Date(b.ends_at) <= now;
@@ -45,46 +45,6 @@ function status(b: Block, now: Date): { text: string; tone: 'mark' | 'danger' | 
       if (begun) return { text: 'Now', tone: 'mark' };
       return { text: relativeIn(now, new Date(b.starts_at)), tone: 'mark' };
   }
-}
-
-function Action({ icon, label, hint, danger, onPress }: { icon: IconName; label: string; hint?: string; danger?: boolean; onPress: () => void }) {
-  const { c } = useTheme();
-  return (
-    <Pressable
-      onPress={onPress}
-      accessibilityRole="button"
-      accessibilityLabel={hint ? `${label}. ${hint}` : label}
-      style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 14, minHeight: 56, paddingHorizontal: 16, paddingVertical: 8, opacity: pressed ? 0.7 : 1 })}
-    >
-      <Icon name={icon} size={20} color={danger ? c.danger : c.text} />
-      <View style={{ flex: 1 }}>
-        <T variant="label" tone={danger ? 'danger' : 'text'} style={{ fontSize: 15 }}>
-          {label}
-        </T>
-        {hint ? (
-          <T variant="caption" tone="secondary">
-            {hint}
-          </T>
-        ) : null}
-      </View>
-    </Pressable>
-  );
-}
-
-/** Rows in one card with lines between them. */
-function Actions({ children }: { children: ReactNode[] }) {
-  const { c } = useTheme();
-  const rows = children.filter(Boolean);
-  if (!rows.length) return null;
-  return (
-    <Card padded={false}>
-      {rows.map((row, i) => (
-        <View key={i} style={{ borderTopWidth: i ? 1 : 0, borderColor: c.line }}>
-          {row}
-        </View>
-      ))}
-    </Card>
-  );
 }
 
 /** A note to yourself, saved with the button that appears while it differs. */
@@ -118,6 +78,7 @@ function Details({ block, now }: { block: Block; now: Date }) {
   const goal = goalById(state, block.goal_id);
   const step = goal ? currentMilestone(goal) : null;
   const series = state.commitments.find((x) => x.id === block.commitment_id);
+  const weekly = Boolean(series && !series.one_off_date);
   const title = shownTitle(block, profile);
   const day = localDate(block.starts_at, tz);
   const start = new Date(block.starts_at);
@@ -222,20 +183,23 @@ function Details({ block, now }: { block: Block; now: Date }) {
         </>
       ) : null}
 
-      <Actions>
-        {[
-          open && !over ? <Action key="later" icon="alarm" label="10 minutes later" onPress={() => change('snooze', { minutes: 10 }, 'Moved 10 minutes.')} /> : null,
-          open && !over ? <Action key="move" icon="calendar" label="Move to another time" hint={series && !series.one_off_date ? 'Just this one' : undefined} onPress={move} /> : null,
-          session && late ? <Action key="did" icon="check" label="I did it" hint="Save it as done" onPress={() => setSheet('finish')} /> : null,
-          session && (open || late) ? <Action key="skip" icon="arrowRight" label="Skip it" hint="With a reason, if you like" onPress={() => setSheet('skip')} /> : null,
-          block.status === 'done' ? <Action key="change" icon="pencil" label="Change minutes, focus or note" onPress={() => setSheet('finish')} /> : null,
-          block.status === 'done' ? <Action key="undone" icon="retry" label="Not done after all" onPress={putBack} /> : null,
-          block.status === 'skipped' || block.status === 'cancelled' ? <Action key="back" icon="retry" label="Put it back" onPress={putBack} /> : null,
-          open || block.status === 'missed' ? (
-            <Action key="remove" icon="x" label={series && !series.one_off_date ? 'Remove just this one' : 'Remove it'} hint={session ? 'It counts neither as done nor as skipped' : undefined} onPress={() => change('cancel', {}, 'Removed from your schedule.', true)} />
-          ) : null,
-        ]}
-      </Actions>
+      <Rows>
+        {open && !over ? <Row icon="alarm" label="10 minutes later" onPress={() => change('snooze', { minutes: 10 }, 'Moved 10 minutes.')} /> : null}
+        {open && !over ? <Row icon="calendar" label="Move to another time" caption={weekly ? 'Just this one' : undefined} onPress={move} /> : null}
+        {session && late ? <Row icon="check" label="I did it" caption="Save it as done" onPress={() => setSheet('finish')} /> : null}
+        {session && (open || late) ? <Row icon="arrowRight" label="Skip it" caption="With a reason, if you like" onPress={() => setSheet('skip')} /> : null}
+        {block.status === 'done' ? <Row icon="pencil" label="Change minutes, focus or note" onPress={() => setSheet('finish')} /> : null}
+        {block.status === 'done' ? <Row icon="retry" label="Not done after all" onPress={putBack} /> : null}
+        {block.status === 'skipped' || block.status === 'cancelled' ? <Row icon="retry" label="Put it back" onPress={putBack} /> : null}
+        {open || block.status === 'missed' ? (
+          <Row
+            icon="x"
+            label={weekly ? 'Remove just this one' : 'Remove it'}
+            caption={session ? 'It counts neither as done nor as skipped' : undefined}
+            onPress={() => change('cancel', {}, 'Removed from your schedule.', true)}
+          />
+        ) : null}
+      </Rows>
 
       {open && start > now ? (
         <>
@@ -273,15 +237,18 @@ function Details({ block, now }: { block: Block; now: Date }) {
         </>
       ) : null}
 
-      {series && !(series.one_off_date && over) ? (
+      {series && (weekly || !over) ? (
         <>
-          <SectionTitle>{series.one_off_date ? 'This commitment' : daysPhrase(series.weekdays)}</SectionTitle>
-          <Actions>
-            {[
-              <Action key="edit" icon="pencil" label={series.one_off_date ? 'Edit it' : 'Edit every week'} hint="Name, days, time and reminders" onPress={() => router.replace({ pathname: '/commitment', params: { id: series.id } })} />,
-              <Action key="delete" icon="trash" danger label={series.one_off_date ? 'Delete it' : 'Delete every week'} onPress={() => setSheet('delete')} />,
-            ]}
-          </Actions>
+          <SectionTitle>{weekly ? daysPhrase(series.weekdays) : 'This commitment'}</SectionTitle>
+          <Rows>
+            <Row
+              icon="pencil"
+              label={weekly ? 'Edit every week' : 'Edit it'}
+              caption="Name, days, time and reminders"
+              onPress={() => router.replace({ pathname: '/commitment', params: { id: series.id } })}
+            />
+            <Row icon="trash" danger label={weekly ? 'Delete every week' : 'Delete it'} onPress={() => setSheet('delete')} />
+          </Rows>
         </>
       ) : null}
 
@@ -305,7 +272,7 @@ function Details({ block, now }: { block: Block; now: Date }) {
         }}
       />
       <Sheet visible={sheet === 'delete'} onClose={() => setSheet(null)}>
-        <T variant="h2">{series?.one_off_date ? `Delete ${title}?` : `Delete ${title} from every week?`}</T>
+        <T variant="h2">{weekly ? `Delete ${title} from every week?` : `Delete ${title}?`}</T>
         <T tone="secondary">All its coming times go. Deep work you already did stays in your insights.</T>
         <Button
           label="Delete"

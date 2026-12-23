@@ -150,7 +150,7 @@ export const api = {
 
   deleteCommitment: (id: string) => authed('DELETE', `/commitments/${id}`),
 
-  saveReminder: (input: Partial<ReminderInput>, id?: string) =>
+  saveReminder: (input: ReminderInput, id?: string) =>
     id
       ? authed<Reminder>('PATCH', `/reminders/${id}`, { body: input })
       : authed<Reminder>('POST', '/reminders', { body: input }),
