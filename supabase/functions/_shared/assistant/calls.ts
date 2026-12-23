@@ -40,3 +40,19 @@ export function withCalls(plan: Plan, said: string): Plan {
   };
   return { ...plan, actions: plan.actions.map(withCall) };
 }
+
+const REMIND = / (?:remind[a-z]*|yaad|yad|یاد) /;
+const THEIR_PLAN = / (?:schedule|plan|plans|agenda|day|din|kya|شیڈول|پلان|دن|کیا) /;
+
+/**
+ * "Call me at 6 and remind me to take my medicine" is one call about the medicine. The model now
+ * and then makes it two: a call that doesn't say what it is for, and a question when to remind.
+ */
+export function callInTwo(plan: Plan, said: string): string | null {
+  const words = ` ${plain(said)} `;
+  if (!REMIND.test(words) || THEIR_PLAN.test(words)) return null;
+  const call = plan.actions.find((a) => a.type === 'add_reminder' && a.mode === 'call' && a.start_local && !a.title);
+  const rest = plan.actions.some((a) => a.type === 'clarify' || (a.type === 'add_reminder' && a !== call && a.start_local === call?.start_local));
+  if (!call || !rest) return null;
+  return `They want one call at ${call.start_local!.slice(11, 16)}, about what they want to be reminded of. Make both one add_reminder with that as its title and mode "call", and ask nothing about its time.`;
+}

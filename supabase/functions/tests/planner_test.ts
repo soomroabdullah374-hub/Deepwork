@@ -77,3 +77,18 @@ Deno.test('a day they did not name is asked about once, in their words', async (
   const right = await planned('Deep work tomorrow 3 to 5 pm', work('2026-10-26T15:00'));
   assertEquals(right.asked.length, 1);
 });
+
+Deno.test('a call and what it is about are one thing', async () => {
+  const call = (title: string | null) => ({ ...EMPTY, type: 'add_reminder', summary: 'Call', title, start_local: '2026-10-25T18:30', mode: 'call' });
+  const plan = (...actions: object[]) => ({ reply_language: 'en', reply_text: 'Sure.', reply_tts: 'Sure.', actions });
+  const when = { ...EMPTY, type: 'clarify', summary: 'When', question: 'What time would you like the medicine reminder?' };
+  const said = 'Call me at 6:30 tonight and remind me to take my medicine';
+  const split = await planned(said, plan(call(null), when), plan(call('Take my medicine')));
+  assertEquals([split.asked.length, split.plan.actions.map((a) => a.title)], [2, ['Take my medicine']]);
+  assert(split.asked[1].at(-1)!.content.includes('one call at 18:30'), split.asked[1].at(-1)!.content);
+  assertEquals((await planned(said, plan(call(null), call('Take my medicine')), plan(call('Take my medicine')))).plan.actions.length, 1);
+  // the call is for their plan here: when to remind is a fair question
+  const both = await planned('Call me at 6:30 tonight with my schedule, and remind me to take my medicine', plan(call(null), when));
+  assertEquals([both.asked.length, both.plan.actions.length], [1, 2]);
+  assertEquals((await planned(said, plan(call('Take my medicine')))).asked.length, 1);
+});

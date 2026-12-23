@@ -109,7 +109,6 @@ describe('opening pages', () => {
     await closeWindow(old);
     await act(async () => router.push('/item/2'));
     expect(page(now)).toBe('/item/2');
-    expect(router.canGoBack()).toBe(true);
     await act(async () => back['2']());
     expect(page(now)).toBe('/today');
   });

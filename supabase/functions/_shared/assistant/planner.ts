@@ -3,7 +3,7 @@
 // error, then a polite "say it again" if the second answer is still unusable.
 
 import { config } from '../env.ts';
-import { withCalls } from './calls.ts';
+import { callInTwo, withCalls } from './calls.ts';
 import { calendarLine, planOnOtherDay } from './days.ts';
 import { type ChatMessage, chatJson, type ChatOptions } from './llm.ts';
 import { buildSystemPrompt, type PromptContext } from './prompt.ts';
@@ -262,7 +262,9 @@ export async function planWithLlm(
     tokens = out.tokens;
     const parsed = PlanSchema.safeParse(out.data);
     if (parsed.success) plan = parsed.data;
-    const complaint = parsed.success ? wrongDay(parsed.data) ?? planOnOtherDay(parsed.data, said, ctx.today) : `That JSON does not match the schema (${describeIssues(parsed.error)}).`;
+    const complaint = parsed.success
+      ? wrongDay(parsed.data) ?? planOnOtherDay(parsed.data, said, ctx.today) ?? callInTwo(parsed.data, said)
+      : `That JSON does not match the schema (${describeIssues(parsed.error)}).`;
     if (!complaint) break;
     messages = [
       ...messages,
