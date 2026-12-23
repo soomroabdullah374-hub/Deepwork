@@ -34,6 +34,10 @@ Deno.test('it also stays when they ask something else, or could not be understoo
   assertEquals(after('hmm', plan('Hm?', none)), ['Gym 26T19:00']);
   // no question of its own: then "yes" still means the gym
   for (const language of ['en', 'ur-Latn'] as const) assertEquals(after('hmm', sayAgainPlan(language)), ['Gym 26T19:00']);
+  const again = [keepOpen(waiting, sayAgainPlan('en'), 'hmm'), keepOpen(waiting, sayAgainPlan('ur-Latn'), 'hmm')];
+  assertEquals(again.flatMap((p) => [p.reply_text, p.reply_tts]), [
+    "Sorry, I didn't catch that.", "Sorry, I didn't catch that.", 'Maaf kijiye, main samajh nahi saka.', 'معاف کیجیے، میں سمجھ نہیں سکا۔',
+  ]);
   assertEquals(after('Add a class', plan('What time?', { type: 'clarify', question: 'What time is the class?' })), ['Gym 26T19:00', 'clarify']);
 });
 

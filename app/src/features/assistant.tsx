@@ -255,15 +255,14 @@ function VoiceBar({ turn, level, live, onSkip, onSendNow, onEnd }: { turn: Turn;
 }
 
 /** Goes on from what is on the screen: "make it 8", "and remind me to buy milk". */
-function NextField({ placeholder, unsent, onSend, onTalk }: { placeholder: string; unsent: string; onSend: (text: string) => void; onTalk?: () => void }) {
+function NextField({ placeholder, draft, onDraft, onSend, onTalk }: { placeholder: string; draft: string; onDraft: (text: string) => void; onSend: (text: string) => void; onTalk?: () => void }) {
   const { c } = useTheme();
-  const [draft, setDraft] = useState(unsent);
   const text = draft.trim();
   return (
     <View style={{ flexDirection: 'row', gap: 10, alignItems: 'center' }}>
       <TextInput
         value={draft}
-        onChangeText={setDraft}
+        onChangeText={onDraft}
         placeholder={placeholder}
         placeholderTextColor={c.textMuted}
         onSubmitEditing={() => text && onSend(text)}
@@ -487,6 +486,7 @@ export function Review({
   const goBack = useGoBack();
   const { c } = useTheme();
   const insets = useSafeAreaInsets();
+  const [draft, setDraft] = useState(unsent);
   const changes = changesOf(plan);
   const ready = changes.filter((a) => a.status === 'ok' && !left.has(cardKey(a))).length;
   const nothingToSave = !isOpen(plan);
@@ -526,14 +526,17 @@ export function Review({
             />
           ),
         )}
-        {turn === 'idle' && busy === null ? <NextField placeholder={nothingToSave ? 'Ask or change something else' : 'Change it, or add something'} unsent={unsent} onSend={onNext} /> : null}
+        {turn === 'idle' && busy === null ? <NextField placeholder={nothingToSave ? 'Ask or change something else' : 'Change it, or add something'} draft={draft} onDraft={setDraft} onSend={onNext} /> : null}
       </ScrollView>
       <TopShade />
       <View style={{ paddingHorizontal: screenPadding, paddingTop: 8, paddingBottom: insets.bottom + 12, gap: 8 }}>
         <VoiceBar turn={turn} level={level} {...voiceBar} />
         <View style={{ flexDirection: 'row', gap: 10, alignItems: 'center' }}>
           {turn === 'idle' ? <IconButton icon="mic" label="Answer by voice" tone="kiln" size={52} onPress={onTalk} /> : null}
-          {nothingToSave ? (
+          {draft.trim() ? (
+            // what they wrote may change the plan: it goes first
+            <Button label="Check this first" iconRight="arrowRight" disabled={busy !== null} onPress={() => onNext(draft.trim())} style={{ flex: 1 }} />
+          ) : nothingToSave ? (
             <Button label="Done" onPress={goBack} style={{ flex: 1 }} />
           ) : (
             <Button label={label} disabled={ready === 0 || busy !== null} loading={busy === 'apply'} onPress={onApply} style={{ flex: 1 }} />
@@ -669,6 +672,7 @@ export function Saved({
   const insets = useSafeAreaInsets();
   const tz = useLoadedState().profile.timezone;
   const [showUndo, setShowUndo] = useState(undoUntil > Date.now());
+  const [draft, setDraft] = useState(unsent);
   const applied = useMemo(() => plan.actions.filter((a) => saved.some((x) => x.index === a.index)), [plan, saved]);
   const link = savedLink(applied, saved, (at) => localDate(at, tz));
   const left = Math.max(1000, undoUntil - Date.now() - 2000);
@@ -717,7 +721,7 @@ export function Saved({
         {turn !== 'idle' ? (
           <VoiceBar turn={turn} level={level} {...voiceBar} />
         ) : (
-          <NextField placeholder="Type a change, or tap the mic" unsent={unsent} onSend={onNext} onTalk={onTalk} />
+          <NextField placeholder="Type a change, or tap the mic" draft={draft} onDraft={setDraft} onSend={onNext} onTalk={onTalk} />
         )}
       </View>
     </KeyboardAvoidingView>

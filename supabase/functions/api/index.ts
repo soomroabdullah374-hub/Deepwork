@@ -684,8 +684,8 @@ const RUN = 'select=id,transcript,language,plan,checks,applied_at,undone_at';
 async function runBefore(db: Db, body: { run_id?: unknown; left?: unknown }): Promise<Earlier | null> {
   if (typeof body.run_id !== 'string' || !UUID.test(body.run_id)) return null;
   const [run] = await db.select<RunRow>('assistant_runs', `id=eq.${body.run_id}&${RUN}`);
-  const left = Array.isArray(body.left) ? body.left.map(Number) : [];
-  return run ? earlier({ ...run, plan: PlanSchema.parse(run.plan) }, left) : null;
+  const plan = run && PlanSchema.safeParse(run.plan);
+  return plan?.success ? earlier({ ...run, plan: plan.data }, Array.isArray(body.left) ? body.left.map(Number) : []) : null;
 }
 
 function planResponse(run: { id: string; transcript: string }, plan: Plan, actions: ResolvedAction[], auto: { auto_applied: boolean }) {

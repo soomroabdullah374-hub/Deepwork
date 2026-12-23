@@ -77,6 +77,7 @@ const sameThing = (a: PlanAction, b: PlanAction) =>
   (target(a) === target(b) && (!a.title || !b.title || a.start_local === b.start_local));
 
 const SAY_AGAIN = [sayAgainPlan('en'), sayAgainPlan('ur-Latn')].map((p) => p.reply_text);
+const withoutQuestion = (s: string) => s.replace(/[^.!?؟۔]*[?؟]\s*$/, '').trim();
 
 /** The plan for `text`, with what was still open before it (stillOpen()) and is not mentioned any more. */
 export function keepOpen(open: Plan, next: Plan, text: string): Plan {
@@ -93,8 +94,15 @@ export function keepOpen(open: Plan, next: Plan, text: string): Plan {
   const more = ONE_MORE.test(words);
   if (more && changes.length > before.length) return next;
   const kept = before.filter((a) => !changes.some((b) => (more ? same : sameThing)(a, b)));
-  const rest = next.actions.filter((a) => a.type !== 'none' && !(a.type === 'clarify' && SAY_AGAIN.includes(a.question ?? '')));
-  return kept.length ? { ...next, actions: [...kept, ...rest].slice(0, 8) } : next;
+  if (!kept.length) return next;
+  // the question is then whether to save what waits
+  const again = next.actions.some((a) => SAY_AGAIN.includes(a.question ?? ''));
+  const rest = again ? [] : next.actions.filter((a) => a.type !== 'none');
+  return {
+    ...next,
+    ...(again ? { reply_text: withoutQuestion(next.reply_text), reply_tts: withoutQuestion(next.reply_tts) } : {}),
+    actions: [...kept, ...rest].slice(0, 8),
+  };
 }
 
 /** planWithLlm() for something said in a conversation: `before` is what came right before it. */
