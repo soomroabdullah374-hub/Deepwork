@@ -62,6 +62,10 @@ export interface Reminder {
   /** Once on this day; otherwise weekly on `weekdays`. */
   on_date: string | null;
   weekdays: number[];
+  /** The notification before it: minutes (0: none; null: the usual time from Settings). */
+  lead_min: number | null;
+  /** The call: minutes before (0: at its time; null: the usual time from Settings). No calls: `mode`. */
+  call_lead_min: number | null;
   enabled: boolean;
   created_by: string;
   created_at: string;

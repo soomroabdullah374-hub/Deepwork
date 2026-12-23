@@ -2,7 +2,7 @@ import { describe, expect, it } from '@jest/globals';
 import { closing, opening, sayAsked, sayAt, sayDay, sayIn, sayLength, sayPlanFor, sayTime, tellAsked, tellPlan } from '../say';
 import type { PhoneAlarm } from '../plan';
 import type { AppState, AssistantPlan } from '../types';
-import { block, commitment, makeState, TZ } from './fixtures';
+import { block, commitment, makeState, reminder, TZ } from './fixtures';
 import { localToUtc } from '../time';
 
 const both = (l: { text: string; tts: string }) => [l.text, l.tts];
@@ -70,6 +70,23 @@ describe('the plan of the day you ask about', () => {
     const ur = sayPlanFor(urdu({ blocks: wed.blocks }), '2026-10-28', now);
     expect(both(ur[0])).toEqual(['Budh ko aap ka 1 kaam hai.', 'بدھ کو آپ کا ایک کام ہے۔']);
     expect(both(ur[1])).toEqual(['Subah 7 baje Gym, subah 8 baje tak.', 'صبح سات بجے Gym، صبح آٹھ بجے تک۔']);
+  });
+
+  it('with your own reminders', () => {
+    const one = { reminders: [reminder('r1', 'Call Ammi', '18:45', { on_date: '2026-10-25', weekdays: [] })] };
+    expect(plan(null, makeState(one))).toBe('You have 1 thing today. At 6 PM, Cloud Data Engineering labs, for 1 hour. You also have a reminder at 6:45 PM: Call Ammi.');
+    expect(plan(null, makeState({ ...one, blocks: [] }))).toBe('You have a reminder today at 6:45 PM: Call Ammi.');
+    const two = { blocks: [], reminders: [...one.reminders, reminder('r2', 'Medicine', '21:00')] };
+    expect(plan(null, makeState(two))).toBe('You have 2 reminders today: Call Ammi at 6:45 PM and Medicine at 9 PM.');
+    expect(plan('2026-10-28', makeState(two))).toBe('You have a reminder on Wednesday at 9 PM: Medicine.');
+    const ur = (over: Partial<AppState>, date: string | null = null) => sayPlanFor(urdu(over), date, now).slice(-1)[0];
+    expect(both(ur(one))).toEqual(['Aur shaam paune 7 baje aap ka reminder hai: Call Ammi.', 'اور شام پونے سات بجے آپ کا ریمائنڈر ہے: Call Ammi۔']);
+    expect(both(ur({ ...one, blocks: [] }))).toEqual(['Aaj shaam paune 7 baje aap ka reminder hai: Call Ammi.', 'آج شام پونے سات بجے آپ کا ریمائنڈر ہے: Call Ammi۔']);
+    expect(both(ur(two))).toEqual([
+      'Aaj aap ke 2 reminders hain: Call Ammi shaam paune 7 baje aur Medicine raat 9 baje.',
+      'آج آپ کے دو ریمائنڈر ہیں: Call Ammi شام پونے سات بجے اور Medicine رات نو بجے۔',
+    ]);
+    expect(ur({ reminders: two.reminders }).text).toBe('Aur aap ke 2 reminders hain: Call Ammi shaam paune 7 baje aur Medicine raat 9 baje.');
   });
 
   it('says so when there is nothing, or when it is too far ahead', () => {
@@ -211,6 +228,27 @@ describe('what DeepWork says when you pick up', () => {
   it('says when a day is free', () => {
     const line = opening(call({ about: 'day' }), makeState({ blocks: [] }), at('2026-10-26T08:00'));
     expect(line.text).toBe('Hello Abdullah, this is DeepWork. There is nothing on your plan for the rest of today. Shall we add something?');
+  });
+
+  it('tells the day it was asked for', () => {
+    const now = at('2026-10-25T17:30');
+    expect(opening(call({ about: 'day', date: '2026-10-26' }), makeState(), now).text).toContain('You have 2 things tomorrow.');
+    // planned yesterday for a day that is here now, or for one that is over: what is left of today
+    expect(opening(call({ about: 'day', date: '2026-10-25' }), makeState(), now).text).toContain('You have 1 thing today.');
+    expect(opening(call({ about: 'day', date: '2026-10-24' }), makeState(), now).text).toContain('You have 1 thing today.');
+  });
+
+  it('gives your own reminder before its time, with how long is left', () => {
+    const alarm = call({ kind: 'custom_call', about: 'note', title: 'Call Ammi', at: at('2026-10-25T18:30').getTime(), starts_at: at('2026-10-25T18:45').getTime() });
+    expect(opening(alarm, makeState(), at('2026-10-25T18:30')).text).toBe(
+      'Hello Abdullah, this is DeepWork. Your reminder is in 15 minutes, at 6:45 PM: Call Ammi. Shall I remind you again later?',
+    );
+    expect(both(opening(alarm, urdu(), at('2026-10-25T18:30')))).toEqual([
+      'Assalam-o-alaikum Abdullah, yeh DeepWork ki call hai. 15 minute mein, shaam paune 7 baje, aap ka reminder hai: Call Ammi. Baad mein dobara yaad dilana hai?',
+      'السلام علیکم Abdullah، یہ ڈیپ ورک کی کال ہے۔ پندرہ منٹ میں، شام پونے سات بجے، آپ کا ریمائنڈر ہے: Call Ammi۔ بعد میں دوبارہ یاد دلانا ہے؟',
+    ]);
+    // the second ring, at the time itself
+    expect(opening(alarm, makeState(), at('2026-10-25T18:45')).text).toContain('You asked me to remind you at 6:45 PM: Call Ammi.');
   });
 
   it('gives your own reminder in your words', () => {

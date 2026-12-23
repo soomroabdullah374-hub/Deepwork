@@ -7,8 +7,9 @@ import { localToUtc } from '../../lib/time';
 
 const mockAct = jest.fn<(id: string, action: string, body?: object) => Promise<Block>>();
 const mockGoOffIn = jest.fn();
+const mockFinish = jest.fn();
 jest.mock('../../lib/sync', () => ({ act: mockAct }));
-jest.mock('../../../modules/deepwork-call', () => ({ goOffIn: mockGoOffIn }));
+jest.mock('../../../modules/deepwork-call', () => ({ goOffIn: mockGoOffIn, finishReminder: mockFinish }));
 
 const { choicesFor } = require('../choices') as typeof import('../choices');
 const alarm = (over: Partial<PhoneAlarm>): PhoneAlarm => ({
@@ -56,6 +57,12 @@ describe('the buttons on a call', () => {
     state.profile.language = 'ur-Latn';
     const out = await pick(session, state, 'snooze').run();
     expect(out).toEqual({ ask: { text: 'Us waqt Gym hai. Kis waqt rakhein?', tts: 'اس وقت Gym ہے۔ کس وقت رکھیں؟' } });
+  });
+
+  it('done with a reminder of your own: the phone hears it, so nothing more comes', async () => {
+    const note = alarm({ about: 'note', reminder_id: 'r1' });
+    expect(await pick(note, makeState(), 'done').run()).toMatchObject({ say: { text: 'Well done. Bye.' } });
+    expect(mockFinish).toHaveBeenCalledWith(note);
   });
 
   it('again in 10 minutes rings even though this call was answered', async () => {

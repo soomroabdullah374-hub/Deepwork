@@ -145,14 +145,21 @@ const BEFORE_MAX = 240;
 export interface MinutesChoice {
   title: string;
   hint?: string;
-  /** Minutes before; 0: off; null: what applies anyway. */
+  /** Minutes before; 0: `zero`; null: what applies anyway. */
   value: number | null;
-  /** What applies while nothing is set here. Leave out where there is nothing above it. */
-  usual?: number;
+  /** What 0 means: off, unless it is a time of its own ("At its time"). */
+  zero?: string;
+  /** Where 0 is a time: the choice of nothing at all. */
+  off?: { on: boolean; choose: () => void };
+  /** What applies while nothing is set here (null: nothing at all). Leave out where there is nothing above it. */
+  usual?: number | null;
   /** Where that comes from: "Usual", "As the goal". */
   usualName?: string;
   onChange: (minutes: number | null) => void;
 }
+
+const OFF = 'Off';
+const before = (minutes: number | null, zero: string) => (minutes === null ? OFF : minutes ? lengthLabel(minutes) : zero);
 
 /** How long before: common choices, off, or any time typed ("25 min", "aadha ghanta"). */
 export function MinutesSheet({ visible, onClose, ...choice }: MinutesChoice & { visible: boolean; onClose: () => void }) {
@@ -163,7 +170,7 @@ export function MinutesSheet({ visible, onClose, ...choice }: MinutesChoice & { 
   );
 }
 
-function MinutesPick({ title, hint, value, usual, usualName = 'Usual', onChange, onClose }: MinutesChoice & { onClose: () => void }) {
+function MinutesPick({ title, hint, value, zero = OFF, off, usual, usualName = 'Usual', onChange, onClose }: MinutesChoice & { onClose: () => void }) {
   const [typed, setTyped] = useState('');
   const parsed = typed.trim() ? parseDuration(typed) : null;
   const fits = parsed !== null && parsed >= 1 && parsed <= BEFORE_MAX;
@@ -172,16 +179,21 @@ function MinutesPick({ title, hint, value, usual, usualName = 'Usual', onChange,
     onClose();
   };
   const chip = (label: string, minutes: number | null) => (
-    <Chip key={label} label={label} selected={value === minutes} tone="kiln" onPress={() => use(minutes)} />
+    <Chip key={label} label={label} selected={!off?.on && value === minutes} tone="kiln" onPress={() => use(minutes)} />
   );
+  const none = () => {
+    off?.choose();
+    onClose();
+  };
   return (
     <>
       <T variant="h2">{title}</T>
       {hint ? <T tone="secondary">{hint}</T> : null}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-        {usual !== undefined ? chip(`${usualName}: ${usual ? lengthLabel(usual) : 'off'}`, null) : null}
+        {usual !== undefined ? chip(`${usualName}: ${before(usual, zero).replace(/^[A-Z]/, (x) => x.toLowerCase())}`, null) : null}
+        {off ? chip(zero, 0) : null}
         {BEFORE.map((m) => chip(lengthLabel(m), m))}
-        {chip('Off', 0)}
+        {off ? <Chip label={OFF} selected={off.on} tone="kiln" onPress={none} /> : chip(zero, 0)}
       </View>
       <Field
         label="Or type it"
@@ -199,21 +211,21 @@ function MinutesPick({ title, hint, value, usual, usualName = 'Usual', onChange,
   );
 }
 
-/** A tile like "Reminder 30 min before". */
+/** A tile like "Notification 30 min before". */
 export function MinutesTile({ label, ...choice }: MinutesChoice & { label: string }) {
   const [open, setOpen] = useState(false);
-  const { value, usual, usualName = 'Usual' } = choice;
-  const shown = value ?? usual ?? 0;
-  const note = value === null ? usualName.toLowerCase() : shown ? 'before' : undefined;
+  const { value, zero = OFF, off, usual, usualName = 'Usual' } = choice;
+  const shown = off?.on ? null : (value ?? usual ?? null);
+  const note = off?.on ? undefined : shown ? 'before' : value === null ? usualName.toLowerCase() : undefined;
   return (
     <>
-      <Tile label={label} value={shown ? lengthLabel(shown) : 'Off'} note={note} onPress={() => setOpen(true)} />
+      <Tile label={label} value={before(shown, zero)} note={note} onPress={() => setOpen(true)} />
       <MinutesSheet visible={open} onClose={() => setOpen(false)} {...choice} />
     </>
   );
 }
 
-/** Both tiles side by side: the reminder, and the call when that goes unanswered. */
+/** Both tiles side by side: the notification and the call before something on the calendar. */
 export function AlertTiles({
   lead,
   call,
@@ -232,8 +244,8 @@ export function AlertTiles({
   return (
     <View style={{ flexDirection: 'row', gap: 10 }}>
       <MinutesTile
-        label="Reminder"
-        title="Remind me before it starts"
+        label="Notification"
+        title="How long before should your phone notify you?"
         value={lead}
         usual={usual.lead}
         usualName={usualName}
@@ -241,8 +253,8 @@ export function AlertTiles({
       />
       <MinutesTile
         label="Call"
-        title="Call me before it starts"
-        hint={callMode === 'missed' ? 'It only rings if you did not answer the reminder.' : 'It always rings. Settings › Calls can limit it to missed reminders.'}
+        title="How long before should it call you?"
+        hint={callMode === 'missed' ? 'It only rings if you missed the notification.' : undefined}
         value={call}
         usual={usual.call}
         usualName={usualName}

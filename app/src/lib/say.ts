@@ -3,7 +3,7 @@
 // Urdu) and `tts` for the voice (Urdu script for Urdu). Composed here on the phone, so a call
 // speaks at once and also without internet.
 
-import { agenda, dayToTell, freeGaps, shownTitle } from './agenda';
+import { agenda, dayOfCall, type DayReminder, type DayToTell, dayToTell, freeGaps, remindersOn, shownTitle, wholeDay } from './agenda';
 import type { Line } from './conversation';
 import type { PhoneAlarm } from './plan';
 import { addDays, daysBetween, localDate, localTime, minutesBetween, MONTHS_LONG, timeToMinutes, WEEKDAYS_LONG, weekdayOf } from './time';
@@ -203,13 +203,38 @@ function aboutBlock(state: AppState, block: Block, now: Date): Line[] {
   return lines;
 }
 
-/** Those items, read out one by one with their time and how long. */
-function readOut(state: AppState, items: Block[], day: Line, now: Date): Line[] {
+/** Your own reminders of a day in one sentence; `also`: after what is on the calendar. */
+function sayReminders(reminders: DayReminder[], day: Line, also: boolean, { language, timezone: tz }: Pick<Profile, 'language' | 'timezone'>): Line {
+  const urdu = language === 'ur-Latn';
+  const n = reminders.length;
+  const at = (r: DayReminder) => sayAt(localTime(r.at, tz), language);
+  if (n === 1) {
+    const parts = { day: also ? { text: 'aur', tts: 'اور' } : day, at: at(reminders[0]), title: reminders[0].title };
+    return urdu
+      ? capital(fill('{day} {at} aap ka reminder hai: {title}.', '{day} {at} آپ کا ریمائنڈر ہے: {title}۔', parts))
+      : same(`You ${also ? 'also have a reminder' : `have a reminder ${day.text}`} ${parts.at.text}: ${parts.title}.`);
+  }
+  const each = reminders.slice(0, READ_OUT).map((r): Line => {
+    const when = at(r);
+    return urdu ? fill('{title} {when}', '{title} {when}', { title: r.title, when }) : same(`${r.title} ${when.text}`);
+  });
+  if (n > READ_OUT) each.push(urdu ? fill('{rest} mazeed', '{rest} مزید', { rest: number(n - READ_OUT) }) : same(`${n - READ_OUT} more`));
+  const list = (side: 'text' | 'tts', and: string, comma: string) => `${each.slice(0, -1).map((l) => l[side]).join(comma)}${and}${each.at(-1)?.[side]}`;
+  return urdu
+    ? capital(fill('{day} aap ke {n} reminders hain: {list}.', '{day} آپ کے {n} ریمائنڈر ہیں: {list}۔', {
+      day: also ? { text: 'aur', tts: 'اور' } : day, n: number(n), list: { text: list('text', ' aur ', ', '), tts: list('tts', ' اور ', '، ') },
+    }))
+    : same(`You ${also ? 'also have' : 'have'} ${n} reminders${also ? '' : ` ${day.text}`}: ${list('text', ' and ', ', ')}.`);
+}
+
+/** A day, read out one by one: what is on the calendar with its time and how long, then your reminders. */
+function readOut(state: AppState, { items, reminders }: Pick<DayToTell, 'items' | 'reminders'>, day: Line, now: Date): Line[] {
   const { profile } = state;
   const language = profile.language;
   const urdu = language === 'ur-Latn';
   const tz = profile.timezone;
   const n = items.length;
+  if (!n) return [sayReminders(reminders, day, false, profile)];
   const lines: Line[] = [urdu
     ? capital(fill(`{day} aap ${n === 1 ? 'ka' : 'ke'} {n} kaam ${n === 1 ? 'hai' : 'hain'}.`, `{day} آپ ${n === 1 ? 'کا' : 'کے'} {n} کام ${n === 1 ? 'ہے' : 'ہیں'}۔`, { day, n: number(n) }))
     : same(`You have ${n} thing${n === 1 ? '' : 's'} ${day.text}.`)];
@@ -231,8 +256,11 @@ function readOut(state: AppState, items: Block[], day: Line, now: Date): Line[] 
     const rest = number(n - READ_OUT);
     lines.push(urdu ? fill('Aur {rest} kaam mazeed.', 'اور {rest} کام مزید۔', { rest }) : same(`And ${rest.text} more.`));
   }
+  if (reminders.length) lines.push(sayReminders(reminders, day, true, profile));
   return lines;
 }
+
+const anything = (day: Pick<DayToTell, 'items' | 'reminders'>): boolean => day.items.length + day.reminders.length > 0;
 
 const nothingLeft = (language: CallLanguage): Line =>
   language === 'en' ? same('There is nothing on your plan for the rest of today.') : { text: 'Aaj ab aap ke plan mein kuch nahi hai.', tts: 'آج اب آپ کے پلان میں کچھ نہیں ہے۔' };
@@ -240,9 +268,9 @@ const nothingLeft = (language: CallLanguage): Line =>
 /** The day worth telling now: the rest of today, or tomorrow once today is over. */
 export function sayDayPlan(state: AppState, now: Date): Line[] {
   const { language, timezone } = state.profile;
-  const { items, today, date } = dayToTell(state, now);
-  if (items.length) return readOut(state, items, sayDay(date, localDate(now, timezone), language), now);
-  if (today) return [nothingLeft(language)];
+  const day = dayToTell(state, now);
+  if (anything(day)) return readOut(state, day, sayDay(day.date, localDate(now, timezone), language), now);
+  if (day.today) return [nothingLeft(language)];
   return [language === 'en' ? same('There is nothing on your plan for tomorrow yet.') : { text: 'Kal ke liye abhi kuch nahi hai.', tts: 'کل کے لیے ابھی کچھ نہیں ہے۔' }];
 }
 
@@ -255,9 +283,9 @@ export function sayPlanFor(state: AppState, asked: string | null | undefined, no
   const urdu = language === 'ur-Latn';
   const today = localDate(now, timezone);
   const date = asked && asked > today ? asked : today;
-  const items = agenda(state, date, now);
+  const there = wholeDay(state, date, now);
   const day = sayDay(date, today, language);
-  if (items.length) return readOut(state, items, day, now);
+  if (anything(there)) return readOut(state, there, day, now);
   if (date === today) return [nothingLeft(language)];
   if (daysBetween(today, date) >= BOOKED_DAYS) {
     return [urdu
@@ -319,9 +347,18 @@ function sayDays(state: AppState, from: string, until: string, now: Date): Line 
   const urdu = language === 'ur-Latn';
   const today = localDate(now, tz);
   const items: Block[] = [];
-  for (let date = from; date <= until; date = addDays(date, 1)) items.push(...agenda(state, date, now));
+  let reminders = 0;
+  for (let date = from; date <= until; date = addDays(date, 1)) {
+    items.push(...agenda(state, date, now));
+    reminders += remindersOn(state, date, now).length;
+  }
   const days = { from: from === today ? sayDay(from, today, language) : weekday(from, language), until: weekday(until, language) };
   if (!items.length) {
+    if (reminders) {
+      return urdu
+        ? capital(fill(`{from} se {until} tak {n} ${reminders === 1 ? 'reminder hai' : 'reminders hain'}, aur calendar par kuch nahi.`, `{from} سے {until} تک {n} ریمائنڈر ${reminders === 1 ? 'ہے' : 'ہیں'}، اور کیلنڈر پر کچھ نہیں۔`, { ...days, n: number(reminders) }))
+        : same(`You have ${reminders} reminder${reminders === 1 ? '' : 's'} from ${days.from.text} to ${days.until.text}, and nothing on the calendar.`);
+    }
     return urdu ? capital(fill('{from} se {until} tak kuch nahi hai.', '{from} سے {until} تک کچھ نہیں ہے۔', days)) : same(`There is nothing from ${days.from.text} to ${days.until.text}.`);
   }
   const n = items.length;
@@ -331,9 +368,13 @@ function sayDays(state: AppState, from: string, until: string, now: Date): Line 
     at: sayAt(localTime(first.starts_at, tz), language),
     title: shownTitle(first, profile),
   };
-  return urdu
+  const all = urdu
     ? capital(fill(`{from} se {until} tak aap ${n === 1 ? 'ka' : 'ke'} {n} kaam ${n === 1 ? 'hai' : 'hain'}. Pehla {day} {at}, {title}.`, `{from} سے {until} تک آپ ${n === 1 ? 'کا' : 'کے'} {n} کام ${n === 1 ? 'ہے' : 'ہیں'}۔ پہلا {day} {at}، {title}۔`, { ...days, ...next, n: number(n) }))
     : same(`You have ${n} thing${n === 1 ? '' : 's'} from ${days.from.text} to ${days.until.text}. The first is ${next.title}, ${next.day.text} ${next.at.text}.`);
+  if (!reminders) return all;
+  return join(all, urdu
+    ? fill(`Aur {n} ${reminders === 1 ? 'reminder' : 'reminders'} bhi.`, 'اور {n} ریمائنڈر بھی۔', { n: number(reminders) })
+    : same(`You also have ${reminders} reminder${reminders === 1 ? '' : 's'}.`));
 }
 
 /** What they asked to see on the assistant's screen: a day and when they are free, several days in short, or how it went. */
@@ -374,14 +415,24 @@ export function opening(call: PhoneAlarm, state: AppState | null, now: Date): Li
       : same("This is a test call, and it is coming through fine. Now say something, for example: what is on my plan today?"));
   }
   if (call.about === 'note') {
-    const at = sayAt(localTime(call.at, state.profile.timezone), language);
+    const time = call.starts_at ?? call.at;
+    const at = sayAt(localTime(time, state.profile.timezone), language);
+    const minutes = Math.round((time - now.getTime()) / 60_000);
+    if (minutes > 0) {
+      const soon = sayIn(minutes, language);
+      return join(greeting, urdu
+        ? fill('{soon}, {at}, aap ka reminder hai: {title}.', '{soon}، {at}، آپ کا ریمائنڈر ہے: {title}۔', { soon, at, title: call.title })
+        : same(`Your reminder is ${soon.text}, ${at.text}: ${call.title}.`), ASK.again[language]);
+    }
     return join(greeting, urdu
       ? fill('Aap ne {at} yaad dilane ko kaha tha: {title}.', 'آپ نے {at} یاد دلانے کو کہا تھا: {title}۔', { at, title: call.title })
       : same(`You asked me to remind you ${at.text}: ${call.title}.`), ASK.again[language]);
   }
   if (call.about === 'day') {
-    const { items } = dayToTell(state, now);
-    return join(greeting, ...sayDayPlan(state, now), (items.length ? ASK.changeDay : ASK.add)[language]);
+    const day = dayOfCall(state, call.date, now);
+    // the day it was asked for ("tell me about Friday"), else what is worth telling now
+    const told = day.date === call.date && !day.today ? sayPlanFor(state, day.date, now) : sayDayPlan(state, now);
+    return join(greeting, ...told, (anything(day) ? ASK.changeDay : ASK.add)[language]);
   }
   const block = state.blocks.find((b) => b.id === call.block_id);
   return block ? join(greeting, ...aboutBlock(state, block, now)) : plain;

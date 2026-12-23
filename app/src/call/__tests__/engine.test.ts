@@ -42,6 +42,7 @@ beforeEach(() => {
     ask: jest.fn(async () => turn()),
     plan: jest.fn((date: string | null) => same(`Plan of ${date ?? 'today'}. Kuch badalna hai?`)),
     changed: jest.fn(),
+    finished: jest.fn(),
     hangUp: jest.fn(),
   } as unknown as jest.Mocked<CallIo>;
 });
@@ -95,6 +96,22 @@ describe('a call', () => {
     expect(io.changed).not.toHaveBeenCalled();
     await jest.advanceTimersByTimeAsync(2000);
     expect(io.hangUp).toHaveBeenCalledWith('deepwork://focus/b7');
+  });
+
+  it('done or not today, about a reminder of your own: the phone keeps quiet about it from now on', async () => {
+    io.ask
+      .mockResolvedValueOnce(turn({ action: { type: 'done', ok: true, block_id: 'b7' }, changed: true }))
+      .mockResolvedValueOnce(turn({ action: { type: 'done', ok: false, block_id: null } }))
+      .mockResolvedValueOnce(turn({ action: { type: 'done', ok: true, block_id: null }, end_call: true }));
+    await begin();
+    await talk();
+    expect(io.finished).not.toHaveBeenCalled(); // that one is on the plan
+    await jest.advanceTimersByTimeAsync(400);
+    await talk();
+    expect(io.finished).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(400);
+    await talk();
+    expect(io.finished).toHaveBeenCalledTimes(1);
   });
 
   it('reads out the day you ask about, and listens again', async () => {

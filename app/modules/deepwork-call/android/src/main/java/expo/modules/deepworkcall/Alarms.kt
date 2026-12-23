@@ -93,14 +93,33 @@ internal object Alarms {
     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
   )
 
-  /** Something is due: `source` is its alarm, the server's push, or a late find. Each goes off once. */
+  /**
+   * Something is due: `source` is its alarm or the server's push. What else is due about the same
+   * thing at this moment goes off with it, the call first, so its note can keep quiet under the
+   * ringtone. (Android brings two alarms of one moment in any order.)
+   */
   fun goOff(context: Context, alarm: Alarm, source: String) {
+    Store.plan(context)
+      .filter { it.id == alarm.id || (alarm.group.isNotEmpty() && it.group == alarm.group && it.at == alarm.at) }
+      .forEach { carryOut(context, it, source) }
+  }
+
+  /** Why nothing has to happen any more, or null. */
+  private fun notNeeded(context: Context, alarm: Alarm): String? = when {
+    alarm.unlessAnswered && Store.answered(context, alarm.group) -> "answered"
+    alarm.unlessCalled && Store.called(context, alarm.group) -> "called"
+    else -> null
+  }
+
+  /** Each alarm goes off once. */
+  private fun carryOut(context: Context, alarm: Alarm, source: String) {
     val now = Clock.now()
     if (!Store.claim(context, alarm.id)) return
     val late = if (now - alarm.at > MINUTE) "$source, ${(now - alarm.at) / MINUTE} min late" else source
+    val needless = notNeeded(context, alarm)
     when {
+      needless != null -> Store.log(context, alarm, "not_needed", needless)
       now > alarm.until -> Store.log(context, alarm, "late", late)
-      alarm.unlessAnswered && Store.answered(context, alarm.group) -> Store.log(context, alarm, "not_needed", late)
       alarm.mode == Alarm.CALL -> RingService.ring(context, alarm, late)
       alarm.mode == Alarm.SILENT -> {
         Store.log(context, alarm, "synced", late)
@@ -123,19 +142,21 @@ internal object Alarms {
     val silent = past.filter { it.id !in fired }
     if (silent.isEmpty()) return
     val started = now - SystemClock.elapsedRealtime()
-    // the newest of each session, unless something newer about it was already shown
-    val useful = past.groupBy { it.group.ifEmpty { it.id } }
-      .values.map { about -> about.maxBy { it.at } }
-      .filter { now <= it.until && (ring || it.mode != Alarm.CALL) }
+    fun helps(alarm: Alarm) = now <= alarm.until && (ring || alarm.mode != Alarm.CALL) && notNeeded(context, alarm) == null
+    // the last of each thing that still helps, unless something later about it already went off
+    val useful = past.filter { it.id in fired || helps(it) }
+      .groupBy { it.group.ifEmpty { it.id } }
+      .values.flatMap { about -> about.filter { it.at == about.last().at } }
       .map { it.id }
       .toSet()
     for (alarm in silent) {
       val why = if (alarm.at < started) "phone_off" else "blocked"
       if (alarm.id in useful) {
         Store.log(context, alarm, why)
-        goOff(context, alarm, "found late")
-      } else if (Store.claim(context, alarm.id)) {
-        Store.log(context, alarm, why)
+        carryOut(context, alarm, "found late")
+      } else {
+        val needless = notNeeded(context, alarm)
+        if (Store.claim(context, alarm.id)) Store.log(context, alarm, if (needless == null) why else "not_needed", needless ?: "")
       }
     }
   }

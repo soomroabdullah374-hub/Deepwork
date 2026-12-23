@@ -81,18 +81,24 @@ class PhoneTest {
     Alarms.arm(app)
   }
 
-  /** Time passes; alarms that come due are delivered as Android would. */
-  private fun pass(minutes: Int, seconds: Int = 0) {
+  /** Time passes; alarms that come due are delivered as Android would, `first` before others of its moment. */
+  private fun pass(minutes: Int, seconds: Int = 0, first: String? = null) {
     val end = now + minutes * MINUTE + seconds * 1000
+    val id = { it: ShadowAlarmManager.ScheduledAlarm -> shadowOf(it.operation).savedIntent.data?.schemeSpecificPart }
     while (true) {
-      val next = alarms.scheduledAlarms.filter { it.triggerAtTime <= end }.minByOrNull { it.triggerAtTime } ?: break
-      if (next.triggerAtTime > now) shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(next.triggerAtTime - now))
+      val next = alarms.scheduledAlarms.filter { it.triggerAtTime <= end }.minWithOrNull(compareBy({ it.triggerAtTime }, { id(it) != first }))
+      // in short steps: a call that ends can set another alarm
+      val step = minOf(next?.triggerAtTime ?: end, end, now + 10_000)
+      if (step > now) {
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(step - now))
+        continue
+      }
+      if (next == null) break
       val intent = shadowOf(next.operation).savedIntent
       app.getSystemService(AlarmManager::class.java).cancel(next.operation!!)
       AlarmReceiver().onReceive(app, intent)
       startServices()
     }
-    if (end > now) shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(end - now))
   }
 
   /** Robolectric only records service starts, so the ringing one is run here. */
@@ -316,12 +322,16 @@ class PhoneTest {
     assertEquals(listOf("c rang", "c answered"), history)
   }
 
+  private fun declineOnBanner() {
+    val call = notes.allNotifications.single { it.channelId == Notes.CALLS }
+    ButtonReceiver().onReceive(app, shadowOf(call.actions[0].actionIntent).savedIntent)
+  }
+
   @Test
   fun `declining is an answer`() {
     plan(missable())
     pass(30, 5)
-    val call = notes.allNotifications.single { it.channelId == Notes.CALLS }
-    ButtonReceiver().onReceive(app, shadowOf(if (call.actions.size > 1) call.actions[0].actionIntent else null).savedIntent)
+    declineOnBanner()
     assertNull(RingService.ringing)
     pass(20)
     assertEquals(listOf("c rang", "c pressed", "c declined"), history)
@@ -430,7 +440,168 @@ class PhoneTest {
     assertNotNull(RingService.ringing)
   }
 
+  // ----- the call that stands by for the start, and "It's time" ------------------------------------------
+
+  private val start get() = evening + 40 * MINUTE
+
+  /** Rings when it starts, unless a call about it has rung before. */
+  private fun standby(change: JSONObject.() -> Unit = {}) =
+    alarm("c0", 40, "call") { put("unless_called", true).put("until", start + 30 * MINUTE); change() }
+
+  private fun itsTime(change: JSONObject.() -> Unit = {}) =
+    alarm("s", 40) { put("kind", "start").put("title", "It's time").put("until", start + 60 * MINUTE); change() }
+
+  /** Shown without a sound or a banner of its own. */
+  private fun Notification.silent() = group != null && groupAlertBehavior == Notification.GROUP_ALERT_SUMMARY
+
+  @Test
+  fun `the usual day, a notification, a call and it's time`() {
+    plan(alarm("a", 10), alarm("c", 25, "call"), standby(), itsTime())
+    pass(10)
+    assertEquals("Starts in 30 min", shown.single().text())
+    assertFalse(shown.single().silent())
+    pass(15, 5)
+    assertEquals("c", RingService.ringing?.id)
+    RingService.answered(app, RingService.ringing!!)
+    pass(15)
+    assertNull(RingService.ringing)
+    assertEquals("It's time", shown.single().title())
+    assertFalse(shown.single().silent())
+    assertEquals(listOf("a shown", "c rang", "c answered", "c0 not_needed", "s shown"), history)
+  }
+
+  private fun ringsAtTheStart(first: String) {
+    plan(standby(), itsTime())
+    pass(40, first = first)
+    assertEquals("c0", RingService.ringing?.id)
+    // the ringtone is what you hear; the note lies ready under it
+    assertEquals("It's time", shown.single().title())
+    assertTrue(shown.single().silent())
+    assertEquals(listOf("c0 rang", "s shown"), history.sorted())
+  }
+
+  @Test
+  fun `added too late for the call before it, it rings when it starts`() = ringsAtTheStart(first = "c0")
+
+  @Test
+  fun `also when Android brings the note's alarm before the call's`() = ringsAtTheStart(first = "s")
+
+  @Test
+  fun `answering the call at the start takes its note away`() {
+    plan(standby(), itsTime())
+    pass(40, 5)
+    RingService.answered(app, RingService.ringing!!)
+    assertEquals(0, shown.size)
+  }
+
+  @Test
+  fun `declining it leaves the note, to start from there`() {
+    plan(standby(), itsTime())
+    pass(40, 5)
+    declineOnBanner()
+    assertNull(RingService.ringing)
+    assertEquals("It's time", shown.single().title())
+  }
+
+  @Test
+  fun `one missed before it starts does not ring a third time`() {
+    plan(alarm("c", 25, "call"), standby(), itsTime())
+    pass(39)
+    assertEquals(listOf("rang", "missed", "rang", "missed"), history.map { it.substringAfterLast(' ') })
+    pass(1)
+    assertNull(RingService.ringing)
+    assertEquals("It's time", shown.single().title())
+    assertFalse(shown.single().silent())
+  }
+
+  @Test
+  fun `a call that never got to ring is made up for at the start`() {
+    app.getSystemService(AudioManager::class.java).mode = AudioManager.MODE_IN_CALL
+    plan(alarm("c", 25, "call"), standby(), itsTime())
+    pass(39)
+    assertEquals(listOf("busy", "busy"), history.map { it.substringAfterLast(' ') })
+    app.getSystemService(AudioManager::class.java).mode = AudioManager.MODE_NORMAL
+    pass(1)
+    assertEquals("c0", RingService.ringing?.id)
+  }
+
+  @Test
+  fun `asked for again, the start call does come again`() {
+    plan(standby(), itsTime())
+    pass(40, 5)
+    RingService.later(app, RingService.ringing!!)
+    pass(10)
+    assertTrue(RingService.ringing!!.id.startsWith("c0#l"))
+  }
+
+  @Test
+  fun `two calls at the same moment both ring, one after the other`() {
+    plan(alarm("c", 25, "call"), alarm("d", 25, "call") { put("group", "b2@1").put("block_id", "b2") })
+    pass(25, 5, first = "c")
+    assertEquals("c", RingService.ringing?.id)
+    RingService.answered(app, RingService.ringing!!)
+    assertNull(RingService.ringing)
+    pass(2)
+    assertTrue(RingService.ringing!!.id.startsWith("d#"))
+    RingService.answered(app, RingService.ringing!!)
+    pass(10)
+    assertEquals(listOf("c rang", "d together", "c answered", "d rang", "d answered"), history.map { it.substringBefore(' ').substringBefore('#') + " " + it.substringAfterLast(' ') })
+  }
+
+  @Test
+  fun `a waiting call gives up when it is of no use any more`() {
+    plan(alarm("c", 25, "call"), alarm("d", 25, "call") { put("group", "b2@1").put("until", evening + 26 * MINUTE) })
+    pass(35, first = "c")
+    assertEquals(listOf("d together"), history.filter { it.startsWith("d") })
+  }
+
   // ----- buttons ---------------------------------------------------------------------------------------
+
+  /** A reminder of your own: nothing on the calendar. */
+  private fun own(id: String, inMin: Int, mode: String = "notify", change: JSONObject.() -> Unit = {}) = alarm(id, inMin, mode) {
+    put("group", "custom:r1@1").remove("block_id")
+    put("buttons", JSONArray().put(JSONObject().put("id", "ok").put("label", "OK")).put(JSONObject().put("id", "done").put("label", "Done")))
+    change()
+  }
+
+  private fun ownDay() = arrayOf(own("a", 10), own("c", 25, "call"), own("c0", 40, "call") { put("unless_called", true) }, own("s", 40))
+
+  @Test
+  fun `done with a reminder of your own, nothing more comes about it`() {
+    val groups = setOf("custom:r1@1")
+    plan(*ownDay(), groups = groups)
+    pass(10)
+    shown.single().press("Done")
+    assertEquals(0, shown.size)
+    assertEquals(emptyList<String>(), queue)
+    // the app knows nothing of it, and its next plan still has the rest
+    plan(*ownDay(), groups = groups)
+    pass(60)
+    assertNull(RingService.ringing)
+    assertEquals(0, shown.size)
+    assertEquals(listOf("a shown", "a pressed"), history)
+  }
+
+  @Test
+  fun `ok leaves the call and it's time to come`() {
+    plan(*ownDay(), groups = setOf("custom:r1@1"))
+    pass(10)
+    shown.single().press("OK")
+    pass(15)
+    assertEquals("c", RingService.ringing?.id)
+  }
+
+  @Test
+  fun `done on the call ends it too`() {
+    plan(*ownDay(), groups = setOf("custom:r1@1"))
+    pass(25)
+    RingService.answered(app, RingService.ringing!!)
+    Buttons.finish(app, Store.find(app, "c")!!)
+    plan(*ownDay(), groups = setOf("custom:r1@1"))
+    pass(60)
+    assertEquals(listOf("a shown", "c rang", "c answered", "c pressed"), history)
+    assertEquals(0, shown.size)
+  }
 
   @Test
   fun `in 10 minutes shows the reminder again and the call still comes`() {
@@ -551,6 +722,41 @@ class PhoneTest {
     startServices()
     assertNull(RingService.ringing)
     assertEquals(listOf("c blocked"), history)
+  }
+
+  @Test
+  fun `the phone was off when it started, it rings and says so as soon as it is on`() {
+    plan(alarm("a", 10), alarm("c", 25, "call"), standby(), itsTime())
+    held(45)
+    SystemReceiver().onReceive(app, Intent(Intent.ACTION_BOOT_COMPLETED))
+    startServices()
+    assertEquals("c0", RingService.ringing?.id)
+    assertEquals("It's time", shown.single().title())
+    assertTrue(shown.single().silent())
+  }
+
+  @Test
+  fun `when the call came before that, only it's time is left to say`() {
+    plan(alarm("c", 25, "call"), standby(), itsTime())
+    pass(25, 5)
+    RingService.decline(app, RingService.ringing!!)
+    held(20)
+    SystemReceiver().onReceive(app, Intent(Intent.ACTION_BOOT_COMPLETED))
+    startServices()
+    assertNull(RingService.ringing)
+    assertEquals("It's time", shown.single().title())
+    assertEquals(listOf("c0 not_needed", "s blocked", "s shown"), history.takeLast(3))
+  }
+
+  @Test
+  fun `opening the app after the start says it's time and does not ring`() {
+    plan(standby(), itsTime())
+    held(45)
+    Alarms.catchUp(app, ring = false)
+    startServices()
+    assertNull(RingService.ringing)
+    assertEquals("It's time", shown.single().title())
+    assertFalse(shown.single().silent())
   }
 
   @Test

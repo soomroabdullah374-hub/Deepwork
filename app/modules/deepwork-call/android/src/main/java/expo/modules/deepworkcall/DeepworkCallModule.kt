@@ -58,6 +58,9 @@ class DeepworkCallModule : Module() {
     Function("callReady") { CallActivity.ready() }
     Function("endCall") { url: String? -> CallActivity.end(url) }
 
+    // "Done" on a call about a reminder of your own: nothing more comes about it.
+    Function("finish") { json: String -> Buttons.finish(context, Alarm.parse(json)) }
+
     Function("history") { Store.history(context) }
     Function("queue") { Store.queue(context) }
     Function("dequeue") { ids: List<String> -> Store.dequeue(context, ids.toSet()) }

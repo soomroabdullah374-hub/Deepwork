@@ -8,8 +8,9 @@ import { ActivityIndicator, KeyboardAvoidingView, Pressable, ScrollView, TextInp
 import Animated, { FadeIn, useAnimatedProps, useAnimatedStyle } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Path } from 'react-native-svg';
-import { BlockRow, RingRow } from '@/features/day';
-import { usePhoneSetup } from '@/features/phone';
+import { phoneAvailable } from '../../modules/deepwork-call';
+import { DayLines, openRing, RingRow } from '@/features/day';
+import { callMeNow, usePhoneSetup } from '@/features/phone';
 import { dayLines } from '@/lib/agenda';
 import { clockRange, clockText } from '@/lib/clock';
 import { useDraw, usePulse, useRise } from '@/lib/motion';
@@ -21,7 +22,7 @@ import { fonts, palette, radius, screenPadding, useTheme } from '@/lib/theme';
 import { addDays, dayLabel, localDate } from '@/lib/time';
 import type { ActionType, ApplyResult, AssistantAction, AssistantPlan } from '@/lib/types';
 import type { useVoice } from '@/lib/voice';
-import { Button, Card, Chip, DeepWorkMark, Group, Icon, type IconName, IconButton, Rows, T, TopBar, TopShade, UndoToast, VoiceBars as Bars } from '@/ui';
+import { Button, Card, Chip, DeepWorkMark, Group, Icon, type IconName, IconButton, T, TopBar, TopShade, UndoToast, VoiceBars as Bars } from '@/ui';
 
 /** What the voice is doing on the Review and Saved screens. */
 export type Turn = 'idle' | 'speaking' | 'listening' | 'thinking';
@@ -400,32 +401,27 @@ function DaysCard({ a, index }: { a: AssistantAction; index: number }) {
   const from = a.local_date ?? today;
   const days = dayLines(state, from, a.until_date ?? from, now);
   const rings = useMemo(() => ringsAhead(state, now), [state, now]);
-  const empty = days.filter((d) => !d.items.length).map((d) => dayName(d.date, today));
+  const empty = days.filter((d) => !d.items.length && !d.reminders.length).map((d) => dayName(d.date, today));
   const one = days.length === 1;
   return (
     <Animated.View style={[rise, { gap: 14 }]}>
-      {days.map(({ date, items, gaps }) => {
-        const alone = rings.filter((r) => !r.block_id && localDate(r.at, tz) === date);
-        if (!one && !items.length) return null;
-        const lines = [
-          ...items.map((b) => ({ at: new Date(b.starts_at).getTime(), row: <BlockRow key={b.id} block={b} profile={state.profile} rings={rings.filter((r) => r.block_id === b.id)} onPress={() => router.push({ pathname: '/item/[id]', params: { id: b.id } })} /> })),
-          ...alone.map((r) => ({ at: r.at, row: <RingRow key={r.id} ring={r} tz={tz} onPress={() => router.push('/reminders')} /> })),
-        ].sort((x, y) => x.at - y.at);
-        return (
+      {days.map(({ date, items, reminders, gaps }) =>
+        one || items.length || reminders.length ? (
           <View key={date} style={{ gap: 8 }}>
             <T variant="label" style={{ fontSize: 16 }}>
               {dayName(date, today)}
             </T>
-            {lines.length ? <Rows>{lines.map((l) => l.row)}</Rows> : <T tone="secondary">{date < today ? 'Nothing was planned.' : 'Nothing is planned.'}</T>}
+            <DayLines items={items} rings={rings} date={date} now={now} empty={<T tone="secondary">{date < today ? 'Nothing was planned.' : 'Nothing is planned.'}</T>} />
             {one && items.length && gaps.length ? (
               <T variant="caption" tone="secondary">
                 {`Free: ${gaps.map((g) => clockRange(g.from, g.to, tz)).join(', ')}`}
               </T>
             ) : null}
           </View>
-        );
-      })}
+        ) : null,
+      )}
       {!one && empty.length ? <T variant="caption" tone="secondary">{empty.length === days.length ? 'Nothing is planned on these days.' : `Nothing on ${empty.join(', ')}.`}</T> : null}
+      {one && from >= today && phoneAvailable ? <Button label="Call me now" icon="phone" variant="secondary" onPress={() => callMeNow(from)} /> : null}
       <Button label="Open my week" iconRight="arrowRight" variant="link" style={{ alignSelf: 'flex-start' }} onPress={() => router.push({ pathname: '/schedule', params: { date: from } })} />
     </Animated.View>
   );
@@ -558,20 +554,14 @@ function WhenItRings({ applied, saved }: { applied: AssistantAction[]; saved: Ap
   const today = localDate(now, tz);
   const rings = useMemo(() => ringsFor(ringsAhead(state, now), state.blocks, applied, saved), [applied, now, saved, state]);
   if (!state.profile.notifications_enabled && applied.some((a) => RINGS.includes(a.type))) {
-    return <T tone="danger">Reminders and calls are off in Settings, so your phone stays quiet.</T>;
+    return <T tone="danger">Notifications and calls are off in Settings, so your phone stays quiet.</T>;
   }
   if (!rings.length) return null;
   return (
     <>
       <Group title="Your phone rings">
         {rings.map((r) => (
-          <RingRow
-            key={r.id}
-            ring={r}
-            tz={tz}
-            day={dayName(localDate(r.at, tz), today)}
-            onPress={() => (r.block_id ? router.push({ pathname: '/item/[id]', params: { id: r.block_id } }) : router.push('/reminders'))}
-          />
+          <RingRow key={r.id} ring={r} tz={tz} day={dayName(localDate(r.at, tz), today)} onPress={() => openRing(r)} />
         ))}
       </Group>
       {missing ? (

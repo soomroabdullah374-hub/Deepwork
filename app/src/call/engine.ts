@@ -36,6 +36,8 @@ export interface CallIo {
   plan(date: string | null): Line;
   /** The server changed the plan. */
   changed(): void;
+  /** You are done with what this call is about, a reminder of your own. */
+  finished(): void;
   /** Closes the call; with a url the app opens there. */
   hangUp(url: string | null): void;
 }
@@ -183,6 +185,7 @@ export function startCall({ io, language, opening, online, show }: {
         io.changed();
       }
       if (action?.type === 'start' && action.ok && action.block_id) url = `deepwork://focus/${action.block_id}`;
+      if ((action?.type === 'done' || action?.type === 'skip') && action.ok && !action.block_id) io.finished();
       if (turn.reply) await say({ text: turn.reply.text, tts: turn.reply.voice, language: turn.reply.language });
       if (over(mine)) return;
       if (action?.type === 'plan') {

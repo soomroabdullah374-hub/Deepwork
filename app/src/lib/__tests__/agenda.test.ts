@@ -1,7 +1,7 @@
 import { describe, expect, it, jest } from '@jest/globals';
-import { dayLines, freeGaps, roomNow } from '../agenda';
+import { dayLines, dayToTell, freeGaps, remindersOn, roomNow } from '../agenda';
 import { localTime } from '../time';
-import { block, makeState, NOW, TZ } from './fixtures';
+import { block, makeState, NOW, reminder, TZ } from './fixtures';
 
 const gaps = (date: string, now: Date | number = NOW, state = makeState(), atLeast?: number) =>
   freeGaps(state, date, now, atLeast).map((g) => `${localTime(g.from, TZ)}–${localTime(g.to, TZ)}${g.last ? ' last' : ''}`);
@@ -39,6 +39,34 @@ describe('the days the assistant shows', () => {
     const state = makeState();
     state.blocks.find((b) => b.id === 'c_mon26')!.status = 'cancelled';
     expect(dayLines(state, '2026-10-26', '2026-10-26', NOW)[0].items.map((b) => b.id)).toEqual(['s_mon26']);
+  });
+});
+
+describe('your own reminders on a day', () => {
+  const state = makeState({
+    blocks: [],
+    reminders: [
+      reminder('late', 'Medicine', '21:00', { weekdays: [0, 1] }),
+      reminder('ammi', 'Call Ammi', '18:45', { on_date: '2026-10-25', weekdays: [] }),
+      reminder('gone', 'Water', '09:00'),
+      reminder('off', 'Bills', '20:00', { enabled: false }),
+      reminder('plan', 'My schedule', '20:00', { about: 'schedule' }),
+    ],
+  });
+  it('come in order, without what is over, switched off, or only tells the plan', () => {
+    const on = (date: string, from?: Date) => remindersOn(state, date, from).map((r) => `${localTime(r.at, TZ)} ${r.title}`);
+    expect(on('2026-10-25', NOW)).toEqual(['18:45 Call Ammi', '21:00 Medicine']);
+    expect(on('2026-10-26')).toEqual(['09:00 Water', '21:00 Medicine']);
+    expect(on('2026-10-27')).toEqual(['09:00 Water']);
+  });
+  it('make a day worth telling, also when the calendar is empty', () => {
+    expect(dayToTell(state, new Date('2026-10-25T13:00:00Z'))).toMatchObject({ date: '2026-10-25', today: true, items: [], reminders: [{ title: 'Call Ammi' }, { title: 'Medicine' }] });
+    // 21:30: tomorrow
+    expect(dayToTell(state, new Date('2026-10-25T16:30:00Z'))).toMatchObject({ date: '2026-10-26', today: false, reminders: [{ title: 'Water' }, { title: 'Medicine' }] });
+  });
+  it('hide their name when titles are hidden', () => {
+    const hidden = { ...state, profile: { ...state.profile, hide_titles: true } };
+    expect(remindersOn(hidden, '2026-10-27').map((r) => r.title)).toEqual(['Your reminder']);
   });
 });
 

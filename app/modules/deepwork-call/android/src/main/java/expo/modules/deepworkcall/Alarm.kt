@@ -67,6 +67,9 @@ internal class Alarm(val json: JSONObject) {
   /** Stays silent when something of its group was already answered. */
   val unlessAnswered = json.optBoolean("unless_answered")
 
+  /** Only stands by: stays silent when a call of its group has already rung. */
+  val unlessCalled = json.optBoolean("unless_called")
+
   /** Morning note, evening review…: a note without the urgency of a reminder. */
   val quiet = json.optBoolean("quiet")
 
@@ -84,9 +87,10 @@ internal class Alarm(val json: JSONObject) {
     return text.replace("{in}", words.length(max(1, ((startsAt - now) / MINUTE.toDouble()).roundToLong())))
   }
 
-  /** The same thing once more, at another time. */
+  /** The same thing once more, at another time. It no longer stands by: it was asked for, or is still owed. */
   fun again(at: Long, tag: String, change: JSONObject.() -> Unit = {}): Alarm {
     val next = JSONObject(json.toString())
+    next.remove("unless_called")
     next.put("id", "${id.substringBefore('#')}#$tag${at / MINUTE}")
     next.put("at", at)
     next.put("until", max(until, at + 10 * MINUTE))

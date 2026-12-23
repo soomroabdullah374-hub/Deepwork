@@ -1,7 +1,7 @@
 // The big buttons on a call. They do at once what you would otherwise say, and work without
 // internet too.
 
-import { goOffIn } from '../../modules/deepwork-call';
+import { finishReminder, goOffIn } from '../../modules/deepwork-call';
 import { shownTitle } from '../lib/agenda';
 import { ApiError } from '../lib/http';
 import type { PhoneAlarm } from '../lib/plan';
@@ -36,7 +36,14 @@ export function choicesFor(alarm: PhoneAlarm, state: AppState | null): Choice[] 
   };
 
   if (alarm.about === 'day') return [ok, { id: 'open', label: words.open, run: async () => say('ok', 'deepwork://today') }];
-  if (alarm.about === 'note') return [{ id: 'done', label: words.done, main: true, run: async () => say('done') }, again];
+  const done: Choice = {
+    id: 'done', label: words.done, main: true,
+    run: async () => {
+      finishReminder(alarm);
+      return say('done');
+    },
+  };
+  if (alarm.about === 'note') return [done, again];
   const block = alarm.about === 'block' ? state?.blocks.find((b) => b.id === alarm.block_id) : undefined;
   if (!state || !block || !['planned', 'snoozed', 'missed'].includes(block.status)) return [ok];
 

@@ -7,12 +7,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BackHandler, Pressable, AppState as RNAppState, ScrollView, useWindowDimensions, View } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { callReady, endCall } from '../../modules/deepwork-call';
-import { dayToTell, shownTitle } from '../lib/agenda';
+import { callReady, endCall, finishReminder } from '../../modules/deepwork-call';
+import { type DayToTell, dayOfCall, shownTitle } from '../lib/agenda';
 import { api, clipBase64 } from '../lib/api';
 import { getAuth } from '../lib/auth';
 import { queryClient, STATE_KEY } from '../lib/cache';
-import { clockRange } from '../lib/clock';
+import { clockAt, clockRange } from '../lib/clock';
 import { ApiError } from '../lib/http';
 import { usePulse } from '../lib/motion';
 import type { PhoneAlarm } from '../lib/plan';
@@ -21,7 +21,7 @@ import { NO_PLAN, opening, tellPlan } from '../lib/say';
 import { start } from '../lib/start';
 import { refresh } from '../lib/sync';
 import { fonts, palette, screenPadding } from '../lib/theme';
-import type { AppState, Block } from '../lib/types';
+import type { AppState } from '../lib/types';
 import { useVoice } from '../lib/voice';
 import { speakReply, stopReply } from '../lib/voiceReply';
 import { DeepWorkMark, Icon, type IconName, T, VoiceBars } from '../ui';
@@ -116,27 +116,33 @@ function ChoiceButton({ choice, onPress, disabled }: { choice: Choice; onPress: 
 }
 
 /** The day it reads out, so you can follow along. */
-function DayList({ state, now, here }: { state: AppState; now: Date; here: string }) {
-  const { items } = dayToTell(state, now);
-  const { timezone: tz } = state.profile;
-  if (!items.length) return null;
-  const row = (b: Block) => {
-    const running = new Date(b.starts_at) <= now;
-    return (
-      <View key={b.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 9 }}>
-        <View style={{ width: 4, alignSelf: 'stretch', borderRadius: 2, backgroundColor: b.kind === 'session' ? dk.mark : dk.lineStrong }} />
-        <View style={{ flex: 1 }}>
-          <T variant="label" color={dk.text} numberOfLines={1}>
-            {shownTitle(b, state.profile)}
-          </T>
-          <T variant="caption" color={dk.textSecondary} style={{ fontFamily: fonts.mono }}>
-            {`${running ? `${here} · ` : ''}${clockRange(b.starts_at, b.ends_at, tz)}`}
-          </T>
+function DayList({ day: { items, reminders }, profile, now, here }: { day: DayToTell; profile: AppState['profile']; now: Date; here: string }) {
+  const { timezone: tz } = profile;
+  const lines = [
+    ...items.map((b) => ({
+      id: b.id, at: new Date(b.starts_at).getTime(), title: shownTitle(b, profile), color: b.kind === 'session' ? dk.mark : dk.lineStrong,
+      when: `${new Date(b.starts_at) <= now ? `${here} · ` : ''}${clockRange(b.starts_at, b.ends_at, tz)}`,
+    })),
+    ...reminders.map((r) => ({ id: r.id, at: r.at, title: r.title, color: undefined, when: clockAt(r.at, tz) })),
+  ].sort((a, b) => a.at - b.at);
+  if (!lines.length) return null;
+  return (
+    <View style={{ alignSelf: 'stretch', borderRadius: 20, backgroundColor: '#1F1E1D', paddingHorizontal: 16, paddingVertical: 6 }}>
+      {lines.map((l) => (
+        <View key={l.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 9 }}>
+          <View style={{ width: 4, alignSelf: 'stretch', borderRadius: 2, backgroundColor: l.color, borderWidth: l.color ? 0 : 1, borderColor: dk.lineStrong }} />
+          <View style={{ flex: 1 }}>
+            <T variant="label" color={dk.text} numberOfLines={1}>
+              {l.title}
+            </T>
+            <T variant="caption" color={dk.textSecondary} style={{ fontFamily: fonts.mono }}>
+              {l.when}
+            </T>
+          </View>
         </View>
-      </View>
-    );
-  };
-  return <View style={{ alignSelf: 'stretch', borderRadius: 20, backgroundColor: '#1F1E1D', paddingHorizontal: 16, paddingVertical: 6 }}>{items.map(row)}</View>;
+      ))}
+    </View>
+  );
 }
 
 export function CallScreen({ alarm }: { alarm: PhoneAlarm }) {
@@ -196,6 +202,7 @@ export function CallScreen({ alarm }: { alarm: PhoneAlarm }) {
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
           void fetchPlan();
         },
+        finished: () => finishReminder(alarm),
         hangUp: endCall,
       },
     });
@@ -271,7 +278,7 @@ export function CallScreen({ alarm }: { alarm: PhoneAlarm }) {
           </Pressable>
         </View>
         <VoiceBars level={recorder.level} active={phase === 'listening' && !view?.muted} count={11} height={28} />
-        {alarm.about === 'day' && state ? <DayList state={state} now={openedAt} here={words.now} /> : null}
+        {alarm.about === 'day' && state ? <DayList day={dayOfCall(state, alarm.date, openedAt)} profile={state.profile} now={openedAt} here={words.now} /> : null}
         <T style={{ fontFamily: fonts.display, fontSize: small ? 18 : 21, lineHeight: small ? 26 : 29, color: dk.text, textAlign: 'center' }}>{view?.said}</T>
         {view?.heard ? (
           <T variant="bodySm" color={dk.textSecondary} align="center">

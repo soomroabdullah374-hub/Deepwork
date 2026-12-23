@@ -299,6 +299,10 @@ class CallActivity : ReactActivity() {
     val talking: Boolean
       get() = current?.let { it.phase != Phase.RINGING && !it.isFinishing } ?: false
 
+    /** What the call on screen is about. */
+    val group: String?
+      get() = current?.takeIf { !it.isFinishing }?.alarm?.group
+
     /** The person sees it. */
     val visible: Boolean
       get() = current?.shown == true

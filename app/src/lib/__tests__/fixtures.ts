@@ -29,7 +29,7 @@ export const commitment = (id: string, title: string, weekdays: number[], start:
 });
 
 export const reminder = (id: string, title: string, at: string, over: Partial<Reminder> = {}): Reminder => ({
-  id, title, about: 'note', mode: 'call', at_time: `${at}:00`, on_date: null, weekdays: [0, 1, 2, 3, 4, 5, 6],
+  id, title, about: 'note', mode: 'call', at_time: `${at}:00`, on_date: null, weekdays: [0, 1, 2, 3, 4, 5, 6], lead_min: null, call_lead_min: null,
   enabled: true, created_by: 'app', created_at: '2026-10-05T00:00:00Z', ...over,
 });
 
@@ -40,7 +40,7 @@ export function makeState(over: Partial<AppState> = {}): AppState {
       user_id: 'u1', display_name: 'Abdullah Soomro', timezone: TZ, language: 'en',
       quiet_start: '23:00:00', quiet_end: '07:00:00', briefing_at: '07:30:00', theme: 'auto',
       notifications_enabled: true, hide_titles: false, speak_replies: true, assistant_auto_apply: false,
-      default_lead_min: 30, default_call_min: 10, call_for: 'all', call_mode: 'missed',
+      default_lead_min: 30, default_call_min: 15, call_for: 'all', call_mode: 'always',
       daily_call_at: '08:00:00', evening_at: '21:30:00', weekly_target_min: null,
       onboarded_at: '2026-10-01T00:00:00Z',
     },

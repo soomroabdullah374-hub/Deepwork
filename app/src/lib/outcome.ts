@@ -32,7 +32,7 @@ export function savedTitle(applied: AssistantAction[]): string {
   const only = (...types: ActionType[]) => applied.length > 0 && applied.every((a) => types.includes(a.type));
   if (only(...CALENDAR)) return 'Done. Your week still has no overlaps.';
   if (only('add_goal')) return `Done. Your goal${applied.length === 1 ? ' is' : 's are'} set, and the sessions are booked.`;
-  if (only('add_reminder')) return applied.every((a) => a.mode === 'call') ? 'Done. I’ll call you.' : 'Done. I’ll remind you.';
+  if (only('add_reminder')) return applied.every((a) => a.mode !== 'notify') ? 'Done. I’ll call you.' : 'Done. I’ll remind you.';
   if (only('delete_reminder')) return 'Done. That won’t ring again.';
   if (only('daily_call')) return applied.some((a) => a.local_start_time) ? 'Done. I’ll call you every day.' : 'Done. No more daily call.';
   if (only('set_alerts')) return 'Done. Your phone follows the new times.';
@@ -53,21 +53,22 @@ export function savedLink(applied: AssistantAction[], saved: Saved, dateOf: (at:
   return { label: 'See my week', href: date ? { pathname: '/schedule', params: { date } } : '/schedule' };
 }
 
-/** The next times the phone rings for what was saved: of the first thing on the calendar, or the reminder. */
+/** The next times the phone rings for what was saved: for the first thing on the calendar, or the reminder. */
 export function ringsFor(rings: Ring[], blocks: Block[], applied: AssistantAction[], saved: Saved): Ring[] {
   const ids = new Set(saved.flatMap((s) => (s.id ? [s.id] : [])));
   const everything = applied.some((a) => a.type === 'set_alerts' && !a.session_id && !a.goal_id && !a.commitment_id);
   const daily = applied.some((a) => a.type === 'daily_call' && a.local_start_time);
   const mine = (r: Ring): boolean => {
     if (r.id.startsWith('daily:')) return daily;
-    if (r.id.startsWith('custom:')) return [...ids].some((id) => r.id.startsWith(`custom:${id}:`));
+    if (r.reminder_id) return ids.has(r.reminder_id);
     if (!r.block_id) return false;
     const b = blocks.find((x) => x.id === r.block_id);
     return everything || Boolean(b && [b.id, b.goal_id, b.commitment_id].some((id) => id && ids.has(id)));
   };
   const first = rings.find(mine);
   if (!first) return [];
-  return first.block_id ? rings.filter((r) => r.block_id === first.block_id).slice(0, 3) : [first];
+  if (first.block_id) return rings.filter((r) => r.block_id === first.block_id).slice(0, 3);
+  return first.reminder_id ? rings.filter((r) => r.reminder_id === first.reminder_id && r.starts_at === first.starts_at) : [first];
 }
 
 export type Start =

@@ -99,7 +99,7 @@ export default function Settings() {
   };
 
   const version = Constants.expoConfig?.version ?? '';
-  const assistantReady = health.data?.llm.configured && health.data.speech_to_text.configured;
+  const assistantReady = health.data?.llm?.configured && health.data.speech_to_text?.configured;
   const toggle = (label: string, value: boolean, change: (value: boolean) => void) => <Switch label={label} value={value} onChange={change} />;
 
   return (
@@ -118,7 +118,7 @@ export default function Settings() {
           <IconButton icon="pencil" label="Edit profile" onPress={() => setPage('profile')} />
         </Card>
 
-        <Group title="Reminders and calls">
+        <Group title="Notifications and calls">
           {checks ? (
             <Row
               icon={missing ? 'alert' : 'shield'}
@@ -130,11 +130,11 @@ export default function Settings() {
           ) : null}
           <Row
             icon="bell"
-            label="Reminders and calls"
-            caption={on ? undefined : 'Off: nothing reminds you and nothing rings'}
-            right={toggle('Reminders and calls', on, (v) => save({ notifications_enabled: v }))}
+            label="Notifications and calls"
+            caption={on ? undefined : 'Off: your phone stays quiet about your schedule'}
+            right={toggle('Notifications and calls', on, (v) => save({ notifications_enabled: v }))}
           />
-          {on ? <Row label="Remind me" caption="The usual time, for everything on your calendar" value={before(p.default_lead_min)} onPress={() => setPage('lead')} /> : null}
+          {on ? <Row label="Notification" caption="For your schedule and your reminders" value={before(p.default_lead_min)} onPress={() => setPage('lead')} /> : null}
           {on ? (
             <Row
               label="Call me about"
@@ -152,7 +152,7 @@ export default function Settings() {
               }
             />
           ) : null}
-          {on && p.call_for !== 'off' ? <Row label="Call me" caption="The usual time" value={before(p.default_call_min)} onPress={() => setPage('call')} /> : null}
+          {on && p.call_for !== 'off' ? <Row label="Call" caption="Rings and tells you what is next" value={before(p.default_call_min)} onPress={() => setPage('call')} /> : null}
           {on && p.call_for !== 'off' ? (
             <Row
               label="When to call"
@@ -162,8 +162,8 @@ export default function Settings() {
                   value={p.call_mode}
                   onChange={(call_mode) => save({ call_mode })}
                   options={[
-                    { value: 'missed', label: 'If I miss the reminder' },
                     { value: 'always', label: 'Every time' },
+                    { value: 'missed', label: 'If I miss the notification' },
                   ]}
                 />
               }
@@ -177,7 +177,7 @@ export default function Settings() {
             <Row icon="phone" label="Daily call" caption="Rings and tells you your schedule, on days with something planned" value={at(p.daily_call_at)} onPress={() => setPage('daily')} />
             <Row label="Morning note" caption="What the day holds" value={at(p.briefing_at)} onPress={() => setPage('briefing')} />
             <Row label="Evening review" caption="What got done, and what comes tomorrow" value={at(p.evening_at)} onPress={() => setPage('evening')} />
-            <Row label="Quiet hours" caption="No follow-up questions in this time" value={`${clock(p.quiet_start)} – ${clock(p.quiet_end)}`} onPress={() => setPage('quiet')} />
+            <Row label="Quiet hours" caption={`No follow-up questions from ${clock(p.quiet_start)} to ${clock(p.quiet_end)}`} onPress={() => setPage('quiet')} />
           </Group>
         ) : null}
 
@@ -199,7 +199,7 @@ export default function Settings() {
         <Group title="Language and look">
           <Row
             label="Language"
-            caption="Reminders, calls and the assistant"
+            caption="Notifications, calls and the assistant"
             below={
               <Segmented
                 compact
@@ -247,16 +247,16 @@ export default function Settings() {
       <MinutesSheet
         visible={page === 'lead'}
         onClose={close}
-        title="Remind me before it starts"
-        hint="A goal, a commitment or a single session can have its own time."
+        title="How long before should your phone notify you?"
+        hint="The usual time. Anything on your schedule and every reminder can have its own."
         value={p.default_lead_min}
         onChange={(m) => save({ default_lead_min: m ?? 0 })}
       />
       <MinutesSheet
         visible={page === 'call'}
         onClose={close}
-        title="Call me before it starts"
-        hint="A goal, a commitment or a single session can have its own time."
+        title="How long before should it call you?"
+        hint="The usual time. Anything on your schedule and every reminder can have its own."
         value={p.default_call_min}
         onChange={(m) => save({ default_call_min: m ?? 0 })}
       />
@@ -326,7 +326,7 @@ export default function Settings() {
 
       <Sheet visible={page === 'quiet'} onClose={close}>
         <T variant="h2">Quiet hours</T>
-        <T tone="secondary">Follow-up questions and deadline notes wait until this time is over. Reminders and calls you planned still come.</T>
+        <T tone="secondary">Follow-up questions and deadline notes wait until this time is over. Your notifications and calls still come.</T>
         <View style={{ flexDirection: 'row', gap: 10 }}>
           <TimeTile label="From" value={quiet.start} onChange={(start) => setQuiet({ ...quiet, start })} />
           <TimeTile label="Until" value={quiet.end} onChange={(end) => setQuiet({ ...quiet, end })} />
@@ -343,7 +343,7 @@ export default function Settings() {
       <Sheet visible={page === 'delete'} onClose={close}>
         <T variant="h2">Delete all my data</T>
         <T tone="secondary">
-          This removes your goals, sessions, commitments, reminders and assistant history from DeepWork, right away, and the app starts fresh. It can&apos;t be undone. Export first if you want a copy.
+          This removes your schedule, goals, sessions, reminders and assistant history from DeepWork, right away, and the app starts fresh. It can&apos;t be undone. Export first if you want a copy.
         </T>
         <Field label="Type DELETE to confirm" value={confirm} onChangeText={setConfirm} autoCapitalize="characters" />
         <Button label="Delete everything" variant="danger" disabled={confirm.trim() !== 'DELETE'} loading={busy === 'delete'} onPress={deleteAccount} />

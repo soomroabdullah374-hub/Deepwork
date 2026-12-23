@@ -99,10 +99,15 @@ internal object Buttons {
       }
       "skip", "done" -> {
         Store.answer(context, alarm.group)
-        Store.enqueue(context, if (button == "skip") "skip" else "finish", alarm.blockId)
-        Store.dropGroup(context, alarm.group)
+        if (alarm.blockId.isEmpty()) {
+          // a reminder of your own: only this phone knows that it is done
+          Store.finish(context, alarm.group)
+        } else {
+          Store.enqueue(context, if (button == "skip") "skip" else "finish", alarm.blockId)
+          Store.dropGroup(context, alarm.group)
+          changed = true
+        }
         Notes.confirm(context, words[if (button == "skip") "skipped" else "done"])
-        changed = true
       }
       "extend" -> {
         Store.enqueue(context, "extend", alarm.blockId, REPEAT)
@@ -110,9 +115,18 @@ internal object Buttons {
         changed = true
       }
     }
-    Notes.hide(context, alarm)
+    // a declined call leaves "It's time" where it is, to start from there
+    if (button != "decline") Notes.hide(context, alarm)
     Alarms.arm(context)
     if (changed) SyncService.start(context, "button")
+  }
+
+  /** "Done" on a call about a reminder of your own. */
+  fun finish(context: Context, alarm: Alarm) {
+    Store.log(context, alarm, "pressed", "done")
+    Store.finish(context, alarm.group)
+    Notes.hide(context, alarm)
+    Alarms.arm(context)
   }
 
   /** The app was opened from a reminder: that counts as seeing it. */

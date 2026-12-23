@@ -153,7 +153,7 @@ export default function GoalDetail() {
           )}
           {goal.rule ? (
             <T variant="caption" color={onInk.secondary}>
-              {`${cadenceShort(goal.rule.weekdays)} · ${lead ? `reminder at ${clock(timeBefore(goal.rule.start_time, lead))}` : `at ${clock(goal.rule.start_time)}`}`}
+              {`${cadenceShort(goal.rule.weekdays)} · ${lead ? `notification at ${clock(timeBefore(goal.rule.start_time, lead))}` : `at ${clock(goal.rule.start_time)}`}`}
             </T>
           ) : null}
         </View>

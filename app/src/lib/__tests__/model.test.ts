@@ -5,7 +5,7 @@ import {
   overlapCount, sessionsBetween, shortLabel, timeBefore, todaySummary, usualTimes, weekStats,
 } from '../model';
 import { addDays, localToUtc } from '../time';
-import { block, makeState, NOW, TZ } from './fixtures';
+import { block, makeState, NOW, reminder, TZ } from './fixtures';
 
 describe('Today', () => {
   it('greets by local time of day', () => {
@@ -20,7 +20,16 @@ describe('Today', () => {
     expect(todaySummary(state, NOW)).toBe('One session left today, two other things planned and one to reschedule.');
     // what is over, skipped or on another day does not count
     state.blocks = [block('early', 'commitment', 'Walk', '2026-10-25T07:00', '2026-10-25T08:00'), { ...block('no', 'session', 'No', '2026-10-25T20:00', '2026-10-25T21:00'), status: 'skipped' }];
-    expect(todaySummary(state, NOW)).toBe('No sessions left today.');
+    expect(todaySummary(state, NOW)).toBe('Nothing left on your schedule today.');
+  });
+
+  it('counts what there is when there is no goal', () => {
+    const state = makeState({ goals: [], blocks: [block('gym', 'commitment', 'Gym', '2026-10-25T18:00', '2026-10-25T19:00')], reminders: [] });
+    expect(todaySummary(state, NOW)).toBe('One thing left today.');
+    state.reminders = [reminder('r1', 'Call Ammi', '18:45'), reminder('r2', 'Medicine', '21:00')];
+    expect(todaySummary(state, NOW)).toBe('One thing left today and two reminders.');
+    state.blocks = [];
+    expect(todaySummary(state, NOW)).toBe('Two reminders left today.');
   });
 
   it('picks the next open session and the missed one', () => {

@@ -131,7 +131,15 @@ internal object Notes {
     val now = Clock.now()
     val words = Store.words(context)
     val body = alarm.body(now, words)
-    val builder = builder(context, if (alarm.quiet) UPDATES else REMINDERS)
+    // its own call rings or is being talked on: the note lies ready under it, without a sound
+    val under = alarm.group.isNotEmpty() && (alarm.group == RingService.ringing?.group || alarm.group == CallActivity.group)
+    val builder = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+      builder(context, if (under) FOCUS else if (alarm.quiet) UPDATES else REMINDERS)
+    } else {
+      builder(context, if (alarm.quiet) UPDATES else REMINDERS)
+        .apply { if (under) setGroup(alarm.group).setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY) }
+    }
+    builder
       .setContentTitle(alarm.title(now, words))
       .setContentText(body)
       .setStyle(Notification.BigTextStyle().bigText(body))

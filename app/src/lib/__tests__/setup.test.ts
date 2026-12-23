@@ -84,6 +84,18 @@ describe('what happened to your reminders and calls', () => {
     expect(second).toMatchObject({ id: 'e', events: ['Rang', 'Not answered', 'Rang again', 'You answered'] });
   });
 
+  it('tells why a call did not come, or came later', () => {
+    const stories = ringStories([
+      entry('call:a:0', 'not_needed', 0, { note: 'called' }), // the call before it rang: nothing to tell
+      entry('call:b:15', 'not_needed', 0, { note: 'answered' }),
+      entry('call:c:15', 'together', 0), entry('call:c:15#w-1', 'rang', 2, { note: 'alarm' }), entry('call:c:15#w-1', 'answered', 2),
+    ]);
+    expect(Object.fromEntries(stories.map((s) => [s.id, s.events]))).toEqual({
+      'call:b:15': ['No call needed: you had seen the notification'],
+      'call:c:15': ['Waited for another call to end', 'Rang', 'You answered'],
+    });
+  });
+
   it('counts the calls that were answered, a second ring being the same call', () => {
     expect(callsAnswered([entry('lead:1', 'shown', 0, { mode: 'notify' })])).toBeNull();
     expect(callsAnswered([
@@ -114,9 +126,9 @@ describe('what happened to your reminders and calls', () => {
   });
 
   it('has words for every kind of trouble', () => {
-    expect(troubleText({ kind: 'stopped', times: 1 }).short).toBe('Your phone held back a reminder');
+    expect(troubleText({ kind: 'stopped', times: 1 }).short).toBe('Your phone held back a notification');
     expect(troubleText({ kind: 'stopped', times: 3 }).text).toBe('Your phone held DeepWork back 3 times in the last three days.');
-    expect(troubleText({ kind: 'hidden', times: 2 }).short).toBe('2 reminders could not be shown');
+    expect(troubleText({ kind: 'hidden', times: 2 }).short).toBe('2 notifications could not be shown');
     expect(troubleText({ kind: 'no_screen', times: 1 }).how).toContain('Display on lock screen');
   });
 });

@@ -4,7 +4,7 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { Pressable, View } from 'react-native';
-import { BlockRow } from '@/features/day';
+import { DayLines } from '@/features/day';
 import { errorMessage } from '@/lib/http';
 import { blocksOn, overlapCount } from '@/lib/model';
 import { goBack } from '@/lib/nav';
@@ -13,7 +13,7 @@ import { ringsAhead } from '@/lib/rings';
 import { fonts, useTheme } from '@/lib/theme';
 import { addDays, dayLabel, localDate, mondayOf, WEEKDAYS_SHORT, weekdayOf } from '@/lib/time';
 import type { Block } from '@/lib/types';
-import { Button, Chip, IconButton, Rows, Screen, T, WeekGrid } from '@/ui';
+import { Button, Chip, IconButton, Screen, T, WeekGrid } from '@/ui';
 
 export default function Schedule() {
   const { c, scheme } = useTheme();
@@ -42,7 +42,7 @@ export default function Schedule() {
     <Screen
       footer={
         <Button
-          label={picked > today ? `Add something on ${dayLabel(picked)}` : 'Add a commitment'}
+          label={picked > today ? `Add something on ${dayLabel(picked)}` : 'Add to your schedule'}
           icon="plus"
           onPress={() => router.push(picked > today ? { pathname: '/commitment', params: { date: picked } } : '/commitment')}
         />
@@ -109,21 +109,20 @@ export default function Schedule() {
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
           <View style={{ width: 10, height: 10, borderRadius: 2, backgroundColor: c.sand, borderWidth: 1, borderColor: c.lineStrong }} />
           <T variant="caption" tone="secondary">
-            Your commitments
+            Everything else
           </T>
         </View>
       </View>
 
       <T variant="h2">{picked === today ? 'Today' : dayLabel(picked)}</T>
-      {items.length === 0 ? (
-        <T tone="secondary">{other.isLoading && !inState ? 'Loading…' : 'Nothing on this day.'}</T>
-      ) : (
-        <Rows>
-          {items.map((b) => (
-            <BlockRow key={b.id} block={b} profile={state.profile} rings={rings.filter((r) => r.block_id === b.id)} onPress={() => open(b)} />
-          ))}
-        </Rows>
-      )}
+      <DayLines
+        items={items}
+        rings={rings}
+        date={picked}
+        now={now}
+        onOpen={open}
+        empty={<T tone="secondary">{other.isLoading && !inState ? 'Loading…' : 'Nothing on this day.'}</T>}
+      />
     </Screen>
   );
 }

@@ -16,8 +16,9 @@ import Animated, {
 import Svg, { Circle, Line, Path } from 'react-native-svg';
 import { clock } from '@/lib/clock';
 import { EASE } from '@/lib/motion';
-import { fonts, useTheme } from '@/lib/theme';
+import { fonts, palette, useTheme } from '@/lib/theme';
 import { DeepWorkMark } from './DeepWorkMark';
+import { Icon } from './Icon';
 import { T } from './Text';
 
 const AnimatedCircle = Animated.createAnimatedComponent(Circle);
@@ -99,39 +100,60 @@ function Drop({ index, reduced, color }: { index: number; reduced: boolean; colo
   return <Animated.View style={[{ position: 'absolute', top: 96, left: 3, right: 3, height: 36, borderRadius: 8, backgroundColor: color }, style]} />;
 }
 
-/** A sample reminder with Start / Snooze buttons. */
-export function ReminderCard() {
+/** What your phone does for one thing on your schedule: the notification, then the call. */
+export function RingsCard() {
   const { c } = useTheme();
   return (
-    <View style={{ width: 290, gap: 10 }} accessibilityElementsHidden>
-      <View style={{ borderRadius: 18, backgroundColor: c.surface, padding: 14, flexDirection: 'row', gap: 12, borderWidth: 1, borderColor: c.line }}>
-        <View style={{ width: 40, height: 40, borderRadius: 10, backgroundColor: c.button, alignItems: 'center', justifyContent: 'center' }}>
-          <DeepWorkMark size={24} color="#FAF9F5" />
+    <View style={{ width: 296, gap: 12 }} accessibilityElementsHidden>
+      <Rises index={0}>
+        <View style={{ borderRadius: 18, backgroundColor: c.surface, padding: 14, flexDirection: 'row', gap: 12, borderWidth: 1, borderColor: c.line }}>
+          <View style={{ width: 40, height: 40, borderRadius: 10, backgroundColor: c.button, alignItems: 'center', justifyContent: 'center' }}>
+            <DeepWorkMark size={24} color="#FAF9F5" />
+          </View>
+          <View style={{ flex: 1, gap: 2 }}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+              <T variant="caption" style={{ fontFamily: fonts.uiBold }}>
+                DeepWork
+              </T>
+              <T variant="caption" tone="secondary">
+                {clock('17:30')}
+              </T>
+            </View>
+            <T variant="label">Gym in 30 min</T>
+            <T variant="caption" tone="secondary">{`${clock('18:00')} to ${clock('19:00')}`}</T>
+          </View>
         </View>
-        <View style={{ flex: 1, gap: 2 }}>
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-            <T variant="caption" style={{ fontFamily: fonts.uiBold }}>
-              DeepWork
+      </Rises>
+      <Rises index={1}>
+        <View style={{ borderRadius: 18, backgroundColor: palette.dark.bg, padding: 14, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+          <View style={{ flex: 1, gap: 2 }}>
+            <T variant="caption" color={palette.dark.textSecondary}>
+              {clock('17:45')}
             </T>
-            <T variant="caption" tone="secondary">
-              {clock('19:50')}
+            <T variant="label" color={palette.dark.text}>
+              DeepWork is calling
+            </T>
+            <T variant="caption" color={palette.dark.textSecondary}>
+              Gym, in 15 min
             </T>
           </View>
-          <T variant="label">Time for your deep work block.</T>
-          <T variant="caption" tone="secondary">
-            {`AI Agent project starts at ${clock('20:00')}.`}
-          </T>
+          {(['#C4453C', '#2E7D4F'] as const).map((color, i) => (
+            <View key={color} style={{ width: 40, height: 40, borderRadius: 20, backgroundColor: color, alignItems: 'center', justifyContent: 'center', transform: [{ rotate: i ? '0deg' : '135deg' }] }}>
+              <Icon name="phone" size={18} color="#FAF9F5" />
+            </View>
+          ))}
         </View>
-      </View>
-      <View style={{ flexDirection: 'row', gap: 8, paddingHorizontal: 18 }}>
-        {['Start', '10 min later'].map((l) => (
-          <View key={l} style={{ flex: 1, borderRadius: 10, backgroundColor: c.surface, paddingVertical: 8, alignItems: 'center', borderWidth: 1, borderColor: c.line }}>
-            <T variant="caption" style={{ fontFamily: fonts.uiBold }}>
-              {l}
-            </T>
-          </View>
-        ))}
-      </View>
+      </Rises>
     </View>
   );
+}
+
+function Rises({ index, children }: { index: number; children: React.ReactNode }) {
+  const reduced = useReducedMotion();
+  const p = useSharedValue(reduced ? 1 : 0);
+  useEffect(() => {
+    if (!reduced) p.value = withDelay(150 + index * 450, withSpring(1, { damping: 16, stiffness: 140 }));
+  }, [index, p, reduced]);
+  const style = useAnimatedStyle(() => ({ opacity: Math.min(1, p.value * 1.4), transform: [{ translateY: (1 - p.value) * 28 }] }));
+  return <Animated.View style={style}>{children}</Animated.View>;
 }

@@ -73,6 +73,9 @@ export interface ReminderInput {
   /** Once on this day, or weekly on `weekdays`. */
   on_date?: string | null;
   weekdays?: number[];
+  /** Minutes before its time (null: the usual ones). */
+  lead_min?: number | null;
+  call_lead_min?: number | null;
   enabled?: boolean;
 }
 

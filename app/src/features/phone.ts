@@ -68,8 +68,8 @@ export function testIn(seconds: number, mode: 'notify' | 'call', urdu: boolean):
   goOffIn(seconds, alarm);
 }
 
-/** Talk to DeepWork about the day, right now. */
-export function callMeNow(): void {
+/** Talk to DeepWork about the day, right now: this one, or `date`. */
+export function callMeNow(date?: string): void {
   const at = Date.now();
-  callNow({ id: `now-${at}`, kind: 'daily_call', mode: 'call', at, until: at + 10 * MIN, title: 'DeepWork', body: '', url: 'deepwork://today', group: '', buttons: [], about: 'day' });
+  callNow({ id: `now-${at}`, kind: 'daily_call', mode: 'call', at, until: at + 10 * MIN, title: 'DeepWork', body: '', url: 'deepwork://today', group: '', buttons: [], about: 'day', date });
 }

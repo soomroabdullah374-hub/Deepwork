@@ -10,12 +10,12 @@ import { showBanner } from '@/lib/banner';
 import { errorMessage } from '@/lib/http';
 import { setFlag } from '@/lib/prefs';
 import { fonts, useTheme } from '@/lib/theme';
-import { BrandRow, Button, IconButton, ReminderCard, RingFlag, T, WeekColumns } from '@/ui';
+import { BrandRow, Button, IconButton, RingFlag, RingsCard, T, WeekColumns } from '@/ui';
 
 const SLIDES = [
-  { key: '1', title: 'Start with one goal.', body: "Name what you want to finish and when it's due. That's the whole setup.", art: 'ring' },
-  { key: '2', title: 'Same days. Same time.', body: 'Pick your rhythm once. DeepWork books the sessions around everything else in your week.', art: 'week' },
-  { key: '3', title: 'A nudge, not a nag.', body: 'A reminder before each block, and a call that tells you what is next. Missed one? Move it with a tap, no guilt.', art: 'reminder' },
+  { key: '1', title: 'Put your week in.', body: 'Classes, work, the gym, a reminder to call home. Type it or just say it. You don’t need a goal.', art: 'week' },
+  { key: '2', title: 'Your phone speaks up.', body: 'For each one it notifies you 30 minutes before, and calls you 15 minutes before to tell you what is next.', art: 'rings' },
+  { key: '3', title: 'Room for deep work.', body: 'Working towards a goal? Give it a deadline, and DeepWork books the sessions around the rest of your week.', art: 'ring' },
 ] as const;
 
 export default function Onboarding() {
@@ -75,7 +75,7 @@ export default function Onboarding() {
                 </Pressable>
               </View>
               <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
-                {item.art === 'ring' ? <RingFlag size={190} track={c.surface} /> : item.art === 'week' ? <WeekColumns /> : <ReminderCard />}
+                {item.art === 'ring' ? <RingFlag size={190} track={c.surface} /> : item.art === 'week' ? <WeekColumns /> : <RingsCard />}
               </View>
             </View>
             <View style={{ paddingHorizontal: 20, paddingTop: 28, gap: 12 }}>

@@ -58,7 +58,7 @@ function Note({ block, onSave }: { block: Block; onSave: (note: string | null) =
         value={text}
         onChangeText={(t) => setText(t.slice(0, 280))}
         placeholder="Bring the notebook, start with chapter 3…"
-        hint="Your reminder shows it."
+        hint="Your notification shows it."
         multiline
       />
       {changed ? <Button label="Save note" variant="secondary" compact onPress={() => onSave(text.trim() || null)} /> : null}
@@ -203,7 +203,7 @@ function Details({ block, now, week }: { block: Block; now: Date; week?: string 
 
       {open && start > now ? (
         <>
-          <SectionTitle>Reminders</SectionTitle>
+          <SectionTitle>Notification and call</SectionTitle>
           <AlertTiles
             lead={block.lead_min}
             call={block.call_lead_min}
@@ -212,7 +212,7 @@ function Details({ block, now, week }: { block: Block; now: Date; week?: string 
             onChange={(t) => change('alerts', t, 'Changed for this one only.')}
           />
           {!profile.notifications_enabled ? (
-            <T tone="danger">Reminders and calls are off in Settings, so nothing will ring for this.</T>
+            <T tone="danger">Notifications and calls are off in Settings, so nothing comes for this.</T>
           ) : rings.length ? (
             <Card style={{ gap: 12 }}>
               <T variant="label">What your phone will do</T>
@@ -239,12 +239,12 @@ function Details({ block, now, week }: { block: Block; now: Date; week?: string 
 
       {series && (weekly || !over) ? (
         <>
-          <SectionTitle>{weekly ? daysPhrase(series.weekdays) : 'This commitment'}</SectionTitle>
+          <SectionTitle>{weekly ? daysPhrase(series.weekdays) : 'On your schedule'}</SectionTitle>
           <Rows>
             <Row
               icon="pencil"
               label={weekly ? 'Edit every week' : 'Edit it'}
-              caption="Name, days, time and reminders"
+              caption={weekly ? 'Name, days, times, notification and call' : 'Name, day, times, notification and call'}
               onPress={() => router.replace({ pathname: '/commitment', params: { id: series.id } })}
             />
             <Row icon="trash" danger label={weekly ? 'Delete every week' : 'Delete it'} onPress={() => setSheet('delete')} />

@@ -13,7 +13,7 @@ import { errorMessage } from '@/lib/http';
 import { daysPhrase, holdsTime, usualTimes } from '@/lib/model';
 import { useShake } from '@/lib/motion';
 import { goBack } from '@/lib/nav';
-import { useChange, useLoadedState } from '@/lib/queries';
+import { useChange, useLoadedState, useNow } from '@/lib/queries';
 import { alertLine } from '@/lib/rings';
 import { fonts, radius, useTheme } from '@/lib/theme';
 import {
@@ -24,6 +24,7 @@ import {
   lengthUntil,
   localDate,
   localMinutes,
+  localToUtc,
   minutesToTime,
   timeToMinutes,
   WEEKDAYS_LONG,
@@ -40,7 +41,8 @@ export default function CommitmentScreen() {
   const state = useLoadedState();
   const tz = state.profile.timezone;
   const existing = id ? state.commitments.find((x) => x.id === id) : undefined;
-  const today = localDate(new Date(), tz);
+  const now = useNow(30_000);
+  const today = localDate(now, tz);
 
   const [title, setTitle] = useState(existing?.title ?? '');
   const [note, setNote] = useState(existing?.note ?? '');
@@ -138,19 +140,22 @@ export default function CommitmentScreen() {
   const endText = `${clock(minutesToTime(startMin + length))}${nextDay ? ' (next day)' : ''}`;
   const { profile } = state;
   const rings = profile.call_for === 'all' || (profile.call_for === 'focus' && focus);
+  // one that comes once can be too close for the usual times
+  const soon = weekly === 'once' ? (localToUtc(`${oneOffDate}T${start}`, tz).getTime() - now.getTime()) / 60_000 : undefined;
+  const line = alertLine(start, usualTimes(alerts, profile), profile, { rings, soon });
 
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
       <Screen
         footer={
             <Button
-              label={clash ? 'Pick a free time to save' : existing ? 'Save changes' : 'Save commitment'}
+              label={clash ? 'Pick a free time to save' : existing ? 'Save changes' : 'Add to schedule'}
               disabled={!canSave}
               loading={save.isPending}
               onPress={() =>
                 save.mutate(undefined, {
                   onSuccess: () => {
-                    showBanner(existing ? 'Commitment updated.' : `${title.trim()} added. Sessions will work around it.`);
+                    showBanner(`${title.trim()} ${existing ? 'saved' : 'added'}. ${line}`, undefined, 6000);
                     goBack();
                   },
                   onError: (e) => showBanner(errorMessage(e), 'danger'),
@@ -161,8 +166,8 @@ export default function CommitmentScreen() {
       >
         <TopBar close />
         <View style={{ gap: 6 }}>
-          <T variant="h1">{existing ? 'Edit commitment' : 'Add a commitment'}</T>
-          <T tone="secondary">Something fixed in your week. Nothing can be booked on top of it.</T>
+          <T variant="h1">{existing ? 'Edit schedule' : 'Add to your schedule'}</T>
+          <T tone="secondary">Your phone notifies you before it starts, and calls you. Nothing else can be booked on top of it.</T>
         </View>
         <Field label="Name" value={title} onChangeText={(t) => setTitle(t.slice(0, 80))} placeholder="Gym, class, work…" autoFocus={!existing} />
         <Card style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
@@ -226,7 +231,7 @@ export default function CommitmentScreen() {
             onChange={(times) => setAlerts({ ...alerts, ...times })}
           />
           <T variant="bodySm" tone="secondary">
-            {alertLine(start, usualTimes(alerts, profile), profile, rings)}
+            {line}
           </T>
         </View>
         <Field
@@ -234,7 +239,7 @@ export default function CommitmentScreen() {
           value={note}
           onChangeText={(t) => setNote(t.slice(0, 280))}
           placeholder="Room 204, bring the laptop…"
-          hint="Your reminder and your call tell it."
+          hint="The notification and the call tell it."
           multiline
         />
 

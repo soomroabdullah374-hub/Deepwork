@@ -31,6 +31,8 @@ internal object Store {
   private const val ARMED = "armed"
   private const val FIRED = "fired"
   private const val ANSWERED = "answered"
+  private const val CALLED = "called"
+  private const val FINISHED = "finished"
   private const val LOG = "log"
   private const val QUEUE = "queue"
   private const val KEEP_LOG = 200
@@ -69,28 +71,31 @@ internal object Store {
   /**
    * The app's new plan. `groups` are the sessions that still count: reminders this side added
    * for anything else (a repeat, a second ring) go. An alarm that is due this very moment stays,
-   * because the new plan only holds what is still to come.
+   * because the new plan only holds what is still to come. What you are done with stays away,
+   * though the app may not know yet.
    */
   @Synchronized
   fun setPlan(context: Context, alarms: JSONArray, settings: JSONObject, groups: Set<String>) {
     val now = Clock.now()
-    val seen = alarms.objects().map { it.text("id") }.toSet() + fired(context)
+    val finished = map(context, FINISHED)
+    val next = alarms.objects().filter { !finished.has(it.text("group")) }
+    val seen = next.map { it.text("id") }.toSet() + fired(context)
     fun counts(alarm: Alarm) = alarm.group.isEmpty() || alarm.group in groups
     val due = array(context, PLAN).objects().map(::Alarm)
       .filter { it.at in now - DUE..now && it.id !in seen && counts(it) }
     val extras = array(context, EXTRAS).objects().map(::Alarm)
       .filter { it.until > now && counts(it) }
-    save(context, PLAN to alarms, SETTINGS to settings, EXTRAS to JSONArray((extras + due).distinctBy { it.id }.map { it.json }))
+    save(context, PLAN to JSONArray(next), SETTINGS to settings, EXTRAS to JSONArray((extras + due).distinctBy { it.id }.map { it.json }))
     cache = null
   }
 
-  /** Everything waiting or recent, in time order. */
+  /** Everything waiting or recent, in time order; at the same moment the call comes first. */
   @Synchronized
   fun plan(context: Context): List<Alarm> = cache ?: (array(context, PLAN).objects() + array(context, EXTRAS).objects())
     .map(::Alarm)
     .filter { it.id.isNotEmpty() }
     .distinctBy { it.id }
-    .sortedBy { it.at }
+    .sortedWith(compareBy({ it.at }, { it.mode != Alarm.CALL }))
     .also { cache = it }
 
   fun find(context: Context, id: String): Alarm? = plan(context).firstOrNull { it.id == id }
@@ -131,12 +136,28 @@ internal object Store {
   /** The ids of everything that went off lately. */
   fun fired(context: Context): Set<String> = map(context, FIRED).keys().asSequence().toSet()
 
+  /** Seen, or answered. */
   @Synchronized
   fun answer(context: Context, group: String) {
     if (group.isNotEmpty()) remember(context, ANSWERED, group)
   }
 
   fun answered(context: Context, group: String): Boolean = group.isNotEmpty() && map(context, ANSWERED).has(group)
+
+  /** A call about it has rung. */
+  @Synchronized
+  fun call(context: Context, group: String) {
+    if (group.isNotEmpty()) remember(context, CALLED, group)
+  }
+
+  fun called(context: Context, group: String): Boolean = group.isNotEmpty() && map(context, CALLED).has(group)
+
+  /** Done with it: nothing more comes, whatever the app plans. */
+  @Synchronized
+  fun finish(context: Context, group: String) {
+    if (group.isNotEmpty()) remember(context, FINISHED, group)
+    dropGroup(context, group)
+  }
 
   private fun remember(context: Context, key: String, name: String): Boolean {
     val seen = map(context, key)

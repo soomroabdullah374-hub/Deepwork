@@ -2,15 +2,16 @@
 // morning and evening notes. Pure and tested; modules/deepwork-call carries it out, with the
 // app closed and without internet, so every word on screen is written here.
 //
-// Times come from the item itself, else from its goal or series, else from the usual times in
-// Settings. A planned reminder or call always comes; quiet hours only hold back follow-ups
-// and deadline notes until they are over.
+// Everything on the calendar and every reminder of your own gets a notification (30 minutes
+// before), a call (15 minutes before) and "It's time". Those times come from the item itself,
+// else from its goal or series, else from Settings. They always come; quiet hours only hold
+// back follow-ups and deadline notes until they are over.
 
-import { agenda, alertTimes, callsFor, dayToTell, shownTitle } from './agenda';
-import { addDays, clockLabel, lengthLabel, localDate, localMinutes, localTime, localToUtc, rangeLabel, timeToMinutes, weekdayOf } from './time';
+import { alertTimes, callsFor, dayToTell, type DayToTell, inOrder, remindsOn, reminderTimes, shownReminder, shownTitle, wholeDay } from './agenda';
+import { addDays, clockLabel, lengthLabel, localDate, localMinutes, localTime, localToUtc, rangeLabel, timeToMinutes } from './time';
 import type { AppState, Block, Profile } from './types';
 
-export { alertTimes } from './agenda';
+export { alertTimes, reminderTimes } from './agenda';
 
 export type AlarmKind =
   | 'lead' | 'start' | 'missed' | 'end' | 'paused' | 'call' // about something on the calendar
@@ -47,6 +48,8 @@ export interface PhoneAlarm {
   strong?: boolean;
   /** Silent when something of its group was already answered. */
   unless_answered?: boolean;
+  /** Silent when a call of its group has already rung. */
+  unless_called?: boolean;
   /** A note without a sound that insists. */
   quiet?: boolean;
   /** What a call is about. */
@@ -111,6 +114,7 @@ const TEXTS = {
     startTitle: (name: string) => `It's time: ${name}`,
     startBody: (range: string) => `${range}. Start now, or move it 10 minutes.`,
     callBody: (time: string) => `${time}, in {in}`,
+    callNow: (range: string) => `It's time, ${range}`,
     missedTitle: (name: string) => `${name} hasn't started`,
     missedBody: (time: string) => `It was planned for ${time}. Move it to another time?`,
     endTitle: (name: string) => `Time's up: ${name}`,
@@ -118,8 +122,8 @@ const TEXTS = {
     pausedTitle: (name: string) => `Still on a break? ${name}`,
     pausedBody: (time: string) => `Paused since ${time}. The time left is waiting for you.`,
     goOn: 'Continue',
+    customSoon: (time: string) => `At ${time}.`,
     customBody: (time: string) => `You asked to be reminded at ${time}.`,
-    yourReminder: 'Your reminder',
     dayTitle: 'Your plan for today', tomorrowTitle: 'Your plan for tomorrow',
     count: (n: number, today: boolean, first: string) => `${n} thing${n === 1 ? '' : 's'} ${today ? 'today' : 'tomorrow'}, first at ${first}`,
     empty: (today: boolean) => `Nothing planned for ${today ? 'the rest of today' : 'tomorrow'}.`,
@@ -134,7 +138,7 @@ const TEXTS = {
     due: (goal: string, days: number) => `${goal} is due ${days === 0 ? 'today' : days === 1 ? 'tomorrow' : `in ${days} days`}`,
     steps: (done: number, of: number, sessions: number) => `${of ? `${done} of ${of} steps done` : 'No steps yet'}${sessions ? `, ${sessions} session${sessions === 1 ? '' : 's'} booked until then` : ''}.`,
     refreshTitle: 'Please open DeepWork once',
-    refreshBody: 'Your reminders are only planned until tomorrow. Opening the app plans the next two weeks.',
+    refreshBody: 'Your notifications and calls are only planned until tomorrow. Opening the app plans the next two weeks.',
     length: { h: 'h', min: 'min' },
   },
   'ur-Latn': {
@@ -146,6 +150,7 @@ const TEXTS = {
     startTitle: (name: string) => `${name} ka waqt ho gaya`,
     startBody: (range: string) => `${range}. Abhi shuru karein, ya 10 minute baad.`,
     callBody: (time: string) => `${time}, {in} mein`,
+    callNow: (range: string) => `Waqt ho gaya, ${range}`,
     missedTitle: (name: string) => `${name} abhi shuru nahi hua`,
     missedBody: (time: string) => `Yeh ${time} par tha. Kisi aur waqt par rakh dein?`,
     endTitle: (name: string) => `Waqt poora hua: ${name}`,
@@ -153,8 +158,8 @@ const TEXTS = {
     pausedTitle: (name: string) => `Abhi tak break par? ${name}`,
     pausedBody: (time: string) => `${time} se ruka hua hai. Baqi waqt aap ka intezar kar raha hai.`,
     goOn: 'Jari rakhein',
+    customSoon: (time: string) => `${time} par.`,
     customBody: (time: string) => `Aap ne ${time} par yaad dilane ko kaha tha.`,
-    yourReminder: 'Aap ki yaad-dehani',
     dayTitle: 'Aaj ka plan', tomorrowTitle: 'Kal ka plan',
     count: (n: number, today: boolean, first: string) => `${today ? 'Aaj' : 'Kal'} ${n} kaam, pehla ${first} par`,
     empty: (today: boolean) => (today ? 'Aaj ab kuch nahi hai.' : 'Kal ke liye kuch nahi hai.'),
@@ -286,11 +291,10 @@ export function planPhone(state: AppState, now: Date, options: PhoneOptions): Ph
       });
     }
     if (call > 0 && callsFor(p, b)) {
-      add({
-        ...about, id: `call:${group}:${call}`, kind: 'call', mode: 'call', about: 'block', at: start - call * MIN,
-        until: Math.min(end, start + 30 * MIN), strong: true, unless_answered: p.call_mode !== 'always', url,
-        title: name, body: t.callBody(clock(start)),
-      });
+      const ring = { ...about, kind: 'call', mode: 'call', about: 'block', strong: true, unless_answered: p.call_mode !== 'always', url, title: name } as const;
+      add({ ...ring, id: `call:${group}:${call}`, at: start - call * MIN, until: start, body: t.callBody(clock(start)) });
+      // added or moved too late for that one, or the phone was off: no item starts without a call
+      add({ ...ring, id: `call:${group}:0`, at: start, until: Math.min(end, start + 30 * MIN), unless_called: true, body: t.callNow(range) });
     }
     add({
       ...about, id: `start:${group}`, kind: 'start', at: start, until: end, strong: true, url,
@@ -303,16 +307,18 @@ export function planPhone(state: AppState, now: Date, options: PhoneOptions): Ph
   for (const b of state.blocks) if (open.has(b.status) && new Date(b.starts_at).getTime() < horizon) block(b);
 
   // ----- texts about a whole day
-  const list = (items: Block[], separator: string) => {
-    const lines = items.slice(0, LISTED).map((b) => `${clock(b.starts_at)}${separator === '\n' ? '  ' : ' '}${shownTitle(b, p)}`);
-    if (items.length > LISTED) lines.push(t.more(items.length - LISTED));
+  const list = (day: Pick<DayToTell, 'items' | 'reminders'>, separator: string) => {
+    const things = inOrder(day, p);
+    const lines = things.slice(0, LISTED).map((x) => `${clock(x.at)}${separator === '\n' ? '  ' : ' '}${x.title}`);
+    if (things.length > LISTED) lines.push(t.more(things.length - LISTED));
     return lines.join(separator);
   };
   const dayCall = (time: number) => {
     const day = dayToTell(state, time);
+    const things = inOrder(day, p);
     return {
       about: 'day' as const, date: day.date, title: day.today ? t.dayTitle : t.tomorrowTitle,
-      body: day.items.length ? t.count(day.items.length, day.today, clock(day.items[0].starts_at)) : t.empty(day.today),
+      body: things.length ? t.count(things.length, day.today, clock(things[0].at)) : t.empty(day.today),
     };
   };
 
@@ -321,39 +327,61 @@ export function planPhone(state: AppState, now: Date, options: PhoneOptions): Ph
 
     // ----- your own reminders
     for (const r of state.reminders) {
-      if (!r.enabled || (r.on_date ? r.on_date !== date : !r.weekdays.includes(weekdayOf(date)))) continue;
+      if (!remindsOn(r, date)) continue;
       const time = at(date, r.at_time);
-      const call = r.mode === 'call';
-      const group = `custom:${r.id}@${date}`;
-      const title = p.hide_titles ? t.yourReminder : r.title;
-      const about = { group, reminder_id: r.id, id: `custom:${r.id}:${time / MIN}`, at: time, strong: true, url: 'deepwork://today' };
-      if (call) {
-        const text = r.about === 'schedule' ? dayCall(time) : { about: 'note' as const, title, body: t.customBody(clock(time)) };
-        add({ ...about, kind: 'custom_call', mode: 'call', until: time + 2 * HOUR, ...text });
-      } else {
-        const day = r.about === 'schedule' ? dayToTell(state, time) : null;
-        const text = day
-          ? { title: day.today ? t.dayTitle : t.tomorrowTitle, body: day.items.length ? list(day.items, '\n') : t.empty(day.today) }
-          : { title, body: t.customBody(clock(time)) };
-        add({ ...about, kind: 'custom', until: time + 12 * HOUR, buttons: [button('ok', t.ok), button('again', t.again)], ...text });
-      }
+      const { lead, call } = reminderTimes(r, p);
+      const group = `custom:${r.id}@${Math.round(time / MIN)}`;
+      const title = shownReminder(r, p);
+      const about = { group, reminder_id: r.id, strong: true, starts_at: time, url: 'deepwork://today' };
+      const ring = { ...about, kind: 'custom_call', mode: 'call', unless_answered: p.call_mode !== 'always' } as const;
       if (time > from - DAY) keep.add(group);
+
+      if (r.about === 'schedule') {
+        if (call === null) {
+          const day = dayToTell(state, time);
+          add({
+            ...about, id: `start:${group}`, kind: 'custom', at: time, until: time + 12 * HOUR, buttons: [button('ok', t.ok), button('again', t.again)],
+            title: day.today ? t.dayTitle : t.tomorrowTitle, body: list(day, '\n') || t.empty(day.today),
+          });
+        } else {
+          add({ ...ring, id: `call:${group}:0`, at: time, until: time + 2 * HOUR, unless_answered: false, ...dayCall(time) });
+        }
+        continue;
+      }
+
+      if (lead > 0) {
+        add({
+          ...about, id: `lead:${group}:${lead}`, kind: 'custom', at: time - lead * MIN, until: time, title: t.leadTitle(title), body: t.customSoon(clock(time)),
+          buttons: [button('ok', t.ok), ...(lead > 15 ? [button('again', t.again)] : []), button('done', t.done)],
+        });
+      }
+      if (call) add({ ...ring, id: `call:${group}:${call}`, at: time - call * MIN, until: time, about: 'note', title, body: t.callBody(clock(time)) });
+      if (call !== null) {
+        add({
+          ...ring, id: `call:${group}:0`, at: time, until: time + 2 * HOUR, about: 'note', title, body: t.customBody(clock(time)),
+          ...(call ? { unless_called: true } : {}),
+        });
+      }
+      add({
+        ...about, id: `start:${group}`, kind: 'custom', at: time, until: time + 12 * HOUR, title: t.startTitle(title), body: t.customBody(clock(time)),
+        buttons: [button('done', t.done), button('again', t.again)],
+      });
     }
 
     // ----- the day: a note in the morning, a call that tells it, a look back in the evening
     if (p.briefing_at) {
       const time = at(date, p.briefing_at);
-      const day = dayToTell(state, time);
-      if (day.items.length) {
+      const day = list(dayToTell(state, time), '\n');
+      if (day) {
         add({
           id: `briefing:${date}`, kind: 'briefing', group: 'day', quiet: true, at: time, until: time + 4 * HOUR, url: 'deepwork://today',
-          title: t.morning(p.hide_titles ? '' : firstName(p.display_name)), body: list(day.items, '\n'),
+          title: t.morning(p.hide_titles ? '' : firstName(p.display_name)), body: day,
         });
       }
     }
     if (p.daily_call_at) {
       const time = at(date, p.daily_call_at);
-      if (dayToTell(state, time).items.length) {
+      if (inOrder(dayToTell(state, time), p).length) {
         const group = `daily@${date}`;
         add({
           id: `daily:${time / MIN}`, kind: 'daily_call', mode: 'call', group, at: time, until: time + 2 * HOUR, strong: true,
@@ -369,12 +397,12 @@ export function planPhone(state: AppState, now: Date, options: PhoneOptions): Ph
       );
       const done = sessions.filter((b) => b.status === 'done');
       const minutes = done.reduce((sum, b) => sum + (b.minutes_done ?? 0), 0);
-      const tomorrow = agenda(state, addDays(date, 1));
-      if (sessions.length || tomorrow.length) {
+      const tomorrow = list(wholeDay(state, addDays(date, 1)), ', ');
+      if (sessions.length || tomorrow) {
         add({
           id: `evening:${date}`, kind: 'evening', group: 'day', quiet: true, at: time, until: time + 3 * HOUR, url: 'deepwork://today',
           title: sessions.length ? t.eveningTitle(done.length, sessions.length) : t.eveningNone,
-          body: [minutes ? t.deepWork(lengthLabel(minutes, t.length)) : '', tomorrow.length ? t.tomorrow(list(tomorrow, ', ')) : t.tomorrowEmpty].filter(Boolean).join('\n'),
+          body: [minutes ? t.deepWork(lengthLabel(minutes, t.length)) : '', tomorrow ? t.tomorrow(tomorrow) : t.tomorrowEmpty].filter(Boolean).join('\n'),
         });
       }
     }
@@ -415,4 +443,29 @@ export function planPhone(state: AppState, now: Date, options: PhoneOptions): Ph
   const alarms = all.filter((a) => a.at > from && a.at <= horizon).sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
   for (const a of alarms) if (a.group) keep.add(a.group);
   return { alarms, groups: [...keep], settings };
+}
+
+export interface Heard {
+  /** The groups the phone has already called about. */
+  called: ReadonlySet<string>;
+  /** Reminders of your own you are done with ("Done" on a note or a call). */
+  finished: ReadonlySet<string>;
+}
+
+/** What the phone's log says about the groups of alarms. */
+export function heard(log: { id: string; what: string; note?: string }[]): Heard {
+  const groups = (of: (e: { what: string; note?: string }) => boolean, id: RegExp) => new Set(log.flatMap((e) => (of(e) ? (id.exec(e.id)?.[1] ?? []) : [])));
+  return {
+    called: groups((e) => e.what === 'rang', /^call:(.+):\d+(?:#.*)?$/),
+    finished: groups((e) => e.what === 'pressed' && e.note === 'done', /^\w+:(custom:[^:#]+)/),
+  };
+}
+
+/**
+ * What really comes: nothing about what you are done with, and without the calls that only
+ * stand by (the one at the start of something comes when no call about it has rung).
+ */
+export function willRing(alarms: PhoneAlarm[], { called, finished }: Heard): PhoneAlarm[] {
+  const ahead = new Set(alarms.filter((a) => a.mode === 'call' && !a.unless_called).map((a) => a.group));
+  return alarms.filter((a) => !finished.has(a.group) && (!a.unless_called || (!ahead.has(a.group) && !called.has(a.group))));
 }

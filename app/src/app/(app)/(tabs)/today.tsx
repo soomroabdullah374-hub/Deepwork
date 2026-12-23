@@ -7,7 +7,7 @@ import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import Svg, { Circle } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { phoneAvailable } from '../../../../modules/deepwork-call';
-import { BlockRow, FocusNowSheet, RingRow } from '@/features/day';
+import { DayLines, FocusNowSheet } from '@/features/day';
 import { callMeNow, usePhoneSetup, useRingLog } from '@/features/phone';
 import { agenda, dayToTell, shownTitle } from '@/lib/agenda';
 import { showBanner } from '@/lib/banner';
@@ -31,8 +31,8 @@ import { ringTrouble, troubleText } from '@/lib/setup';
 import { act } from '@/lib/sync';
 import { fonts, screenPadding, useTheme } from '@/lib/theme';
 import { dayLabel, lengthLabel, localDate, longDay, mondayOf, relativeIn, WEEKDAYS_LONG, weekdayOf } from '@/lib/time';
-import type { AppState, Block } from '@/lib/types';
-import { Avatar, BrandRow, Button, Card, DayRibbon, Icon, onInk, ProgressBar, RingFlag, Rows, SectionTitle, T, TAB_BAR_SPACE, TopShade } from '@/ui';
+import type { AppState, Block, Profile } from '@/lib/types';
+import { Avatar, BrandRow, Button, Card, DayRibbon, Icon, onInk, ProgressBar, RingFlag, SectionTitle, T, TAB_BAR_SPACE, TopShade } from '@/ui';
 
 function Rise({ i, children }: { i: number; children: React.ReactNode }) {
   return <Animated.View style={useRise(i)}>{children}</Animated.View>;
@@ -129,30 +129,53 @@ function MissedCard({ state, block }: { state: AppState; block: Block }) {
   );
 }
 
-function FirstRun() {
+/** The two things the phone rings for. */
+function AddButtons({ first }: { first?: boolean }) {
+  return (
+    <View style={{ flexDirection: first ? 'column' : 'row', gap: 10 }}>
+      <Button label={first ? 'Add to your schedule' : 'Add to schedule'} icon="plus" variant={first ? 'primary' : 'secondary'} style={first ? undefined : { flex: 1 }} onPress={() => router.push('/commitment')} />
+      <Button label={first ? 'Set a reminder' : 'Reminder'} icon="bell" variant="secondary" onPress={() => router.push('/reminder')} />
+    </View>
+  );
+}
+
+function FirstRun({ profile }: { profile: Profile }) {
   const { c } = useTheme();
-  const steps = ['Name it and set a deadline', 'Pick your days and time', 'Get a nudge before each session'];
+  const { default_lead_min: lead, default_call_min: call } = profile;
+  const steps = [
+    { icon: 'bell' as const, text: `A notification ${lead ? `${lengthLabel(lead)} before` : 'when it starts'}` },
+    ...(call && profile.call_for === 'all' ? [{ icon: 'phone' as const, text: `A phone call ${lengthLabel(call)} before, and you can talk to it` }] : []),
+    { icon: 'alarm' as const, text: '“It’s time”, right when it starts' },
+  ];
   return (
     <View style={{ gap: 18, marginTop: 8 }}>
       <View style={{ alignItems: 'center' }}>
         <RingFlag size={170} />
       </View>
-      <T variant="h1">Your first goal starts here.</T>
-      <T tone="secondary">Give it a deadline and a weekly rhythm. DeepWork turns it into sessions and nudges you when it's time.</T>
+      <T variant="h1">What is on your schedule?</T>
+      <T tone="secondary">Add a class, the gym, work or a reminder. For each one your phone gives you:</T>
       <View style={{ gap: 12 }}>
-        {steps.map((s, i) => (
-          <View key={s} style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-            <View style={{ width: 28, height: 28, borderRadius: 14, backgroundColor: i === 0 ? c.inverseSurface : c.sand, alignItems: 'center', justifyContent: 'center' }}>
-              <T variant="caption" style={{ fontFamily: fonts.uiBold }} color={i === 0 ? (c.inverseSurface === '#141413' ? '#FAF9F5' : '#141413') : c.text}>
-                {i + 1}
-              </T>
+        {steps.map((s) => (
+          <View key={s.text} style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+            <View style={{ width: 36, height: 36, borderRadius: 18, backgroundColor: c.sand, alignItems: 'center', justifyContent: 'center' }}>
+              <Icon name={s.icon} size={18} color={c.mark} />
             </View>
-            <T>{s}</T>
+            <T style={{ flex: 1 }}>{s.text}</T>
           </View>
         ))}
       </View>
-      <Button label="Create a goal" onPress={() => router.push('/new-goal')} />
+      <AddButtons first />
       <Button label="Or just say it out loud" icon="mic" variant="link" onPress={() => router.push('/assistant')} />
+      <Card onPress={() => router.push('/new-goal')} accessibilityLabel="Working towards something bigger? Create a goal">
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+          <Icon name="target" size={22} color={c.mark} />
+          <View style={{ flex: 1, gap: 2 }}>
+            <T variant="label">Working towards something bigger?</T>
+            <T variant="caption" tone="secondary">Create a goal with a deadline, and DeepWork books the sessions for you.</T>
+          </View>
+          <Icon name="chevronRight" size={18} color={c.textSecondary} />
+        </View>
+      </Card>
     </View>
   );
 }
@@ -210,21 +233,17 @@ function DayList({ state, rings, now }: { state: AppState; rings: Ring[]; now: D
   const tz = state.profile.timezone;
   const { date, today } = dayToTell(state, now);
   const items = today ? blocksOn(state.blocks, date, tz).filter((b) => b.status !== 'cancelled') : agenda(state, date);
-  const alone = rings.filter((r) => !r.block_id && localDate(r.at, tz) === date);
-  const lines = [
-    ...items.map((b) => ({ at: new Date(b.starts_at).getTime(), row: <BlockRow key={b.id} block={b} profile={state.profile} rings={rings.filter((r) => r.block_id === b.id)} onPress={() => router.push({ pathname: '/item/[id]', params: { id: b.id } })} /> })),
-    ...alone.map((r) => ({ at: r.at, row: <RingRow key={r.id} ring={r} tz={tz} onPress={() => router.push('/reminders')} /> })),
-  ].sort((a, b) => a.at - b.at);
   return (
     <>
       <SectionTitle right={<Button label="Week" variant="link" iconRight="chevronRight" onPress={() => router.push('/schedule')} />}>{today ? 'Today' : 'Tomorrow'}</SectionTitle>
-      {lines.length ? (
-        <Rows>{lines.map((l) => l.row)}</Rows>
-      ) : (
-        <Card onPress={() => router.push('/commitment')} accessibilityLabel="Nothing planned. Add a commitment">
-          <T tone="secondary">{today ? 'Nothing is planned today. Tap to add something.' : 'Nothing is planned tomorrow. Tap to add something.'}</T>
-        </Card>
-      )}
+      <DayLines
+        items={items}
+        rings={rings}
+        date={date}
+        now={now}
+        empty={<T tone="secondary">{today ? 'Nothing is planned today.' : 'Nothing is planned tomorrow.'}</T>}
+      />
+      <AddButtons />
     </>
   );
 }
@@ -287,7 +306,10 @@ export default function Today() {
           <Avatar name={state.profile.display_name || 'You'} onPress={() => router.navigate('/settings')} />
         </View>
         {firstRun ? (
-          <FirstRun />
+          <>
+            <PhoneCard now={now} />
+            <FirstRun profile={state.profile} />
+          </>
         ) : (
           <>
             <Rise i={0}>
@@ -308,7 +330,7 @@ export default function Today() {
             <Rise i={2}>
               <View style={{ flexDirection: 'row', gap: 10 }}>
                 <Button label="Deep work now" icon="play" variant={next ? 'secondary' : 'primary'} style={{ flex: 1 }} onPress={() => setStarting(true)} />
-                {phoneAvailable ? <Button label="Call me" icon="phone" variant="secondary" onPress={callMeNow} /> : null}
+                {phoneAvailable ? <Button label="Call me" icon="phone" variant="secondary" onPress={() => callMeNow()} /> : null}
               </View>
             </Rise>
             <Conflicts state={state} />

@@ -1,7 +1,7 @@
 // Pure functions that turn the app state into what the screens show. No React here,
 // so they are unit-tested directly.
 
-import { agenda } from './agenda';
+import { wholeDay } from './agenda';
 import type { AppState, Block, Goal, Profile, Rule } from './types';
 import {
   addDays,
@@ -56,13 +56,18 @@ export function missedSessions(state: AppState, now: Date): Block[] {
 
 /** "One session left today, two other things planned and one to reschedule." */
 export function todaySummary(state: AppState, now: Date): string {
-  const today = localDate(now, state.profile.timezone);
-  const left = agenda(state, today, now);
-  const sessions = left.filter((b) => b.kind === 'session').length;
-  const others = left.length - sessions;
+  const { items, reminders } = wholeDay(state, localDate(now, state.profile.timezone), now);
+  const sessions = items.filter((b) => b.kind === 'session').length;
+  const others = items.length - sessions;
   const missed = missedSessions(state, now).length;
-  const parts = [sessions === 0 ? 'No sessions left today' : `${numberWord(sessions)} ${plural(sessions, 'session')} left today`];
-  if (others) parts.push(`${numberWord(others).toLowerCase()} other ${plural(others, 'thing')} planned`);
+  const parts: string[] = [];
+  const count = (n: number, first: string, further: string) => {
+    if (n) parts.push(parts.length ? `${numberWord(n).toLowerCase()} ${further}` : `${numberWord(n)} ${first} left today`);
+  };
+  count(sessions, plural(sessions, 'session'), '');
+  count(others, plural(others, 'thing'), `other ${plural(others, 'thing')} planned`);
+  count(reminders.length, plural(reminders.length, 'reminder'), plural(reminders.length, 'reminder'));
+  if (!parts.length) parts.push('Nothing left on your schedule today');
   if (missed) parts.push(`${numberWord(missed).toLowerCase()} to reschedule`);
   return `${parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0]}.`;
 }

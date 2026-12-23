@@ -3,7 +3,7 @@
 import { router } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, View } from 'react-native';
-import { roomNow, shownTitle } from '@/lib/agenda';
+import { type DayReminder, remindersOn, roomNow, shownTitle } from '@/lib/agenda';
 import { api } from '@/lib/api';
 import { clockAt, clockRange } from '@/lib/clock';
 import { parseDuration } from '@/lib/duration';
@@ -12,11 +12,30 @@ import { queryClient, STATE_KEY, useLoadedState, useNow } from '@/lib/queries';
 import type { Ring } from '@/lib/rings';
 import { whyNot } from '@/lib/session';
 import { fonts, useTheme } from '@/lib/theme';
-import { lengthLabel } from '@/lib/time';
+import { lengthLabel, localDate } from '@/lib/time';
 import type { Block, Profile } from '@/lib/types';
-import { Button, Chip, Field, Icon, Sheet, T } from '@/ui';
+import { Button, Chip, Field, Icon, Rows, Sheet, T } from '@/ui';
 
 const STATUS: Partial<Record<Block['status'], string>> = { done: 'Done', missed: 'Missed', skipped: 'Skipped', cancelled: 'Removed', in_progress: 'Running' };
+
+/** The bell and the phone with their times: when the phone notifies and calls. */
+function RingTimes({ rings: all, tz }: { rings: Ring[]; tz: string }) {
+  const { c } = useTheme();
+  const rings = all.filter((r) => !r.maybe);
+  if (!rings.length) return null;
+  return (
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 12 }}>
+      {rings.map((r) => (
+        <View key={r.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+          <Icon name={r.call ? 'phone' : 'bell'} size={12} color={r.call ? c.mark : c.textSecondary} />
+          <T variant="caption" tone="secondary">
+            {clockAt(r.at, tz)}
+          </T>
+        </View>
+      ))}
+    </View>
+  );
+}
 
 /** One thing on the calendar; `rings`: when the phone reminds and calls for it. */
 export function BlockRow({ block: b, profile, rings = [], onPress }: { block: Block; profile: Profile; rings?: Ring[]; onPress: () => void }) {
@@ -38,18 +57,7 @@ export function BlockRow({ block: b, profile, rings = [], onPress }: { block: Bl
         <T variant="caption" tone="secondary" style={{ fontFamily: fonts.mono }}>
           {range}
         </T>
-        {rings.length ? (
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 12 }}>
-            {rings.map((r) => (
-              <View key={r.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                <Icon name={r.call ? 'phone' : 'bell'} size={12} color={r.call ? c.mark : c.textSecondary} />
-                <T variant="caption" tone="secondary">
-                  {clockAt(r.at, profile.timezone)}
-                </T>
-              </View>
-            ))}
-          </View>
-        ) : null}
+        <RingTimes rings={rings} tz={profile.timezone} />
       </View>
       {STATUS[b.status] ? (
         <T variant="caption" tone={b.status === 'missed' ? 'danger' : b.status === 'done' ? 'success' : b.status === 'in_progress' ? 'mark' : 'secondary'}>
@@ -59,6 +67,68 @@ export function BlockRow({ block: b, profile, rings = [], onPress }: { block: Bl
       <Icon name="chevronRight" size={16} color={c.textSecondary} />
     </Pressable>
   );
+}
+
+/** One of your own reminders: its time, and when the phone notifies and calls for it. */
+function ReminderRow({ reminder: { id, title, at }, rings, tz }: { reminder: DayReminder; rings: Ring[]; tz: string }) {
+  const { c } = useTheme();
+  const time = clockAt(at, tz);
+  return (
+    <Pressable
+      onPress={() => router.push({ pathname: '/reminder', params: { id } })}
+      accessibilityRole="button"
+      accessibilityLabel={`Reminder: ${title}, ${time}`}
+      style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 56, paddingHorizontal: 16, paddingVertical: 8, opacity: pressed ? 0.7 : 1 })}
+    >
+      <View style={{ width: 4, alignSelf: 'stretch', marginVertical: 2, borderRadius: 2, borderWidth: 1, borderColor: c.lineStrong }} />
+      <View style={{ flex: 1, gap: 2 }}>
+        <T variant="label" numberOfLines={1} style={{ fontSize: 15 }}>
+          {title}
+        </T>
+        <T variant="caption" tone="secondary">
+          <T variant="caption" tone="secondary" style={{ fontFamily: fonts.mono }}>
+            {time}
+          </T>
+          {' · Reminder'}
+        </T>
+        <RingTimes rings={rings} tz={tz} />
+      </View>
+      <Icon name="chevronRight" size={16} color={c.textSecondary} />
+    </Pressable>
+  );
+}
+
+/** Where a reminder or call by itself is changed. */
+export const openRing = (r: Ring) =>
+  r.block_id ? router.push({ pathname: '/item/[id]', params: { id: r.block_id } })
+  : r.reminder_id ? router.push({ pathname: '/reminder', params: { id: r.reminder_id } })
+  : router.push('/reminders');
+
+/**
+ * A day in order: what is on the calendar, your own reminders still to come, and the calls and
+ * notes about the day itself, each with the times the phone rings.
+ */
+export function DayLines({ items, rings, date, now, onOpen, empty }: {
+  items: Block[];
+  rings: Ring[];
+  date: string;
+  now: Date;
+  onOpen?: (b: Block) => void;
+  empty: React.ReactNode;
+}) {
+  const state = useLoadedState();
+  const { profile } = state;
+  const tz = profile.timezone;
+  const open = onOpen ?? ((b: Block) => router.push({ pathname: '/item/[id]', params: { id: b.id } }));
+  const own = remindersOn(state, date, now);
+  const of = (x: DayReminder) => (r: Ring) => r.reminder_id === x.id && r.starts_at === x.at;
+  const alone = rings.filter((r) => !r.block_id && !own.some((x) => of(x)(r)) && localDate(r.starts_at ?? r.at, tz) === date);
+  const lines = [
+    ...items.map((b) => ({ at: new Date(b.starts_at).getTime(), row: <BlockRow key={b.id} block={b} profile={profile} rings={rings.filter((r) => r.block_id === b.id)} onPress={() => open(b)} /> })),
+    ...own.map((x) => ({ at: x.at, row: <ReminderRow key={`${x.id}@${x.at}`} reminder={x} rings={rings.filter(of(x))} tz={tz} /> })),
+    ...alone.map((r) => ({ at: r.at, row: <RingRow key={r.id} ring={r} tz={tz} onPress={() => openRing(r)} /> })),
+  ].sort((a, b) => a.at - b.at);
+  return lines.length ? <Rows>{lines.map((l) => l.row)}</Rows> : empty;
 }
 
 /** A reminder or call by itself: the daily call, your own ones; `day` when it isn't clear. */

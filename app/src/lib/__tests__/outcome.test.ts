@@ -36,6 +36,7 @@ describe('after saving', () => {
     ['Done. Your week still has no overlaps.', [action('add_commitment'), action('move_session')]],
     ['Done. Your goal is set, and the sessions are booked.', [action('add_goal')]],
     ['Done. I’ll call you.', [action('add_reminder', { mode: 'call' })]],
+    ['Done. I’ll call you.', [action('add_reminder')]],
     ['Done. I’ll remind you.', [action('add_reminder', { mode: 'call' }), action('add_reminder', { mode: 'notify' })]],
     ['Done. That won’t ring again.', [action('delete_reminder')]],
     ['Done. I’ll call you every day.', [action('daily_call', { local_start_time: '08:00' })]],
@@ -56,13 +57,14 @@ describe('after saving', () => {
   });
 
   const ring = (id: string, block_id?: string): Ring => ({ id, at: 0, call: id.startsWith('call'), label: '', block_id });
-  const rings = [ring('lead:s_sun25', 's_sun25'), ring('start:s_sun25', 's_sun25'), ring('custom:r1:5'), ring('daily:9'), ring('lead:c_mon26', 'c_mon26'), ring('call:c_mon26', 'c_mon26'), ring('start:c_mon26', 'c_mon26'), ring('missed:c_mon26', 'c_mon26'), ring('custom:r1:6')];
+  const own = (id: string, reminder_id: string, starts_at: number): Ring => ({ ...ring(id), reminder_id, starts_at });
+  const rings = [ring('lead:s_sun25', 's_sun25'), ring('start:s_sun25', 's_sun25'), own('lead:r1', 'r1', 5), own('lead:r2', 'r2', 5), own('call:r1', 'r1', 5), own('start:r1', 'r1', 5), ring('daily:9'), ring('lead:c_mon26', 'c_mon26'), ring('call:c_mon26', 'c_mon26'), ring('start:c_mon26', 'c_mon26'), ring('missed:c_mon26', 'c_mon26'), own('lead:r1:next', 'r1', 6)];
   const found = (applied: AssistantAction[], id: string | null) => ringsFor(rings, makeState().blocks, applied, [{ index: 0, type: applied[0].type, id }]).map((r) => r.id);
   it('says when the phone rings for it', () => {
     expect(found([action('add_commitment')], 'c1')).toEqual(['lead:c_mon26', 'call:c_mon26', 'start:c_mon26']);
     expect(found([action('add_session')], 's_sun25')).toEqual(['lead:s_sun25', 'start:s_sun25']);
     expect(found([action('add_goal')], 'g_cloud')).toEqual(['lead:s_sun25', 'start:s_sun25']);
-    expect(found([action('add_reminder')], 'r1')).toEqual(['custom:r1:5']);
+    expect(found([action('add_reminder')], 'r1')).toEqual(['lead:r1', 'call:r1', 'start:r1']);
     expect(found([action('daily_call', { local_start_time: '08:00' })], null)).toEqual(['daily:9']);
     expect(found([action('set_alerts')], null)).toEqual(['lead:s_sun25', 'start:s_sun25']);
   });

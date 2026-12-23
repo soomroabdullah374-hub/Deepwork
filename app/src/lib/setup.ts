@@ -23,7 +23,7 @@ type MakerStep = Pick<SetupStep, 'title' | 'why' | 'how'> & { id: SettingPage };
 
 const LOCK_SCREEN = { id: 'lock_screen', title: 'Show calls on the lock screen', why: 'So the call fills the screen when your phone is locked.' } as const;
 const POPUPS = { id: 'popups', title: 'Let the call screen open by itself', why: 'So a call opens while you use other apps or the screen is off.' } as const;
-const AUTOSTART = { id: 'autostart', title: 'Autostart', why: 'So your reminders are set again after a restart and when the phone has cleared its memory.' } as const;
+const AUTOSTART = { id: 'autostart', title: 'Autostart', why: 'So your notifications and calls are set again after a restart and when the phone has cleared its memory.' } as const;
 const POWER = { id: 'background_power', title: 'Run in the background', why: 'So the phone does not stop DeepWork to save battery, above all at night.' } as const;
 
 const MAKER_STEPS: Partial<Record<Maker, MakerStep[]>> = {
@@ -49,11 +49,11 @@ export function setupSteps(checks: PhoneChecks, ticked: string[], extra: { urduV
     steps.push({ ...step, id, page: page ?? step.id, must, state: ok === null ? (ticked.includes(id) ? 'ok' : 'ask') : ok ? 'ok' : 'todo' });
 
   add(checks.notifications, {
-    id: 'notifications', title: 'Allow notifications', why: 'Every reminder and call comes as a notification.', how: 'Turn on “Show notifications”.',
+    id: 'notifications', title: 'Allow notifications', why: 'Without it no notification shows and no call rings.', how: 'Turn on “Show notifications”.',
   });
   // only when someone switched them down
   if (checks.reminders_channel !== 'ok') {
-    add(false, { id: 'reminders_channel', title: 'Reminders make no sound', why: 'Your phone shows reminders quietly.', how: 'Choose sound and pop on screen for “Reminders”.' });
+    add(false, { id: 'reminders_channel', title: 'Notifications make no sound', why: 'Your phone shows them quietly.', how: 'Choose sound and pop on screen for “Reminders”.' });
   }
   if (checks.calls_channel !== 'ok') {
     add(false, { id: 'calls_channel', title: 'Calls stay hidden', why: 'Your phone does not let calls appear on screen.', how: 'Choose sound and pop on screen for “Calls”.' });
@@ -62,7 +62,7 @@ export function setupSteps(checks: PhoneChecks, ticked: string[], extra: { urduV
     id: 'app', title: 'Allow the microphone', why: 'So you can answer a call by talking.', how: 'Under Permissions › Microphone, choose “Allow only while using the app”.',
   }, false, 'microphone');
   if (!checks.exact_alarms) {
-    add(false, { id: 'exact_alarms', title: 'Allow alarms on time', why: 'Without it Android may bring reminders up to an hour late.', how: 'Turn on “Allow setting alarms and reminders”.' });
+    add(false, { id: 'exact_alarms', title: 'Allow alarms on time', why: 'Without it Android may bring notifications and calls up to an hour late.', how: 'Turn on “Allow setting alarms and reminders”.' });
   }
   add(checks.battery, {
     id: 'battery', title: 'No battery limit', why: 'So the phone does not hold back your calls while it sleeps.', how: 'Choose “Allow”.',
@@ -94,7 +94,7 @@ export function phoneHints(checks: PhoneChecks, ringOnSilent: boolean): { id: 's
   } else if (!ringOnSilent && checks.ring_volume === 0) {
     hints.push({ id: 'volume', page: 'sound', text: 'Your ringtone volume is at zero: calls come without a sound.' });
   }
-  if (checks.do_not_disturb) hints.push({ id: 'do_not_disturb', page: 'do_not_disturb', text: 'Do not disturb is on: reminders and calls may stay silent.' });
+  if (checks.do_not_disturb) hints.push({ id: 'do_not_disturb', page: 'do_not_disturb', text: 'Do not disturb is on: notifications and calls may stay silent.' });
   return hints;
 }
 
@@ -115,6 +115,7 @@ const PRESSED: Record<string, string> = {
   extend: 'You added 10 min', decline: 'You declined',
 };
 
+/** `repeat`: it asked for attention before. */
 function describe(e: RingEntry, repeat: boolean): { text: string; tone: RingStory['tone'] } | null {
   const note = e.note ?? '';
   const late = /(\d+) min late/.exec(note)?.[1];
@@ -144,13 +145,14 @@ function describe(e: RingEntry, repeat: boolean): { text: string; tone: RingStor
     case 'busy':
       return { text: 'You were on another call', tone: 'muted' };
     case 'together':
-      return { text: 'Came together with another call', tone: 'muted' };
+      return { text: 'Waited for another call to end', tone: 'ok' };
     case 'pressed':
       return note === 'decline' ? null : { text: PRESSED[note] ?? 'You answered it', tone: 'ok' };
     case 'opened':
       return { text: 'You opened it', tone: 'ok' };
     case 'not_needed':
-      return { text: 'No call needed: you had seen the reminder', tone: 'ok' };
+      // the call at the start only stands in for one that did not ring
+      return note === 'called' ? null : { text: 'No call needed: you had seen the notification', tone: 'ok' };
     case 'late':
       return { text: 'Your phone held it back until it was over', tone: 'warn' };
     case 'phone_off':
@@ -169,7 +171,7 @@ export function ringStories(entries: RingEntry[]): RingStory[] {
     if (e.mode === 'silent' || e.kind === 'sync') continue;
     const id = e.id.split('#')[0]; // a repeat belongs to the first one
     const story: RingStory = stories.get(id) ?? { id, title: e.title, mode: e.mode, kind: e.kind, due: e.due, events: [], tone: 'muted' };
-    const told = describe(e, e.id !== id);
+    const told = describe(e, e.id !== id && story.events.some((x) => /^(Rang|Shown)/.test(x)));
     stories.set(id, story);
     if (!told || story.events.at(-1) === told.text) continue;
     story.events.push(told.text);
@@ -217,14 +219,14 @@ export function troubleText({ kind, times }: RingTrouble): { short: string; text
   switch (kind) {
     case 'stopped':
       return {
-        short: `Your phone held back ${times === 1 ? 'a reminder' : `${times} reminders`}`,
+        short: `Your phone held back ${times === 1 ? 'a notification' : `${times} notifications`}`,
         text: `Your phone held DeepWork back ${often} in the last three days.`,
         how: 'Autostart and the battery switches are the usual reason. Go through them once more.',
       };
     case 'hidden':
       return {
-        short: `${times === 1 ? 'A reminder' : `${times} reminders`} could not be shown`,
-        text: `${times === 1 ? 'One reminder' : `${times} reminders`} could not be shown in the last three days.`,
+        short: `${times === 1 ? 'A notification' : `${times} notifications`} could not be shown`,
+        text: `${times === 1 ? 'One notification' : `${times} notifications`} could not be shown in the last three days.`,
         how: 'Notifications were off. Check them below.',
       };
     case 'no_screen':

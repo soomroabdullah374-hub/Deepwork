@@ -536,7 +536,7 @@ export function RhythmEditor({
       {rhythm.weekdays.length > 0 ? (
         <T tone="secondary">
           <T style={{ fontFamily: fonts.uiBold }}>{`${sessions} session${sessions === 1 ? '' : 's'}`}</T>
-          {`${later ? ` from ${shortDate(later)}` : ''} until ${shortDate(deadline)} · ${cadenceShort(rhythm.weekdays)}. ${alertLine(rhythm.start_time, usualTimes(rhythm, state.profile), state.profile, state.profile.call_for !== 'off')}`}
+          {`${later ? ` from ${shortDate(later)}` : ''} until ${shortDate(deadline)} · ${cadenceShort(rhythm.weekdays)}. ${alertLine(rhythm.start_time, usualTimes(rhythm, state.profile), state.profile, { rings: state.profile.call_for !== 'off' })}`}
         </T>
       ) : (
         <T tone="secondary">Pick at least one day.</T>

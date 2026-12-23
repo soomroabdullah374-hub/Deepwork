@@ -1,5 +1,5 @@
-// Your own reminders: "call me at 5 about the doctor", "every morning tell me my day". They
-// take no time on the calendar.
+// Your own reminders: "remind me at 5 about the doctor", "every morning tell me my day". They
+// take no time on the calendar, and need no goal.
 
 import { router } from 'expo-router';
 import { useState } from 'react';
@@ -11,6 +11,7 @@ import { clock } from '@/lib/clock';
 import { errorMessage } from '@/lib/http';
 import { daysPhrase } from '@/lib/model';
 import { useChange, useLoadedState, useNow } from '@/lib/queries';
+import { reminderAlerts } from '@/lib/rings';
 import { dayLabel, hhmm, localToUtc } from '@/lib/time';
 import type { Profile, Reminder } from '@/lib/types';
 import { Button, Row, Rows, Screen, Switch, T, TopBar } from '@/ui';
@@ -34,7 +35,7 @@ export default function Reminders() {
       <TopBar />
       <View style={{ gap: 4 }}>
         <T variant="h1">My reminders</T>
-        <T tone="secondary">For what needs no time on your calendar: a phone call, medicine, a bill. DeepWork calls you or sends a note.</T>
+        <T tone="secondary">For what needs no time on your calendar: a phone call, medicine, a bill. Your phone notifies you and calls you before each one.</T>
       </View>
       {!profile.notifications_enabled ? <T tone="danger">Reminders and calls are off in Settings, so none of these come.</T> : null}
 
@@ -57,13 +58,13 @@ export default function Reminders() {
             key={r.id}
             icon={r.mode === 'call' ? 'phone' : 'bell'}
             label={r.title}
-            caption={over(r) ? `Was ${when(r)}` : when(r)}
+            caption={over(r) ? `Was ${when(r)}` : `${when(r)}\n${reminderAlerts(r, profile)}`}
             onPress={() => router.push({ pathname: '/reminder', params: { id: r.id } })}
             right={over(r) ? undefined : <Switch label={r.title} value={r.enabled} onChange={() => change.mutate(r, failed)} />}
           />
         ))}
       </Rows>
-      {list.length === 0 ? <T tone="secondary">You can also just say it to the assistant: “Kal shaam 5 baje mujhe call karna, doctor ko phone karna hai.”</T> : null}
+      {list.length === 0 ? <T tone="secondary">You can also just say it to the assistant: “Kal shaam 5 baje yaad dilana, doctor ko phone karna hai.”</T> : null}
 
       <TimeSheet
         visible={picking}

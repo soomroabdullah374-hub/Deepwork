@@ -11,7 +11,8 @@ import type { PhoneAlarm, PhonePlan } from '../../src/lib/plan';
 /** What became of a reminder or call. */
 export type RingWhat =
   | 'shown' | 'hidden' // a reminder; hidden: notifications are off
-  | 'rang' | 'answered' | 'declined' | 'missed' | 'later' | 'ended' | 'failed' | 'busy' | 'together'
+  | 'rang' | 'answered' | 'declined' | 'missed' | 'later' | 'ended' | 'failed' | 'busy'
+  | 'together' // another call was on: it rings two minutes later
   | 'no_screen' // it rang on a dark or locked phone that did not let the call screen open
   | 'pressed' | 'opened' | 'not_needed' | 'synced'
   | 'late' | 'phone_off' | 'blocked'; // blocked: the phone did not let it go off in time
@@ -77,6 +78,7 @@ export interface CurrentCall {
 interface NativePhone {
   setPlan(json: string): Promise<number>;
   goOffIn(seconds: number, alarm: string): void;
+  finish(alarm: string): void;
   callNow(alarm: string): void;
   currentCall(): string | null;
   callReady(): void;
@@ -112,6 +114,9 @@ export const setPlan = async (plan: PhonePlan): Promise<number> => (await native
 
 /** Goes off in `seconds`, exactly as something in the plan would (the tests in Settings). */
 export const goOffIn = (seconds: number, alarm: PhoneAlarm): void => native?.goOffIn(seconds, JSON.stringify(alarm));
+
+/** You are done with this one of your own reminders: nothing more comes about it. */
+export const finishReminder = (alarm: PhoneAlarm): void => native?.finish(JSON.stringify(alarm));
 
 /** Talk now, without ringing first. */
 export const callNow = (alarm: PhoneAlarm): void => native?.callNow(JSON.stringify(alarm));

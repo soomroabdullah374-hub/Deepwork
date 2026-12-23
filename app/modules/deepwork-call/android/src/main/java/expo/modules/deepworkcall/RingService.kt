@@ -42,7 +42,7 @@ class RingService : Service() {
     val next = intent?.getStringExtra(ALARM)?.let { Alarm.parse(it) }
     val ringing = alarm
     when {
-      ringing != null -> if (next != null && next.id != ringing.id) Store.log(this, next, "together", ringing.id)
+      ringing != null -> if (next != null && next.id != ringing.id) ringLater(this, next)
       next == null -> stop()
       else -> start(next, intent.getStringExtra(SOURCE) ?: "")
     }
@@ -52,21 +52,20 @@ class RingService : Service() {
   private fun start(next: Alarm, source: String) {
     alarm = next
     current = this
+    coming = null
     val power = getSystemService(PowerManager::class.java)
     val inUse = power?.isInteractive == true && getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != true
     // with DeepWork open the ringing screen comes at once: no banner over it
     val straight = inUse && App.inFront
     if (!toForeground(next, if (straight) Notes.Call.ON_SCREEN else Notes.Call.NORMAL)) {
       // the phone refused a call from the background: the notification rings instead
-      val shown = Notes.postLoudCall(this, next)
-      Store.log(this, next, if (shown) "rang" else "hidden", "backup, $source")
-      loudCall = next
-      handler.postDelayed({ if (loudCall?.id == next.id) giveUp(this, next) }, RING_MS)
       alarm = null
       current = null
+      ringByNote(this, next, source)
       stopSelf()
       return
     }
+    Store.call(this, next.group)
     if (inUse) {
       lightUp(power)
     } else {
@@ -253,6 +252,12 @@ class RingService : Service() {
     private const val ALARM = "alarm"
     private const val SOURCE = "source"
     private const val AGAIN_AFTER = 5 * MINUTE
+
+    /** How long a call waits for the one before it. */
+    private const val WAIT = 2 * MINUTE
+
+    /** The service starts within moments, or not at all. */
+    private const val COMING_MS = 10_000L
     const val RING_MS = 50_000L
     private const val LIGHT_MS = 800L
     private const val SCREEN_MS = 3_000L
@@ -260,18 +265,17 @@ class RingService : Service() {
 
     private var current: RingService? = null
     private var loudCall: Alarm? = null
+    private var coming: Alarm? = null
+    private var comingSince = 0L
 
-    /** The call that is ringing now. */
+    /** The call that is ringing now, or about to. */
     val ringing: Alarm?
-      get() = current?.alarm ?: loudCall
+      get() = current?.alarm ?: loudCall ?: coming?.takeIf { SystemClock.elapsedRealtime() - comingSince < COMING_MS }
 
     fun onSilentToo(context: Context) = Store.settings(context).optBoolean("ring_on_silent")
 
     fun ring(context: Context, alarm: Alarm, source: String) {
-      if (CallActivity.talking) {
-        Store.log(context, alarm, "together", "already on a call with you")
-        return
-      }
+      if (CallActivity.talking || ringing != null) return ringLater(context, alarm)
       if (onAnotherCall(context)) {
         Store.log(context, alarm, "busy", source)
         val again = again(context, alarm)
@@ -281,16 +285,32 @@ class RingService : Service() {
       val intent = Intent(context, RingService::class.java).putExtra(ALARM, alarm.json.toString()).putExtra(SOURCE, source)
       try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent) else context.startService(intent)
+        coming = alarm
+        comingSince = SystemClock.elapsedRealtime()
       } catch (e: Exception) {
         Log.w(TAG, "the phone refused to start the call", e)
-        val shown = Notes.postLoudCall(context, alarm)
-        Store.log(context, alarm, if (shown) "rang" else "hidden", "backup, $source")
-        if (shown) {
-          loudCall = alarm
-          val app = context.applicationContext
-          Handler(Looper.getMainLooper()).postDelayed({ if (loudCall?.id == alarm.id) giveUp(app, alarm) }, RING_MS)
-        }
+        ringByNote(context, alarm, source)
       }
+    }
+
+    /** The backup: a notification that rings by itself. */
+    private fun ringByNote(context: Context, alarm: Alarm, source: String) {
+      val shown = Notes.postLoudCall(context, alarm)
+      Store.log(context, alarm, if (shown) "rang" else "hidden", "backup, $source")
+      if (!shown) return
+      Store.call(context, alarm.group)
+      loudCall = alarm
+      val app = context.applicationContext
+      Handler(Looper.getMainLooper()).postDelayed({ if (loudCall?.id == alarm.id) giveUp(app, alarm) }, RING_MS)
+    }
+
+    /** One call at a time: this one comes when the other is over, as long as it is of use. */
+    private fun ringLater(context: Context, alarm: Alarm) {
+      Store.log(context, alarm, "together")
+      val at = Clock.now() + WAIT
+      if (at > alarm.until) return
+      Store.add(context, alarm.again(at, "w") { put("until", alarm.until) })
+      Alarms.arm(context)
     }
 
     /** Never rings into a real phone or video call. */

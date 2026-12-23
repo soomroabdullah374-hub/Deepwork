@@ -142,12 +142,12 @@ export default function Setup() {
         <T variant="h1">{missing ? 'Make sure it rings.' : 'Your phone is ready.'}</T>
         <T tone="secondary">
           {missing
-            ? 'Phones quietly stop apps to save battery. With these switches your reminders and calls come on time.'
-            : 'Reminders and calls come by themselves, also with the app closed and without internet.'}
+            ? 'Phones quietly stop apps to save battery. With these switches your notifications and calls come on time.'
+            : 'Notifications and calls come by themselves, also with the app closed and without internet.'}
         </T>
       </View>
 
-      {!phoneAvailable ? <T tone="danger">Reminders and calls work on Android phones.</T> : null}
+      {!phoneAvailable ? <T tone="danger">Notifications and calls work on Android phones.</T> : null}
 
       {trouble ? (
         <Card tone="danger" style={{ gap: 10 }}>
