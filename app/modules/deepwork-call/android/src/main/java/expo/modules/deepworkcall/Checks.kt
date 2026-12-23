@@ -36,6 +36,8 @@ internal object Checks {
       .put("full_screen", fullScreen(context))
       .put("microphone", context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
       .put("maker", maker)
+      // null when this phone always asks
+      .put("own_updates", Updates.allowed(context))
       // null when this phone has no such switch or does not tell
       .put("popups", if (maker == "vivo") vivoAllows(context, "start_bg_activity") else null)
       .put("lock_screen", if (maker == "vivo") vivoAllows(context, "control_locked_screen_action") else null)
@@ -154,6 +156,7 @@ internal object Checks {
         Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
         Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, app(context)),
       )
+      "own_updates" -> since(Build.VERSION_CODES.O, Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, app(context)))
       "sound" -> listOf(Intent(Settings.ACTION_SOUND_SETTINGS))
       "do_not_disturb" -> listOf(Intent("android.settings.ZEN_MODE_SETTINGS"), Intent(Settings.ACTION_SOUND_SETTINGS))
       "voice" -> listOf(Intent("com.android.settings.TTS_SETTINGS"))

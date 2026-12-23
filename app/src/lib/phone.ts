@@ -2,11 +2,11 @@
 // something changed, and tells the server what is set, so it can nudge the phone if Android
 // holds an alarm back.
 
-import Constants from 'expo-constants';
 import * as Device from 'expo-device';
 import {
   clearPhone,
   hideFocus,
+  installedVersion,
   type PhoneChecks,
   phoneAvailable,
   phoneChecks,
@@ -23,6 +23,7 @@ import { type PhoneAlarm, type PhonePlan, planPhone } from './plan';
 import { phonePrefs } from './prefs';
 import { forgetSaved, readSaved, writeSaved } from './saved';
 import type { AppState } from './types';
+import { updateNote } from './update';
 
 let set: PhonePlan | null = null;
 
@@ -69,7 +70,7 @@ export async function setPhone(state: AppState, now = new Date()): Promise<void>
   if (!phoneAvailable) return;
   showRunning(state, now);
   const { ringOnSilent, callTwice } = phonePrefs();
-  const plan = planPhone(state, now, { h24: clock24(), ringOnSilent, callTwice, paused: onBreak() });
+  const plan = planPhone(state, now, { h24: clock24(), ringOnSilent, callTwice, paused: onBreak(), update: updateNote() });
   if (same(set, plan, now.getTime())) return;
   set = plan;
   try {
@@ -128,7 +129,7 @@ export async function reportPhone(now = Date.now()): Promise<void> {
     if (phoneKey !== known.phoneKey || now - (known.phoneAt ?? 0) > 12 * HOUR) {
       await api
         .putPhone({
-          app_version: Constants.expoConfig?.version ?? '',
+          app_version: installedVersion()?.version ?? '',
           model: [Device.manufacturer, Device.modelName].filter(Boolean).join(' '),
           os_version: Device.osVersion ?? '',
           checks,

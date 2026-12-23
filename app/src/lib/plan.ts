@@ -17,7 +17,7 @@ export type AlarmKind =
   | 'lead' | 'start' | 'missed' | 'end' | 'paused' | 'call' // about something on the calendar
   | 'custom' | 'custom_call' // your own reminders
   | 'daily_call' | 'briefing' | 'evening' | 'deadline' // the day, the goals
-  | 'sync' | 'refresh' // the app itself
+  | 'sync' | 'refresh' | 'update' // the app itself
   | 'test';
 
 export interface AlarmButton {
@@ -70,6 +70,8 @@ export interface PhoneOptions {
   callTwice: boolean;
   /** The running session that is on a break, and since when. */
   paused?: { block_id: string; since: number } | null;
+  /** A new version of the app that is worth a note, some time after `from` (lib/update.ts). */
+  update?: { code: number; version: string; from: number } | null;
 }
 
 type Words = Record<
@@ -144,6 +146,8 @@ const TEXTS = {
     steps: (done: number, of: number, sessions: number) => `${of ? `${done} of ${of} steps done` : 'No steps yet'}${sessions ? `, ${sessions} session${sessions === 1 ? '' : 's'} booked until then` : ''}.`,
     refreshTitle: 'Please open DeepWork once',
     refreshBody: 'Your notifications and calls are only planned until tomorrow. Opening the app plans the next two weeks.',
+    updateTitle: (version: string) => `DeepWork ${version} is ready`,
+    updateBody: 'Tap to update. Your plan, reminders and calls stay as they are.',
     length: { h: 'h', min: 'min' },
   },
   'ur-Latn': {
@@ -182,6 +186,8 @@ const TEXTS = {
     steps: (done: number, of: number, sessions: number) => `${of ? `${of} mein se ${done} qadam mukammal` : 'Abhi koi qadam nahi'}${sessions ? `, tab tak ${sessions} session` : ''}.`,
     refreshTitle: 'DeepWork ek dafa kholein',
     refreshBody: 'Aap ke reminders sirf kal tak ke hain. App kholne se agle do hafte set ho jayenge.',
+    updateTitle: (version: string) => `DeepWork ${version} aa gaya hai`,
+    updateBody: 'Update karne ke liye tap karein. Aap ka plan, reminders aur calls waise hi rahenge.',
     length: { h: 'ghante', h1: 'ghanta', min: 'minute' },
   },
 };
@@ -466,6 +472,19 @@ export function planPhone(state: AppState, now: Date, options: PhoneOptions): Ph
       });
       keep.add(group);
     }
+  }
+
+  // ----- a new version of the app: said once, at ten in the morning
+  if (options.update) {
+    const { code, version, from: since } = options.update;
+    const day = localDate(since, tz);
+    const ten = at(day, '10:00');
+    const time = afterQuiet(ten > since ? ten : at(addDays(day, 1), '10:00'));
+    add({
+      id: `update:${code}`, kind: 'update', group: 'update', quiet: true, at: time, until: time + 10 * HOUR, url: 'deepwork://update',
+      title: t.updateTitle(version), body: t.updateBody, buttons: [button('open', t.open, 'deepwork://update')],
+    });
+    keep.add('update');
   }
 
   // ----- it could not sync for two weeks: nothing is planned after this

@@ -11,8 +11,9 @@ import { errorMessage } from '@/lib/http';
 import { getFlag, phonePrefs, setFlag, setTheme } from '@/lib/prefs';
 import { useAppState } from '@/lib/queries';
 import { setupSteps } from '@/lib/setup';
-import { push, takePressed } from '@/lib/sync';
+import { push, replan, takePressed } from '@/lib/sync';
 import { useTheme } from '@/lib/theme';
+import { lookForUpdate } from '@/lib/update';
 import { ErrorState, Loading } from '@/ui';
 
 export const unstable_settings = { anchor: '(tabs)' };
@@ -33,6 +34,16 @@ function usePressedButtons() {
       back.remove();
       stop();
     };
+  }, []);
+}
+
+/** A new version of the app is noticed when it starts and when it comes back, not at every glance. */
+function useUpdates() {
+  useEffect(() => {
+    const look = () => void lookForUpdate().then((found) => found === 'new' && replan());
+    look();
+    const back = AppState.addEventListener('change', (s) => s === 'active' && look());
+    return () => back.remove();
   }, []);
 }
 
@@ -57,6 +68,7 @@ export default function AppLayout() {
   const theme = data?.profile.theme;
 
   usePressedButtons();
+  useUpdates();
   useSetupOnce(Boolean(data));
   useEffect(() => {
     if (theme) setTheme(theme);

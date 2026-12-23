@@ -51,6 +51,8 @@ export interface PhoneChecks {
   restricted: boolean;
   full_screen: boolean;
   microphone: boolean;
+  /** May put its own new versions in place without asking; missing where Android always asks. */
+  own_updates?: boolean;
   maker: 'vivo' | 'xiaomi' | 'oppo' | 'huawei' | 'samsung' | 'other';
   /** Vivo's own switches; missing when the phone does not tell. */
   popups?: boolean;
@@ -68,12 +70,26 @@ export interface PhoneChecks {
 
 export type SettingPage =
   | 'notifications' | 'reminders_channel' | 'calls_channel' | 'exact_alarms' | 'battery' | 'full_screen' | 'sound' | 'do_not_disturb'
-  | 'voice' | 'popups' | 'lock_screen' | 'autostart' | 'background_power' | 'app';
+  | 'voice' | 'popups' | 'lock_screen' | 'autostart' | 'background_power' | 'own_updates' | 'app';
 
 export interface CurrentCall {
   phase: 'ringing' | 'answered';
   alarm: PhoneAlarm;
 }
+
+/** A version of the app, as its release describes it. `code` counts up, `sha256` is the file's. */
+export interface NewVersion {
+  code: number;
+  version: string;
+  url: string;
+  size: number;
+  sha256: string;
+  /** The oldest Android it runs on (API level). */
+  min_sdk: number;
+  news: string[];
+}
+
+type PhoneEvent = 'log' | 'queue' | 'call' | 'update';
 
 interface NativePhone {
   setPlan(json: string): Promise<number>;
@@ -91,10 +107,15 @@ interface NativePhone {
   openSetting(name: string): 'page' | 'app' | 'none';
   showFocus(session: string): void;
   hideFocus(): void;
+  installed(): string;
+  fetchUpdate(version: string): Promise<'ok' | 'offline' | 'space' | 'damaged'>;
+  updateFetched(): number;
+  askUpdate(version: string): boolean;
+  updateWhenIdle(version: string): boolean;
   clear(): void;
   askNotifications(): Promise<{ granted: boolean; canAskAgain: boolean }>;
   pushToken(): Promise<string>;
-  addListener(event: 'onChange', listener: (e: { what: 'log' | 'queue' | 'call' }) => void): { remove(): void };
+  addListener(event: 'onChange', listener: (e: { what: PhoneEvent }) => void): { remove(): void };
 }
 
 const native = Platform.OS === 'android' ? requireOptionalNativeModule<NativePhone>('DeepworkCall') : null;
@@ -150,6 +171,21 @@ export const showFocus = (session: { block_id: string; title: string; body: stri
   native?.showFocus(JSON.stringify(session));
 export const hideFocus = (): void => native?.hideFocus();
 
+/** The version of the app on this phone, or null where it can't update itself. */
+export const installedVersion = (): { code: number; version: string } | null => read(native?.installed(), null);
+
+/** Has the file of a new version here, whole and checked ("ok"), or says what is in the way. */
+export const fetchUpdate = async (version: NewVersion) => (await native?.fetchUpdate(JSON.stringify(version))) ?? 'offline';
+
+/** How much of it is here so far (bytes); an "update" event says when that changed. */
+export const updateFetched = (): number => native?.updateFetched() ?? 0;
+
+/** Opens Android's page that asks whether to put it in place. False: that page did not open. */
+export const askUpdate = (version: NewVersion): boolean => native?.askUpdate(JSON.stringify(version)) ?? false;
+
+/** Has Android bring it by itself, on Wi-Fi while the phone lies still. False: this phone does not do that. */
+export const updateWhenIdle = (version: NewVersion): boolean => native?.updateWhenIdle(JSON.stringify(version)) ?? false;
+
 /** Nothing may ring or show any more (all data was deleted). */
 export const clearPhone = (): void => native?.clear();
 
@@ -167,7 +203,7 @@ export async function pushToken(): Promise<string | null> {
   }
 }
 
-export function onPhoneChange(listener: (what: 'log' | 'queue' | 'call') => void): () => void {
+export function onPhoneChange(listener: (what: PhoneEvent) => void): () => void {
   const subscription = native?.addListener('onChange', (e) => listener(e.what));
   return () => subscription?.remove();
 }

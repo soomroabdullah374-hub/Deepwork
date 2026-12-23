@@ -32,6 +32,7 @@ import { act } from '@/lib/sync';
 import { fonts, screenPadding, useTheme } from '@/lib/theme';
 import { dayLabel, lengthLabel, localDate, longDay, mondayOf, relativeIn, WEEKDAYS_LONG, weekdayOf } from '@/lib/time';
 import type { AppState, Block, Profile } from '@/lib/types';
+import { useUpdate } from '@/lib/update';
 import { Avatar, BrandRow, Button, Card, DayRibbon, Icon, onInk, ProgressBar, RingFlag, SectionTitle, T, TAB_BAR_SPACE, TopShade } from '@/ui';
 
 function Rise({ i, children }: { i: number; children: React.ReactNode }) {
@@ -228,6 +229,30 @@ function PhoneCard({ now }: { now: Date }) {
   );
 }
 
+/** A newer DeepWork is there. */
+function UpdateCard() {
+  const { c } = useTheme();
+  const { next, byItself } = useUpdate();
+  if (!next) return null;
+  const title = `DeepWork ${next.version} is ready`;
+  return (
+    <Card onPress={() => router.push('/update')} accessibilityLabel={`${title}. See what’s new and update`}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+        <Icon name="download" size={22} color={c.mark} />
+        <View style={{ flex: 1, gap: 2 }}>
+          <T variant="label" style={{ fontSize: 16 }}>
+            {title}
+          </T>
+          <T variant="caption" tone="secondary">
+            {byItself ? 'It comes by itself on Wi-Fi, or tap to update now.' : 'See what’s new and update.'}
+          </T>
+        </View>
+        <Icon name="chevronRight" size={20} color={c.textSecondary} />
+      </View>
+    </Card>
+  );
+}
+
 /** The day in order, with the times the phone reminds and calls. */
 function DayList({ state, rings, now }: { state: AppState; rings: Ring[]; now: Date }) {
   const tz = state.profile.timezone;
@@ -308,6 +333,7 @@ export default function Today() {
         {firstRun ? (
           <>
             <PhoneCard now={now} />
+            <UpdateCard />
             <FirstRun profile={state.profile} />
           </>
         ) : (
@@ -322,6 +348,7 @@ export default function Today() {
               </View>
             </Rise>
             <PhoneCard now={now} />
+            <UpdateCard />
             {next ? (
               <Rise i={1}>
                 <UpNext state={state} block={next} now={now} />

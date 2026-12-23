@@ -33,6 +33,7 @@ class SystemReceiver : BroadcastReceiver() {
     safely("making the channels") { Notes.channels(context) }
     safely("catching up") { Alarms.catchUp(context) }
     safely("setting the alarms") { Alarms.armAgain(context) }
+    if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) safely("cleaning up after the update") { Updates.clean(context) }
     // the daily ones depend on the clock and the time zone
     SyncService.start(context, "system")
   }

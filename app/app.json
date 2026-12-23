@@ -68,6 +68,7 @@
     },
     "extra": {
       "apiUrl": "https://kqlrbkgiedrkhzthbqxk.supabase.co/functions/v1/api",
+      "updatesUrl": "https://github.com/soomroabdullah374-hub/Deepwork/releases/latest/download/latest.json",
       "privacyUrl": "https://github.com/soomroabdullah374-hub/Deepwork/blob/main/PRIVACY.md"
     }
   }

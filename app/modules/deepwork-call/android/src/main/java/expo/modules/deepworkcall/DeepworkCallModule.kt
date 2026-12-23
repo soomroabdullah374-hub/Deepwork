@@ -5,12 +5,14 @@ import android.content.Context
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import com.google.firebase.messaging.FirebaseMessaging
 import expo.modules.interfaces.permissions.Permissions
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import org.json.JSONObject
+import kotlin.concurrent.thread
 
 /**
  * The app's hands on this phone: it hands over its plan as JSON, and this side rings, shows and
@@ -75,6 +77,26 @@ class DeepworkCallModule : Module() {
 
     Function("showFocus") { json: String -> Notes.focus(context, JSONObject(json)) }
     Function("hideFocus") { Notes.hideFocus(context) }
+
+    Function("installed") { Updates.installed(context).toString() }
+
+    // Takes its time, so it gets a thread of its own; "update" events say when more of it is there.
+    AsyncFunction("fetchUpdate") { json: String, promise: Promise ->
+      val context = context
+      thread(name = "deepwork-update") {
+        promise.resolve(
+          try {
+            Updates.fetch(context, NewVersion.parse(json))
+          } catch (e: Exception) {
+            Log.w(TAG, "the new version could not be fetched", e)
+            "offline"
+          },
+        )
+      }
+    }
+    Function("updateFetched") { Updates.fetched.toDouble() }
+    Function("askUpdate") { json: String -> Updates.ask(context, NewVersion.parse(json)) }
+    Function("updateWhenIdle") { json: String -> Updates.whenIdle(context, NewVersion.parse(json)) }
 
     // The account was deleted: nothing may ring or show any more.
     Function("clear") {

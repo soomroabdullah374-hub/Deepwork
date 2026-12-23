@@ -77,6 +77,12 @@ export function setupSteps(checks: PhoneChecks, ticked: string[], extra: { urduV
     const known = step.id === 'lock_screen' ? checks.lock_screen : step.id === 'popups' ? checks.popups : undefined;
     add(known ?? null, step);
   }
+  if (checks.own_updates !== undefined) {
+    add(checks.own_updates, {
+      id: 'own_updates', title: 'Updates by themselves', why: 'So a new version of DeepWork comes at night on Wi-Fi, without a question.',
+      how: 'Turn on “Allow from this source”.',
+    }, false);
+  }
   if (extra.urduVoice !== null) {
     add(extra.urduVoice, {
       id: 'voice', title: 'Urdu voice', why: 'Your phone has no Urdu voice yet, so calls in Roman Urdu sound foreign.',

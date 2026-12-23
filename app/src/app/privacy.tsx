@@ -20,6 +20,10 @@ const SECTIONS: [string, string][] = [
     'To plan a change, answer you during a call, or suggest the steps of a goal, the text is sent to the language model provider (Groq or xAI) together with the parts of your plan it needs: names and times of your goals, sessions, schedule and reminders. It shows you a change before saving it, unless you switched on “Assistant applies by itself”. During a call it saves what you agreed to.',
   ],
   [
+    'Updates',
+    'The app looks at GitHub a few times a day whether there is a new version, and downloads it from there. GitHub sees your phone\'s internet address when it does, and nothing about you or your plan.',
+  ],
+  [
     'Where it lives',
     'Your data is stored in a Supabase database (Singapore region) with row-level security, so each account can only read its own rows. The phone\'s account is handled by Supabase as well. There are no advertising or tracking tools in the app.',
   ],

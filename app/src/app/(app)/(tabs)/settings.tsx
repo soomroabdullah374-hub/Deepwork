@@ -8,6 +8,7 @@ import * as Sharing from 'expo-sharing';
 import { useState } from 'react';
 import { ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { installedVersion } from '../../../../modules/deepwork-call';
 import { usePhoneSetup } from '@/features/phone';
 import { DurationSheet, durationLabel, MinutesSheet, TimeSheet, TimeTile } from '@/features/pickers';
 import { api } from '@/lib/api';
@@ -22,6 +23,7 @@ import { replan } from '@/lib/sync';
 import { screenPadding, type ThemePreference, useTheme } from '@/lib/theme';
 import { deviceTimeZone, hhmm, lengthLabel, zoneLabel } from '@/lib/time';
 import type { AppState, Profile } from '@/lib/types';
+import { lookForUpdate, useUpdate } from '@/lib/update';
 import { Avatar, Button, Card, Field, Group, IconButton, Row, Segmented, Sheet, Switch, T, TAB_BAR_SPACE, TopShade } from '@/ui';
 
 type Page = 'profile' | 'lead' | 'call' | 'daily' | 'briefing' | 'evening' | 'target' | 'quiet' | 'delete';
@@ -47,6 +49,7 @@ export default function Settings() {
   const deviceTz = deviceTimeZone();
   const on = p.notifications_enabled;
   const mine = state.reminders.filter((r) => r.enabled).length;
+  const { next: newer } = useUpdate();
   const close = () => setPage(null);
 
   const save = async (patch: Partial<Profile>, message?: string) => {
@@ -64,6 +67,15 @@ export default function Settings() {
   const savePhone = (patch: Partial<PhonePrefs>) => {
     setPhonePrefs(patch);
     void replan();
+  };
+
+  const lookNow = async () => {
+    setBusy('update');
+    const found = await lookForUpdate(true);
+    setBusy(null);
+    if (found === 'new') router.push('/update');
+    else if (found === 'newest') showBanner('You have the newest version.');
+    else showBanner('Can’t look for updates right now. Check your connection and try again.', 'danger', 5000);
   };
 
   const exportData = async () => {
@@ -98,7 +110,7 @@ export default function Settings() {
     }
   };
 
-  const version = Constants.expoConfig?.version ?? '';
+  const version = installedVersion()?.version ?? Constants.expoConfig?.version ?? '';
   const assistantReady = health.data?.llm?.configured && health.data.speech_to_text?.configured;
   const toggle = (label: string, value: boolean, change: (value: boolean) => void) => <Switch label={label} value={value} onChange={change} />;
 
@@ -229,6 +241,16 @@ export default function Settings() {
                 ]}
               />
             }
+          />
+        </Group>
+
+        <Group title="This app">
+          <Row
+            icon="download"
+            label={newer ? `DeepWork ${newer.version} is ready` : 'Look for updates'}
+            caption={`You have version ${version}`}
+            value={busy === 'update' ? 'Looking…' : undefined}
+            onPress={busy ? undefined : newer ? () => router.push('/update') : lookNow}
           />
         </Group>
 

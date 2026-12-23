@@ -41,6 +41,12 @@ describe('what this phone needs so it can ring', () => {
     expect(ids(false)).toContain('voice:todo');
   });
 
+  it('offers updates without a question only where Android knows such a thing, and never insists', () => {
+    expect(states({})).not.toHaveProperty('own_updates');
+    expect(states({ own_updates: true })).toMatchObject({ own_updates: 'ok' });
+    expect(setupSteps({ ...GOOD, own_updates: false }, [], { urduVoice: null }).find((s) => s.id === 'own_updates')).toMatchObject({ state: 'todo', must: false, page: 'own_updates' });
+  });
+
   it('says when the phone would ring without a sound right now', () => {
     expect(phoneHints(GOOD, false)).toEqual([]);
     expect(phoneHints({ ...GOOD, ringer: 'silent' }, false)[0]).toMatchObject({ id: 'silent' });

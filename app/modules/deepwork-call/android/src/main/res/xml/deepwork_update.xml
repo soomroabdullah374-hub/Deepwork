@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- the one folder Updates.kt lends Android's installer a file from -->
+<paths>
+  <cache-path name="update" path="update/" />
+</paths>
