@@ -1,5 +1,6 @@
 package expo.modules.deepworkcall
 
+import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
@@ -12,6 +13,15 @@ internal const val MINUTE = 60_000L
 /** The time, which the tests set by hand. */
 internal object Clock {
   var now: () -> Long = System::currentTimeMillis
+}
+
+/** When one step fails, the next ones still happen and the app stays open. */
+internal inline fun safely(what: String, step: () -> Unit) {
+  try {
+    step()
+  } catch (e: Exception) {
+    Log.e(TAG, "$what failed", e)
+  }
 }
 
 internal fun JSONObject.text(name: String): String = if (isNull(name)) "" else optString(name)

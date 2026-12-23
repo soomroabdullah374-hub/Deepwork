@@ -16,9 +16,9 @@ class AlarmReceiver : BroadcastReceiver() {
       Log.i(TAG, "alarm without a plan: ${intent.data}")
       return
     }
-    Alarms.goOff(context, alarm, "alarm")
-    Alarms.catchUp(context)
-    Alarms.arm(context)
+    safely("the alarm ${alarm.id}") { Alarms.goOff(context, alarm, "alarm") }
+    safely("catching up") { Alarms.catchUp(context) }
+    safely("setting the alarms") { Alarms.arm(context) }
   }
 
   internal companion object {
@@ -30,9 +30,9 @@ class AlarmReceiver : BroadcastReceiver() {
 class SystemReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     Log.i(TAG, "system: ${intent.action}")
-    Notes.channels(context)
-    Alarms.catchUp(context)
-    Alarms.armAgain(context)
+    safely("making the channels") { Notes.channels(context) }
+    safely("catching up") { Alarms.catchUp(context) }
+    safely("setting the alarms") { Alarms.armAgain(context) }
     // the daily ones depend on the clock and the time zone
     SyncService.start(context, "system")
   }
@@ -42,7 +42,8 @@ class SystemReceiver : BroadcastReceiver() {
 class ButtonReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     val alarm = intent.getStringExtra(ALARM)?.let { Alarm.parse(it) } ?: return
-    Buttons.press(context, alarm, intent.getStringExtra(BUTTON) ?: return)
+    val button = intent.getStringExtra(BUTTON) ?: return
+    safely("the button $button") { Buttons.press(context, alarm, button) }
   }
 
   internal companion object {

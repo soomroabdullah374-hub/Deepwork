@@ -11,9 +11,9 @@ class PushService : FirebaseMessagingService() {
   override fun onMessageReceived(message: RemoteMessage) {
     if (message.data["deepwork"] != "alarm") return
     val alarm = message.data["alarm_id"]?.let { Store.find(this, it) } ?: return
-    Alarms.goOff(this, alarm, "push")
-    Alarms.catchUp(this)
-    Alarms.arm(this)
+    safely("the pushed alarm ${alarm.id}") { Alarms.goOff(this, alarm, "push") }
+    safely("catching up") { Alarms.catchUp(this) }
+    safely("setting the alarms") { Alarms.arm(this) }
   }
 
   override fun onNewToken(token: String) {

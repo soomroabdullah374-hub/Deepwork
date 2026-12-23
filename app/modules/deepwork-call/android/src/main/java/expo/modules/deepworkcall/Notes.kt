@@ -71,8 +71,10 @@ internal object Notes {
     }
     make(UPDATES, "Morning and evening notes", "Your day, your evening review and deadlines", NotificationManager.IMPORTANCE_DEFAULT)
     make(FOCUS, "Focus timer", "The session that is running now", NotificationManager.IMPORTANCE_LOW)
-    // from versions before 2.0
-    listOf("sessions", "deepwork-calls", "miscellaneous", "default").forEach(manager::deleteNotificationChannel)
+    // Left by versions before 2.0 and the libraries they used. Android's own default channel
+    // ("miscellaneous") has to stay: asking to delete it stops the app.
+    listOf("sessions", "deepwork-calls", "expo_notifications_fallback_notification_channel", "fcm_fallback_notification_channel")
+      .forEach { old -> safely("deleting the channel $old") { manager.deleteNotificationChannel(old) } }
   }
 
   fun allowed(context: Context): Boolean = manager(context)?.areNotificationsEnabled() == true

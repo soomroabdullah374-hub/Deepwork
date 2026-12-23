@@ -40,9 +40,9 @@ internal object App : Application.ActivityLifecycleCallbacks {
     // A phone that stopped the app by force has dropped its alarms: set them again now, even
     // before the app itself has loaded.
     thread(name = "deepwork-alarms") {
-      Notes.channels(context)
-      Alarms.catchUp(context, ring = false)
-      Alarms.arm(context)
+      safely("making the channels") { Notes.channels(context) }
+      safely("catching up") { Alarms.catchUp(context, ring = false) }
+      safely("setting the alarms") { Alarms.arm(context) }
     }
   }
 

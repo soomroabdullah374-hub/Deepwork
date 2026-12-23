@@ -30,7 +30,7 @@ import java.time.Duration
 
 /** Android 11 (the phones DeepWork was first made for) and 14, which is much stricter. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [30, 34], application = Application::class)
+@Config(sdk = [30, 34], application = Application::class, shadows = [StrictNotifications::class])
 class PhoneTest {
   private val app: Application get() = RuntimeEnvironment.getApplication()
   private val alarms get() = shadowOf(app.getSystemService(AlarmManager::class.java))
@@ -48,6 +48,7 @@ class PhoneTest {
 
   @After
   fun stop() {
+    StrictNotifications.broken = false
     RingService.ringing?.let { RingService.decline(app, it) }
     Alarms.clear(app)
     Store.clear(app)
@@ -161,6 +162,15 @@ class PhoneTest {
     alarms.scheduledAlarms.toList().forEach { app.getSystemService(AlarmManager::class.java).cancel(it.operation!!) }
     SystemReceiver().onReceive(app, Intent(Intent.ACTION_BOOT_COMPLETED))
     assertEquals(2, alarms.scheduledAlarms.size)
+  }
+
+  @Test
+  fun `trouble with one thing does not cost you the alarms`() {
+    plan(alarm("a", 10))
+    alarms.scheduledAlarms.toList().forEach { app.getSystemService(AlarmManager::class.java).cancel(it.operation!!) }
+    StrictNotifications.broken = true
+    SystemReceiver().onReceive(app, Intent(Intent.ACTION_BOOT_COMPLETED))
+    assertEquals(1, alarms.scheduledAlarms.size)
   }
 
   @Test
