@@ -133,8 +133,8 @@ function MissedCard({ state, block }: { state: AppState; block: Block }) {
 function AddButtons({ first }: { first?: boolean }) {
   return (
     <View style={{ flexDirection: first ? 'column' : 'row', gap: 10 }}>
-      <Button label={first ? 'Add to your schedule' : 'Add to schedule'} icon="plus" variant={first ? 'primary' : 'secondary'} style={first ? undefined : { flex: 1 }} onPress={() => router.push('/commitment')} />
-      <Button label={first ? 'Set a reminder' : 'Reminder'} icon="bell" variant="secondary" onPress={() => router.push('/reminder')} />
+      <Button label={first ? 'Add to your schedule' : 'Schedule'} accessibilityLabel={first ? undefined : 'Add to schedule'} icon="plus" variant={first ? 'primary' : 'secondary'} style={first ? undefined : { flex: 1 }} onPress={() => router.push('/commitment')} />
+      <Button label={first ? 'Set a reminder' : 'Reminder'} accessibilityLabel="Set a reminder" icon="bell" variant="secondary" style={first ? undefined : { flex: 1 }} onPress={() => router.push('/reminder')} />
     </View>
   );
 }

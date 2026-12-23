@@ -6,8 +6,9 @@
 The groups run on phones of their own, side by side: "usual" (the promise itself: no goal,
 something on the schedule and a reminder, a notification 30 and a call 15 minutes before, on
 every Android), "calls" (calls in every situation), "asleep" (the app closed, the phone
-locked, sleeping or restarted) and "life" (everyday use: goals, the schedule, the timer, the
-assistant, no internet, Roman Urdu).
+locked, sleeping or restarted), "voice" (someone really speaks, in a call and to the assistant)
+and "life" (everyday use: goals, the schedule, the timer, the assistant, no internet, Roman
+Urdu).
 
 It talks to the real server, with an account the app makes for itself. The last part deletes
 that account through the app's own settings. Pictures and logs land in the output folder.
@@ -275,7 +276,7 @@ def book(name: str, start_in: float, lead: int | None = None, call: int | None =
         raise Failed(f'"{name}" can not be saved. On screen: {p.words()}')
     p.shot(f'form-{name.split()[0].lower()}')
     push('Add to schedule')
-    p.gone('Add to schedule', timeout=30)
+    p.gone('Add to your schedule', timeout=30)  # the form's title; Today has a button named like the other one
     return made(name, start, (30 if lead is None else lead) or None, (15 if call is None else call) or None, since)
 
 
@@ -1157,6 +1158,54 @@ def assistant() -> None:
     check(shows('^Undone'), 'undo')
 
 
+def speak(clip: str) -> None:
+    """Says one of the recordings in supabase/tests/audio into the phone's microphone."""
+    from microphone import Microphone
+
+    say(f'{Microphone().say(clip):.1f} s of sound from {clip}')
+
+
+@part('A talk during a call: a voice asks for ten minutes more', 'voice')
+def talk() -> None:
+    item = book('Read a chapter', 170, lead=0, call=1)
+    on_time(item.hear('call', 'rang', item.start - 60), item.start - 60, 'the call')
+    talking('10 min later')
+    listening = p.wait(re.compile('^(Listening… just talk|Please use the buttons)'), timeout=60)
+    check('Listening' in str(listening), f'it listens after it has spoken: {listening}')
+    p.shot('talk-listening')
+    since = p.now()
+    speak('call_later_en.m4a')
+    heard = until(lambda: p.find(re.compile('^You: ')), 45)
+    check(heard and 'later' in str(heard), f'it understood the voice: {heard or p.words(300)}')
+    p.shot('talk-heard')
+    check(shows('a little later', 20), f'and saved it: {p.words(400)}')
+    call_over(60)
+    say(f'the call was over {p.now() - since:.0f} s after the first word')
+    moved = item.start + 600
+    check(until(lambda: item.planned().get('start') == moved, 20), f'the phone is set for {hm(moved)}: {({k: hm(at) for k, at in item.planned().items()})}')
+    p.open('deepwork://today')
+    check(finds(rf'^{item.name}, {hm(moved)}'), f'and Today shows the new time {hm(moved)}')
+    remove(item)
+
+
+@part('The assistant, by voice in Urdu', 'voice')
+def dictate() -> None:
+    p.open('deepwork://assistant')
+    p.wait(re.compile('^Listening$', re.I), timeout=20)
+    time.sleep(1)
+    speak('gym_ur.m4a')
+    p.wait('Review changes', timeout=60)
+    p.shot('dictated')
+    check(finds(re.compile('gym|جم', re.I), 5), f'it understood the voice: {p.words(500)}')
+    push('Apply 1 change')
+    p.wait('Undo', timeout=30)
+    p.shot('dictated-saved')
+    gym = until(lambda: next((a for a in p.plan() if a['id'].startswith('start:') and re.search('gym|جم', a['title'], re.I)), None), 15)
+    check(gym and hm(gym['at'] / 1000) == '7:00', f'the phone is set for tomorrow at 7: {gym and time.strftime("%a %H:%M", local(gym["at"] / 1000))}')
+    p.tap('Undo')
+    check(shows('^Undone'), 'undo')
+
+
 def waiting() -> list:
     """Changes the app keeps because the server has not got them yet."""
     return p.saved('outbox') or []
@@ -1303,7 +1352,7 @@ def main() -> int:
     args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     args.add_argument('--apk')
     args.add_argument('--out', default='out')
-    args.add_argument('--group', default='', help='usual, calls, asleep or life (default: all of them on this phone)')
+    args.add_argument('--group', default='', help='usual, calls, asleep, voice or life (default: all of them on this phone)')
     args.add_argument('--only', default='', help='parts to run between the first start and the clean-up, separated by commas')
     args.add_argument('--message', default='', help='a commit message: "[phone: missed, restart]" in it chooses parts too')
     args.add_argument('--matrix', default='', metavar='30,34', help='only prints which groups to run on these Androids, as JSON')
