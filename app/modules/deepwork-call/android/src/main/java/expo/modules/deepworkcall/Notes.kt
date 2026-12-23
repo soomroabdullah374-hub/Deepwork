@@ -1,5 +1,6 @@
 package expo.modules.deepworkcall
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -13,8 +14,11 @@ import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.format.DateFormat
 import android.util.Log
+import android.widget.Toast
 import org.json.JSONObject
 import java.util.Date
 import kotlin.math.max
@@ -159,8 +163,14 @@ internal object Notes {
     }
   }
 
-  /** A few seconds of "Moved to 8:10 PM" after a button. */
+  /** A few seconds of "Moved to 8:10 PM" after a button: over the open app, or on the lock screen. */
   fun confirm(context: Context, text: String) {
+    Log.i(TAG, "said: $text")
+    if (context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false) {
+      // a note without a sound would only be seen by pulling the shade down
+      Handler(Looper.getMainLooper()).post { Toast.makeText(context.applicationContext, text, Toast.LENGTH_LONG).show() }
+      return
+    }
     val builder = builder(context, FOCUS).setContentTitle(text).setAutoCancel(true)
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
     post(context, null, CONFIRM_ID, builder.setTimeoutAfter(6000).build())

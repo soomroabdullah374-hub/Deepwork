@@ -222,7 +222,7 @@ export default function NewGoal() {
               {drafting ? <ActivityIndicator color="#D97757" /> : <Icon name="retry" size={22} color="#D97757" />}
               <View style={{ flex: 1 }}>
                 <T variant="label" color="#FAF9F5">
-                  {drafting ? 'Drafting your plan…' : 'Drafted from your goal and deadline'}
+                  {drafting ? 'Drafting your plan…' : drafted ? 'Drafted from your goal and deadline' : 'Write your own steps, or try the draft again'}
                 </T>
                 <T variant="caption" color="#B0AEA5">
                   Edit, reorder or remove anything.

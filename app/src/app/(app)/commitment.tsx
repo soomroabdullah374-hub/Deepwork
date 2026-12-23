@@ -60,6 +60,8 @@ export default function CommitmentScreen() {
   );
   const [check, setCheck] = useState<CommitmentCheck | null>(null);
   const [checking, setChecking] = useState(false);
+  // the week could not be checked (no internet): the server checks again when it is saved
+  const [unchecked, setUnchecked] = useState<string | null>(null);
   const { style: shakeStyle, shake } = useShake();
   const save = useChange(() =>
     api.saveCommitment(
@@ -99,12 +101,15 @@ export default function CommitmentScreen() {
         });
         if (cancelled) return;
         setCheck(r);
+        setUnchecked(null);
         if (r.clashes.length) {
           shake();
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => undefined);
         }
-      } catch {
-        if (!cancelled) setCheck(null);
+      } catch (err) {
+        if (cancelled) return;
+        setCheck(null);
+        setUnchecked(errorMessage(err));
       } finally {
         if (!cancelled) setChecking(false);
       }
@@ -128,7 +133,7 @@ export default function CommitmentScreen() {
   const x = (m: number) => `${((Math.min(Math.max(m, winFrom), winTo) - winFrom) / (winTo - winFrom)) * 100}%` as const;
   const others = state.blocks.filter((b) => holdsTime(b) && localDate(b.starts_at, tz) === previewDate && b.commitment_id !== existing?.id);
   const clash = (check?.clashes.length ?? 0) > 0;
-  const canSave = title.trim().length > 0 && hasDays && !clash && !checking && Boolean(check);
+  const canSave = title.trim().length > 0 && hasDays && !clash && !checking;
   const nextDay = startMin + length >= 24 * 60;
   const endText = `${clock(minutesToTime(startMin + length))}${nextDay ? ' (next day)' : ''}`;
   const { profile } = state;
@@ -312,6 +317,11 @@ export default function CommitmentScreen() {
               </T>
               {` ${weekly === 'weekly' ? daysPhrase(days) : dayLabel(oneOffDate)}, ${clock(start)} to ${endText}`}
             </T>
+          </View>
+        ) : unchecked ? (
+          <View style={{ flexDirection: 'row', gap: 8 }} accessibilityLiveRegion="polite">
+            <Icon name="alert" size={18} color={c.danger} />
+            <T variant="bodySm" tone="secondary" style={{ flex: 1 }}>{`Your week could not be checked. ${unchecked}`}</T>
           </View>
         ) : null}
       </Screen>

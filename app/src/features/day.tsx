@@ -22,17 +22,18 @@ const STATUS: Partial<Record<Block['status'], string>> = { done: 'Done', missed:
 export function BlockRow({ block: b, profile, rings = [], onPress }: { block: Block; profile: Profile; rings?: Ring[]; onPress: () => void }) {
   const { c } = useTheme();
   const range = clockRange(b.starts_at, b.ends_at, profile.timezone);
+  const title = shownTitle(b, profile);
   return (
     <Pressable
       onPress={onPress}
       accessibilityRole="button"
-      accessibilityLabel={`${b.title}, ${range}${STATUS[b.status] ? `, ${STATUS[b.status]}` : ''}`}
+      accessibilityLabel={`${title}, ${range}${STATUS[b.status] ? `, ${STATUS[b.status]}` : ''}`}
       style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 56, paddingHorizontal: 16, paddingVertical: 8, opacity: pressed ? 0.7 : holdsTime(b) && b.status !== 'done' ? 1 : 0.6 })}
     >
       <View style={{ width: 4, alignSelf: 'stretch', marginVertical: 2, borderRadius: 2, backgroundColor: b.kind === 'session' ? c.mark : c.lineStrong }} />
       <View style={{ flex: 1, gap: 2 }}>
         <T variant="label" numberOfLines={1} style={{ fontSize: 15 }}>
-          {shownTitle(b, profile)}
+          {title}
         </T>
         <T variant="caption" tone="secondary" style={{ fontFamily: fonts.mono }}>
           {range}

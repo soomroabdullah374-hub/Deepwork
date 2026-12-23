@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import gzip
 import io
+import json
 import re
 import subprocess
 import threading
@@ -22,6 +23,7 @@ import uiautomator2 as u2
 from PIL import Image
 
 APP = 'com.deepwork.app'
+SYSTEM_UI = 'com.android.systemui'
 Wanted = str | re.Pattern
 
 
@@ -30,7 +32,10 @@ class Failed(Exception):
 
 
 def adb(*args: str, timeout: float = 60, check: bool = True) -> str:
-    done = subprocess.run(['adb', *args], capture_output=True, timeout=timeout)
+    try:
+        done = subprocess.run(['adb', *args], capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise Failed(f"adb {' '.join(args)[:120]} gave no answer in {timeout:.0f} s") from None
     out = done.stdout.decode('utf-8', 'replace')
     if check and done.returncode:
         raise Failed(f"adb {' '.join(args)}: {out}{done.stderr.decode('utf-8', 'replace')}".strip())
@@ -91,6 +96,7 @@ class Phone:
         out.mkdir(parents=True, exist_ok=True)
         self.lines: list[Line] = []
         self.shots: list[tuple[str, str]] = []
+        self.picture: Image.Image | None = None
         self._log: subprocess.Popen | None = None
         self._full: list[subprocess.Popen] = []
         self._u2: u2.Device | None = None
@@ -101,15 +107,16 @@ class Phone:
 
     # ----- the log ---------------------------------------------------------------------------
 
-    def start_logs(self) -> None:
+    def start_logs(self, from_the_start: bool = False) -> None:
+        since = [] if from_the_start else ['-T', '1']
         self._log = subprocess.Popen(
-            ['adb', 'logcat', '-v', 'epoch', '-T', '1', 'DeepWork:V', 'ReactNativeJS:V', 'AndroidRuntime:E', 'libc:F', 'DEBUG:F', 'ActivityManager:E', '*:S'],
+            ['adb', 'logcat', '-v', 'epoch', *since, 'DeepWork:V', 'ReactNativeJS:V', 'AndroidRuntime:E', 'libc:F', 'DEBUG:F', 'ActivityManager:E', '*:S'],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
         )
         threading.Thread(target=self._read, args=(self._log,), daemon=True).start()
         everything = (self.out / f'logcat-{len(self._full) + 1}.txt').open('wb')
-        self._full.append(subprocess.Popen(['adb', 'logcat', '-v', 'threadtime', '-T', '1'], stdout=everything, stderr=subprocess.DEVNULL))
+        self._full.append(subprocess.Popen(['adb', 'logcat', '-v', 'threadtime', *since], stdout=everything, stderr=subprocess.DEVNULL))
 
     def _read(self, source: subprocess.Popen) -> None:
         row = re.compile(r'^\s*(\d+\.\d+)\s+\d+\s+\d+\s+([VDIWEF])\s+(.*?)\s*: ?(.*)$')
@@ -142,7 +149,9 @@ class Phone:
         found = []
         lines = [x for x in list(self.lines) if x.at >= since]
         for i, x in enumerate(lines):
-            after = ' | '.join(y.text for y in lines[i + 1 : i + 6])
+            # everything the same crash wrote, not only its first lines
+            stack = [y.text for y in lines[i + 1 : i + 60] if y.tag == x.tag and y.at - x.at < 3]
+            after = '\n        '.join(stack[:40])
             if x.tag == 'AndroidRuntime' and 'FATAL EXCEPTION' in x.text and APP in after:
                 found.append(f'crash: {after}')
             elif x.tag == 'libc' and 'Fatal signal' in x.text and ('deepwork' in x.text or APP in after):
@@ -221,13 +230,13 @@ class Phone:
         if not until(lambda: not self.sees(what), timeout, 0.4):
             raise Failed(f'"{what}" stayed on screen')
 
-    def words(self, limit: int = 700) -> str:
-        """Everything readable on the screen."""
+    def words(self, limit: int = 700, system: bool = False) -> str:
+        """Everything readable on the screen; with `system` what Android itself shows over it."""
         said: list[str] = []
         for n in self.nodes():
             for w in (n.label, n.text):
                 w = ' '.join(w.split())
-                if w and w not in said and n.app != 'com.android.systemui':
+                if w and w not in said and (n.app == SYSTEM_UI) == system:
                     said.append(w)
         return ' · '.join(said)[:limit]
 
@@ -284,15 +293,51 @@ class Phone:
         sh(f'input text {safe}')
         time.sleep(0.5)
 
-    def fill(self, field: Wanted, text: str, clear: bool = False) -> None:
-        self.tap(field)
-        if clear:
-            sh('input keyevent 123')  # to the end of the line
-            sh('input keyevent ' + ' '.join(['67'] * 40))
-        self.type(text)
+    def field(self, label: Wanted | None = None, timeout: float = 10) -> Node:
+        """The text field under this label, or the first one on the screen."""
+
+        def look() -> Node | None:
+            nodes = [n for n in self.nodes() if n.app == APP and n.area > 0]
+            fields = sorted((n for n in nodes if n.kind == 'EditText'), key=lambda n: n.box[1])
+            if label is None:
+                return next(iter(fields), None)
+            own = next((n for n in fields if n.says(label)), None)
+            if own:
+                return own
+            title = min((n for n in nodes if n.kind != 'EditText' and n.says(label)), key=lambda n: n.area, default=None)
+            return next((n for n in fields if title and n.box[1] >= title.box[1]), None)
+
+        found = until(look, timeout, 0.4)
+        if not found:
+            raise Failed(f'there is no text field "{label}". On screen: {self.words()}')
+        return found
+
+    def fill(self, label: Wanted | None, text: str, clear: bool = False) -> None:
+        """Types into a field, looks whether every letter arrived, and puts the keyboard away."""
+        if label is not None and not self.height * 0.08 < self.field(label).middle[1] < self.height * 0.85:
+            self.scroll_to(label)
+        for attempt in range(2):
+            field = self.field(label)
+            self.tap_at(*field.middle)
+            time.sleep(0.5)
+            if clear or attempt:
+                sh('input keyevent 123')  # to the end of the line
+                sh('input keyevent ' + ' '.join(['67'] * 60))
+            self.type(text)
+            # with the keyboard up it may have moved, so it is known by its words
+            if until(lambda: any(n.kind == 'EditText' and n.text == text for n in self.nodes()), 4, 0.4):
+                break
+            if attempt:
+                raise Failed(f'"{text}" did not get into the field at {field.box}. On screen: {self.words()}')
+        self.hide_keyboard()
 
     def keyboard(self) -> bool:
-        return 'mInputShown=true' in sh('dumpsys input_method')
+        return 'mInputShown=true' in sh('dumpsys input_method') or any('inputmethod' in n.app for n in self.nodes())
+
+    def hide_keyboard(self) -> None:
+        if self.keyboard():
+            self.back()
+            until(lambda: not self.keyboard(), 4, 0.3)
 
     def back(self) -> None:
         sh('input keyevent 4')
@@ -306,11 +351,21 @@ class Phone:
             picture = Image.open(io.BytesIO(raw)).convert('RGB')
         except Exception:
             return f'{name} (no picture)'
+        self.picture = picture
         picture.resize((540, round(540 * picture.height / picture.width))).save(self.out / f'{name}.jpg', quality=78)
         small = io.BytesIO()
         picture.resize((270, round(270 * picture.height / picture.width))).save(small, 'JPEG', quality=42)
         self.shots.append((name, base64.b64encode(small.getvalue()).decode()))
         return name
+
+    def brightness(self, top: float, bottom: float) -> int:
+        """How bright a band of the last picture is, from 0 (black) to 255. 0.97 to 1 is its lower edge."""
+        if self.picture is None:
+            return -1
+        w, h = self.picture.size
+        band = self.picture.crop((0, round(h * top), w, round(h * bottom))).convert('L').resize((64, 4))
+        points = list(band.getdata())
+        return round(sum(points) / len(points))
 
     def dump(self, name: str) -> None:
         (self.out / f'{name}.xml').write_text(self.u2.dump_hierarchy(pretty=True, max_depth=150))
@@ -394,19 +449,23 @@ class Phone:
             raise Failed(f"the phone's internet did not go {'on' if on else 'off'}")
 
     def online(self) -> bool:
-        return 'time=' in sh('ping -c 1 -W 2 8.8.8.8') or ' 200' in sh('echo | nc -w 3 8.8.8.8 53 && echo 200')
+        network = re.search(r'Active default network: (\S+)', sh('dumpsys connectivity'))
+        return bool(network) and network[1] not in ('none', 'null')
 
     def restart(self) -> None:
         """Off and on again; ready when the phone says it has started."""
         self._u2 = None
-        if self._log:
-            self._log.terminate()
+        for p in [self._log, *self._full]:
+            if p and p.poll() is None:
+                p.terminate()
         adb('reboot')
         time.sleep(8)
         adb('wait-for-device', timeout=240)
+        self.start_logs(from_the_start=True)
         if not until(lambda: sh('getprop sys.boot_completed').strip() == '1', 240, 1.5):
             raise Failed('the phone did not start again')
-        self.start_logs()
+        if self._log.poll() is not None:  # the connection was cut once more on the way up
+            self.start_logs(from_the_start=True)
 
     def notes(self) -> list[str]:
         """The titles of the app's notifications."""
@@ -422,6 +481,23 @@ class Phone:
     def alarms(self) -> list[str]:
         """What the phone's alarm clock holds for the app."""
         return [x.strip() for x in sh('dumpsys alarm').splitlines() if APP in x and re.search(r'RTC|Alarm\{', x)]
+
+    # ----- what the app keeps ---------------------------------------------------------------
+
+    def memory(self, key: str):
+        """What the ringing engine has saved: plan, extras, armed, fired, log, queue, settings."""
+        xml = sh(f'su 0 cat /data/data/{APP}/shared_prefs/deepwork.phone.xml')
+        if '<map' not in xml:
+            raise Failed(f'the ringing engine has saved nothing yet ({xml.strip()[:120]})')
+        for e in ET.fromstring(xml[xml.index('<map') :]):
+            if e.get('name') == key:
+                return json.loads(e.text or 'null')
+        return None
+
+    def plan(self) -> list[dict]:
+        """Every reminder and call the phone is going to make, in time order."""
+        both = [*(self.memory('plan') or []), *(self.memory('extras') or [])]
+        return sorted({a['id']: a for a in both}.values(), key=lambda a: a['at'])
 
 
 def until(check: Callable, timeout: float, step: float = 0.5):

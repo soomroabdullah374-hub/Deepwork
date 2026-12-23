@@ -54,7 +54,9 @@ class RingService : Service() {
     current = this
     val power = getSystemService(PowerManager::class.java)
     val inUse = power?.isInteractive == true && getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != true
-    if (!toForeground(next, Notes.Call.NORMAL)) {
+    // with DeepWork open the ringing screen comes at once: no banner over it
+    val straight = inUse && App.inFront
+    if (!toForeground(next, if (straight) Notes.Call.ON_SCREEN else Notes.Call.NORMAL)) {
       // the phone refused a call from the background: the notification rings instead
       val shown = Notes.postLoudCall(this, next)
       Store.log(this, next, if (shown) "rang" else "hidden", "backup, $source")
@@ -71,8 +73,8 @@ class RingService : Service() {
       // The note opens the ringing screen, and that lights the phone. Lit from here at the same
       // moment, Android could take the phone to be in use and lay a banner over that screen.
       handler.postDelayed({ lightUp(power) }, LIGHT_MS)
-      handler.postDelayed(::screenKeptBack, SCREEN_MS)
     }
+    if (!inUse || straight) handler.postDelayed(::screenKeptBack, SCREEN_MS)
     takeFocus()
     val sound = ringtone()
     vibrate()
@@ -88,7 +90,7 @@ class RingService : Service() {
     }.also { registerReceiver(it, IntentFilter(Intent.ACTION_SCREEN_OFF)) }
     // The notification opens the ringing screen when the phone is locked. In use, its banner is
     // enough, unless DeepWork itself is open or banners are switched off.
-    if (!inUse || App.inFront || Notes.channelState(this, Notes.CALLS) != "ok") {
+    if (!inUse || straight || Notes.channelState(this, Notes.CALLS) != "ok") {
       try {
         startActivity(CallActivity.intent(this, next, answer = false))
       } catch (e: Exception) {

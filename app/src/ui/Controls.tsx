@@ -1,7 +1,7 @@
 // Chips, day pills, segmented control, switch, text fields.
 
 import * as Haptics from 'expo-haptics';
-import { type ReactNode, type Ref, useEffect, useState } from 'react';
+import { type ReactNode, type Ref, useEffect, useId, useState } from 'react';
 import {
   Pressable,
   type StyleProp,
@@ -222,11 +222,12 @@ interface FieldProps extends TextInputProps {
 
 export function Field({ label, hint, error, icon, right, counter, multiline, style, onFocus, onBlur, ref, ...rest }: FieldProps) {
   const { c } = useTheme();
+  const name = useId();
   const [focused, setFocused] = useState(false);
   return (
     <View style={{ gap: 6 }}>
       {label ? (
-        <T variant="label" style={{ fontFamily: fonts.uiBold }}>
+        <T variant="label" nativeID={name} style={{ fontFamily: fonts.uiBold }}>
           {label}
         </T>
       ) : null}
@@ -247,6 +248,7 @@ export function Field({ label, hint, error, icon, right, counter, multiline, sty
         {icon ? <Icon name={icon} size={18} color={c.textSecondary} /> : null}
         <TextInput
           ref={ref}
+          accessibilityLabelledBy={label ? name : undefined}
           placeholderTextColor={c.textMuted}
           multiline={multiline}
           onFocus={(e) => {

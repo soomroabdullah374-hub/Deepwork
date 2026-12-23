@@ -300,7 +300,11 @@ describe('a running session', () => {
     const free = await open(running());
     free.focus.takeBreak('s1', Date.now() - 5 * 60_000);
     expect(await free.session.resumeSession(block(free.shown(), 's1'))).toBeNull();
-    expect(Math.round((new Date(block(free.shown(), 's1').ends_at).getTime() - Date.now()) / 60_000)).toBe(35);
+    // the timer goes on where it stood; the end itself only moves in whole minutes
+    expect(Math.round(free.focus.leftMs(block(free.shown(), 's1')) / 60_000)).toBe(35);
+    const end = (new Date(block(free.shown(), 's1').ends_at).getTime() - Date.now()) / 60_000;
+    expect(end).toBeGreaterThan(34.9);
+    expect(end).toBeLessThanOrEqual(36);
 
     const s = running();
     s.blocks[1] = { ...s.blocks[1], title: 'Dentist', starts_at: soon(33), ends_at: soon(60) };

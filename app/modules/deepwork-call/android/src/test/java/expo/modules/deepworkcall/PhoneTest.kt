@@ -1,5 +1,6 @@
 package expo.modules.deepworkcall
 
+import android.app.Activity
 import android.app.AlarmManager
 import android.app.Application
 import android.app.KeyguardManager
@@ -29,6 +30,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowAlarmManager
 import org.robolectric.shadows.ShadowPowerManager
+import org.robolectric.shadows.ShadowToast
 import java.time.Duration
 
 /** Android 11 (the phones DeepWork was first made for) and 14, which is much stricter. */
@@ -382,6 +384,21 @@ class PhoneTest {
   }
 
   @Test
+  fun `with DeepWork open the ringing screen comes without a banner`() {
+    screen(on = true)
+    val open = Robolectric.buildActivity(Activity::class.java).get()
+    App.onActivityStarted(open)
+    plan(missable())
+    pass(30)
+    App.onActivityStopped(open)
+    assertEquals(Notes.CALLS_ON_SCREEN, ringNote?.channelId)
+    // it could not open after all
+    pass(0, 5)
+    assertEquals(Notes.CALLS, ringNote?.channelId)
+    assertEquals(2, ringNote?.actions?.size)
+  }
+
+  @Test
   fun `a phone in use only gets the banner, and nothing is wrong with that`() {
     screen(on = true)
     plan(missable())
@@ -454,6 +471,29 @@ class PhoneTest {
     assertEquals(0, shown.size)
     pass(10)
     assertEquals("Time for Exam prep", shown.single().title())
+  }
+
+  @Test
+  fun `a pressed button says what it did, over the open app or on the lock screen`() {
+    val again = "I'll remind you again at ${Notes.clock(app, evening + 20 * MINUTE)}"
+    val words = JSONObject().put("words", JSONObject().put("reminding", "I'll remind you again at {time}"))
+    val confirmed = { notes.allNotifications.filter { it.channelId == Notes.FOCUS }.map { it.title() } }
+
+    screen(on = true, locked = false)
+    plan(seenButton(alarm("a", 10)), settings = words)
+    pass(10)
+    shown.single().press("In 10 min")
+    shadowOf(Looper.getMainLooper()).idle()
+    assertEquals(again, ShadowToast.getTextOfLatestToast())
+    assertEquals(emptyList<String>(), confirmed())
+
+    ShadowToast.reset()
+    screen(on = true, locked = true)
+    pass(10)
+    shown.single().press("In 10 min")
+    shadowOf(Looper.getMainLooper()).idle()
+    assertNull(ShadowToast.getLatestToast())
+    assertEquals(listOf("I'll remind you again at ${Notes.clock(app, evening + 30 * MINUTE)}"), confirmed())
   }
 
   @Test
