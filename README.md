@@ -177,7 +177,8 @@ supabase functions deploy dispatcher --no-verify-jwt
 ```
 
 For a new project run `db/schema.sql`, `db/functions.sql`, `db/api.sql`, `db/grants.sql` and
-`db/cron.sql`, in this order (put your project's address into `cron.sql`).
+`db/cron.sql`, in this order (put your project's address into `cron.sql`, and run it by itself, a
+minute after the others: its first lines say why).
 
 ## Publish a new version
 

@@ -1,5 +1,9 @@
--- DeepWork — the server's own clock (Supabase only: it needs pg_cron and pg_net). Run after
--- grants.sql; safe to re-run.
+-- DeepWork — the server's own clock (Supabase only: it needs pg_cron and pg_net). Safe to re-run.
+--
+-- Run it after grants.sql, BY ITSELF and a minute later. pg_cron hears of changed jobs through
+-- Postgres' queue of changes, which holds about 4,000 of them. All of db/*.sql in one transaction
+-- is more, and then it goes on with the jobs it had, without a word (that happened here from 22 to
+-- 24 December 2026). Whether the clock runs these jobs: supabase/tests/e2e.sql, "the clock".
 --
 -- The phone rings from alarms of its own. Every minute one small look-up inside the database
 -- asks whether any phone's alarm is due, and only then is the dispatcher Edge Function

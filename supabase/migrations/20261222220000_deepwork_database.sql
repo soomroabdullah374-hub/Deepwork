@@ -6,13 +6,15 @@
 --
 --   db/schema.sql  db/functions.sql  db/api.sql  db/grants.sql  db/cron.sql
 --
+-- cron.sql goes by itself, a minute later: in one transaction with the others pg_cron misses it.
+--
 -- They were applied to the live project by fetching them from this repository at a pinned
 -- commit, like this:
 --
 --   do $$
 --   declare f text; r extensions.http_response;
 --   begin
---     foreach f in array array['schema', 'functions', 'api', 'grants', 'cron'] loop
+--     foreach f in array array['schema', 'functions', 'api', 'grants'] loop  -- and then 'cron', alone
 --       r := extensions.http_get('https://raw.githubusercontent.com/<owner>/<repo>/<commit>/db/' || f || '.sql');
 --       if r.status <> 200 then raise exception 'could not fetch %: %', f, r.status; end if;
 --       execute r.content;

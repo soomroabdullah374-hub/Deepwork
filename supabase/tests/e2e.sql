@@ -44,8 +44,20 @@ declare
   v_slot   jsonb;
   v_uid    text;
   v_item   text;
+  v_runs   int;
+  v_gone   int;
 begin
   perform extensions.http_set_curlopt('CURLOPT_TIMEOUT_MS', '60000');
+
+  -- ── the server's clock runs our four jobs and none that is gone (db/cron.sql says why it might not)
+  select count(*) filter (where j.jobname = 'deepwork-alarms' and d.status = 'succeeded'), count(*) filter (where j.jobid is null)
+    into v_runs, v_gone
+    from cron.job_run_details d left join cron.job j on j.jobid = d.jobid
+   where d.start_time > now() - interval '3 minutes';
+  step := 'the clock'; status := null;
+  ok := v_runs >= 2 and v_gone = 0 and (select count(*) from cron.job where active and jobname in
+          ('deepwork-alarms', 'deepwork-missed', 'deepwork-horizon', 'deepwork-cron-log')) = 4;
+  info := format('%s looks at the alarms in 3 minutes, %s runs of jobs that are gone', v_runs, v_gone); return next;
 
   -- ── auth, through the API exactly as the app signs in
   r := extensions.http(('POST', v_api || '/auth/sign-up', array[]::extensions.http_header[], 'application/json',
