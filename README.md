@@ -79,8 +79,9 @@ that stand in for it, best first, with commas between them; default on Groq
 `FCM_PROJECT_ID` (default: the service account's project). `GET /functions/v1/api/health` shows
 what is configured.
 
-**The free Groq plan is small.** Since December 2026 it allows each model 100 requests a day and
-10 a minute, for everybody who uses this server together. So the server asks as little as it can:
+**The free Groq plan is small.** Since December 2026 it allows each model 100 requests and 200,000
+tokens a day (10 requests and 8,000 tokens a minute), for everybody who uses this server together.
+One sentence for the assistant takes about 4,000 tokens. So the server asks as little as it can:
 "start", "10 minutes later", "not today", "what is on my plan" and the other usual answers on a
 call are understood without a model (`_shared/assistant/answers.ts`), and what was moved, saved or
 taken is said without one (`lines.ts`). When the main model has no room, the next one answers, and
