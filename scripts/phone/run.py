@@ -759,6 +759,13 @@ def published() -> None:
     p.shot('published-today')
     remove(gym)
 
+    p.open('deepwork://settings')
+    for _ in range(4):  # its answer stays on the screen for three seconds only
+        p.press('Look for updates')
+        if answer := until(lambda: p.find('You have the newest version.') or p.find(re.compile('^Can’t look for updates')), 7, 0.1):
+            break
+    check(str(answer) == 'You have the newest version.', f'it finds the place where updates come from, and knows that it is the newest: {answer}')
+
 
 @part('Test reminder from the phone setup', 'calls')
 def test_reminder() -> None:
