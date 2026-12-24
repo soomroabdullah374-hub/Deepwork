@@ -306,6 +306,11 @@ export async function planWithLlm(
   if (!plan) return { plan: sayAgainPlan(guessReplyLanguage(text)), model, attempts, raw, tokens };
   plan = weekFromToday(callAboutDay(withCalls(withRealIds(plan, ctx.ids), said), ctx.today), said, ctx.today);
   if (ctx.romanUrdu) plan = await inRomanLetters(plan);
+  if (plan.reply_language === 'en' && URDU_SCRIPT.test(plan.reply_tts)) {
+    // one of the two is a slip, and an English voice can't read Urdu
+    if (guessReplyLanguage(plan.reply_text) === 'en') plan.reply_tts = plan.reply_text;
+    else plan.reply_language = 'ur-Latn';
+  }
   if (plan.reply_language !== 'en') plan.reply_tts = await forVoice(plan.reply_tts, plan.reply_text);
   return { plan, model, attempts, raw, tokens };
 }

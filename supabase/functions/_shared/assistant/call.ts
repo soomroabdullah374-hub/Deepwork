@@ -846,6 +846,12 @@ const ROMAN_URDU = /\b(hai|hain|aap|kar|baje|theek|kya|nahi|mein|ji)\b/i;
 /** Which voice reads a line: they may switch language in the middle of a call. */
 export const languageOf = (voice: string): 'en' | 'ur-Latn' => (URDU_SCRIPT.test(voice) || ROMAN_URDU.test(voice) ? 'ur-Latn' : 'en');
 
+const ENGLISH = / (?:you|your|it|its|at|for|and|want|would|shall|what|when|sure|ill|im|that|this|with|have|now) /;
+
+/** What is read out. Now and then an English line comes with a voice in Urdu; a phone in English reads the line. */
+const aloud = ({ text, voice }: { text: string; voice: string }, romanUrdu: boolean): string =>
+  !romanUrdu && URDU_SCRIPT.test(voice) && languageOf(text) === 'en' && ENGLISH.test(` ${plain(text)} `) ? text : voice;
+
 /** What they said → the agent's words, and what was changed. */
 export async function callTurn(input: TurnInput, ask: typeof callReply = callReply, script: typeof forVoice = forVoice): Promise<TurnAnswer> {
   const { db, state, now, subject, history, said, pending, readsPlan } = input;
@@ -956,11 +962,12 @@ export async function callTurn(input: TurnInput, ask: typeof callReply = callRep
   const doneNow = outcome.changed ? actionKey(action, scope) : null;
   const nextDone = doneNow ? [...done, doneNow] : done;
   const nextOffered = outcome.changed ? [] : offeredNext;
-  const language = languageOf(line.voice);
+  const voice = aloud(line, romanUrdu);
+  const language = languageOf(voice);
   const finished = outcome.ok && (outcome.finished === true || (instead && outcome.changed));
   return {
     heard: strayUrdu(reply.heard || (said ?? '')),
-    reply: { text: strayUrdu(line.text), voice: language === 'en' ? line.voice : await script(line.voice, line.text), language },
+    reply: { text: strayUrdu(line.text), voice: language === 'en' ? voice : await script(voice, line.text), language },
     action: {
       type: action.type,
       ok: outcome.ok,

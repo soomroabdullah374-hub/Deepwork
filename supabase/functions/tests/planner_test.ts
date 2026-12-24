@@ -134,3 +134,13 @@ Deno.test('of the two days they name, one is where it is now: the right session 
   const klass = await planned('kal ki class Friday 3 baje kar do', move({ commitment_id: 'c1', from_date: '2026-10-29' }, '2026-10-30T15:00'), move({ commitment_id: 'c1', from_date: '2026-10-26' }, '2026-10-30T15:00'));
   assertEquals([klass.asked.length, klass.plan.actions[0].from_date], [2, '2026-10-26']);
 });
+
+Deno.test('an English reply is read out in English', async () => {
+  const say = (reply_language: string, reply_text: string, reply_tts: string) => ({ ...mum(['Thu']), reply_language, reply_text, reply_tts });
+  const voice = async (answer: object) => (await planned('x', answer)).plan.reply_tts;
+  assertEquals(await voice(say('en', 'Every Thursday at 6 pm.', 'ہر جمعرات شام چھ بجے۔')), 'Every Thursday at 6 pm.');
+  assertEquals(await voice(say('en', 'Every Thursday at 6 pm.', 'Every Thursday at six.')), 'Every Thursday at six.');
+  // here the language was the slip
+  const { plan } = await planned('x', say('en', 'Har jumeraat shaam 6 baje.', 'ہر جمعرات شام چھ بجے۔'));
+  assertEquals([plan.reply_language, plan.reply_tts], ['ur-Latn', 'ہر جمعرات شام چھ بجے۔']);
+});

@@ -413,6 +413,11 @@ Deno.test('an Urdu reply in English letters is written again for the voice', asy
   assertEquals((await turn('Ji.', 'جی۔')).reply.voice, 'جی۔');
   assertEquals((await turn('Okay, done.', 'Okay, done.')).reply, { text: 'Okay, done.', voice: 'Okay, done.', language: 'en' });
   assertEquals(asked, ['Theek hai.']);
+  // the other way round, on a phone in English: an English line that would be read out in Urdu
+  state.profile.language = 'en';
+  const later = 'Hey, no worries. Want to push it a bit later?';
+  assertEquals((await turn(later, 'ہیے، کوئی بات نہیں۔ کیا آپ اسے تھوڑا سا بعد میں کرنا چاہیں گے؟')).reply, { text: later, voice: later, language: 'en' });
+  assertEquals((await turn('Shukriya, Allah Hafiz!', 'شکریہ، اللہ حافظ!')).reply.voice, 'شکریہ، اللہ حافظ!');
 });
 
 Deno.test('asked for the plan, the app gets the day to read out', async () => {
