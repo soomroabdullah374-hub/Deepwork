@@ -1663,6 +1663,34 @@ def dictate() -> None:
     check(shows('^Undone'), 'undo')
 
 
+@part('A call in Roman Urdu: “das minute baad karunga”', 'voice')
+def talk_urdu() -> None:
+    item = book('Read a chapter', 230, lead=0, call=1)
+    p.open('deepwork://settings')
+    p.press('Roman Urdu')
+    check(until(lambda: any('ka waqt ho gaya' in a['title'] for a in item.alarms()), 20), 'the phone tells it in Roman Urdu from now on')
+    on_time(item.hear('call', 'rang', item.start - 60), item.start - 60, 'the call')
+    p.tap('Uthayein', timeout=12)
+    p.wait('Call khatam', timeout=45)
+    listening = p.wait(re.compile('^(Boliye…|Neeche ke button se batayein)'), timeout=60)
+    check('Boliye' in str(listening), f'it listens after it has spoken: {listening}')
+    p.shot('talk-urdu-listening')
+    since = p.now()
+    speak('call_later_ur.m4a')
+    heard = until(lambda: p.find(re.compile('^Aap: ')), 45)
+    check(heard and 'baad' in str(heard), f'it understood the voice and writes it in Roman letters: {heard or p.words(300)}')
+    p.shot('talk-urdu-heard')
+    check(shows('thori der baad', 20), f'and saved it: {p.words(400)}')
+    call_over(60)
+    say(f'the call was over {p.now() - since:.0f} s after the first word')
+    moved = item.start + 600
+    check(until(lambda: item.planned().get('start') == moved, 20), f'the phone is set for {hm(moved)}: {({k: hm(at) for k, at in item.planned().items()})}')
+    p.open('deepwork://settings')
+    p.press('English')
+    time.sleep(2)
+    remove(item)
+
+
 def waiting() -> list:
     """Changes the app keeps because the server has not got them yet."""
     return p.saved('outbox') or []

@@ -37,6 +37,8 @@ export interface CallCase {
   offered?: string[];
   said: string;
   want: Wanted;
+  /** Answering the question itself is right as well. */
+  orSays?: true;
 }
 
 const agent = (text: string): CallLine => ({ who: 'agent', text });
@@ -65,7 +67,7 @@ export const CALL_CASES: CallCase[] = [
     n: 11, urdu: true, about: { note: 'Ammi ko phone karna', at: '2026-10-25T17:30' }, said: 'ابھی میٹنگ میں ہوں، آدھے گھنٹے بعد یاد دلا دینا', want: { type: 'remind', date: '2026-10-25', time: '17:45' },
     history: [agent('Assalam-o-alaikum Tester! Yaad dilana tha: Ammi ko phone karna, shaam 5:30 baje.')],
   },
-  { n: 12, about: 'day', history: DAY, said: 'Do I have anything on Wednesday evening?', want: { type: 'plan', date: '2026-10-28' } },
+  { n: 12, about: 'day', history: DAY, said: 'Do I have anything on Wednesday evening?', want: { type: 'plan', date: '2026-10-28' }, orSays: true },
 ];
 
 /** The call of a case: what it is about, and what can be named by number. */
@@ -87,6 +89,7 @@ export function carriedOut(c: CallCase, reply: CallReply): CallAction {
 
 export function scoreCall(c: CallCase, a: CallAction): boolean {
   const { want } = c;
+  if (a.type === 'none' && c.orSays) return true;
   if (a.type !== want.type) return false;
   // "in 30 minutes", or at that time today
   const local = (at: Date) => new Date(at.getTime() + 5 * 3_600_000).toISOString();

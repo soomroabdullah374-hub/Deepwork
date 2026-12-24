@@ -15,7 +15,7 @@ Deno.test('the right answer passes every case of the call exam, and nothing else
     assert(item !== 0, `${c.n}: there is no ${on}`);
     const right = { ...want, item, title: named ? 'It' : null };
     assert(scoreCall(c, carriedOut(c, reply(right))), `${c.n}: ${c.said}`);
-    if (want.type !== 'none') assert(!scoreCall(c, carriedOut(c, reply({ type: 'none' }))), `${c.n}: nothing done`);
+    if (want.type !== 'none' && !c.orSays) assert(!scoreCall(c, carriedOut(c, reply({ type: 'none' }))), `${c.n}: nothing done`);
     if (want.time) assert(!scoreCall(c, carriedOut(c, reply({ ...right, time: '05:00', minutes: null }))), `${c.n}: another time`);
     // a time that was just offered brings its own day
     if (want.date && !c.offered) assert(!scoreCall(c, carriedOut(c, reply({ ...right, date: '2026-10-31' }))), `${c.n}: another day`);
