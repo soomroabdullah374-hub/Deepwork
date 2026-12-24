@@ -68,9 +68,10 @@ const result = (said: string, call: Call = {}): Result => {
 };
 
 const all = (call: Call, table: Record<string, string[]>) => {
-  for (const [expected, phrases] of Object.entries(table)) {
-    for (const said of phrases) assertEquals(result(said, call), expected === 'model' ? null : expected, `"${said}"`);
-  }
+  const wrong = Object.entries(table).flatMap(([expected, phrases]) =>
+    phrases.map((said) => [said, result(said, call) ?? 'model', expected]).filter(([, got]) => got !== expected).map(([said, got]) => `"${said}": ${got}, not ${expected}`)
+  );
+  assertEquals(wrong, []);
 };
 
 Deno.test('a session: start, later, not today and done are understood by themselves, in English', () => {
@@ -124,6 +125,76 @@ Deno.test('a session: the same in Urdu script, which is how a call writes down U
     'plan 10-26 goes on': ['کل کا شیڈول بتا دو', 'کل کیا ہے', 'کل کا پلان؟'],
     'none goes on': ['بعد میں', 'بعد میں شروع کریں گے', 'تھوڑی دیر بعد', 'ایک منٹ', 'ایک منٹ رکو'],
   });
+});
+
+Deno.test('asked politely, or said in a whole sentence, it is the same answer', () => {
+  all({}, {
+    'snooze 10 ends': ['Can we do it ten minutes later?', 'Can we do it 10 minutes later?', 'Could we make it 10 minutes later?', 'Can I start ten minutes later?', 'Can we do this ten minutes later?',
+      'Shall we do it ten minutes later?', 'Can you give me ten minutes?', 'I will do it after 10 minutes', 'Start it after ten minutes', 'Can we start after 10 minutes?', "I'll start after ten minutes",
+      "I'll do it ten minutes later", 'I want to start 10 minutes later', 'Push it by 10 minutes', 'Push it back 10 minutes', 'Can we push it back by ten minutes?', 'Delay it by 10 minutes',
+      'Can you delay it by ten minutes?', 'Postpone it by 10 minutes', "Sorry, I'm busy, 10 minutes later"],
+    'none goes on': ['Can we do it later?', 'Can I start a bit later?', 'I want to do it later', "Maybe I'll do it later", 'Shall we do it later?', "I'm busy", "I'm busy now", 'I am busy right now', "Sorry, I'm busy right now", "I don't have time now", 'I have no time'],
+    'skip ends': ['Can we skip it today?', 'Can I skip it?', 'Can we leave it for today?', "I'll skip it today", "I don't want to do it today", "I don't have time today", 'I have no time today', 'Sorry, not today'],
+    'none ends': ["Yes, let's do it", "Okay, let's do it", "I'll start on time", 'Yes, I will do it'],
+    model: ['Can we do it tomorrow?', 'Can we do it at 8?', 'Can we do it ten minutes earlier?', 'Can we make it ten minutes?', 'Can we do it for ten minutes?', 'Can we do it?', 'Can we do it in ten minutes?', 'Move it by 10 minutes',
+      'Shall we start?', 'Shall we leave it for today?', 'Shall we skip it?', "I can't do it later", "I won't skip it", 'I will not skip it today', "I don't want to skip it today", 'Should we do it ten minutes later?', 'Why ten minutes later?',
+      "I'm busy tomorrow", "I'm busy until 8", 'Am I busy?', 'I have time today', "I'm not busy", 'Sorry?', 'I start in ten minutes?', 'It starts in ten minutes', 'It is ten minutes late', 'Do I have time?', "Don't push it by ten minutes",
+      'I will be late', "I'll do it tomorrow", "I'll do the dishes", "I don't want to", "I don't want to do it", 'Can you tell me why?', 'I will call you later', 'Can he do it ten minutes later?'],
+  });
+  all({ urdu: true }, {
+    'snooze 10 ends': ['Main das minute baad karunga', 'Main 10 minute baad shuru karunga', 'میں دس منٹ بعد کروں گا', 'میں دس منٹ بعد شروع کروں گا', 'Hum das minute baad karenge', 'Das minute baad kar lete hain', 'دس منٹ بعد کر لیتے ہیں',
+      'Kya hum das minute baad kar sakte hain?', 'کیا ہم دس منٹ بعد کر سکتے ہیں؟', 'دس منٹ بعد کر سکتے ہیں؟', 'کیا دس منٹ بعد ہو سکتا ہے؟', 'Das minute baad kar lein?', 'دس منٹ بعد کر لیں؟', 'Das minute baad kar dena', 'دس منٹ بعد کر دینا',
+      'Das minute ruk jao', 'دس منٹ رک جاؤ', 'دس منٹ رک جائیں', 'دس منٹ آگے کر دو', '10 minute aage kar do', 'Das minute late kar do', 'دس منٹ لیٹ کر دو', 'Main das minute baad start karta hoon',
+      // "baad", as it comes over a phone line
+      'دس منٹ بات کروں گا', 'das minute baat karunga'],
+    'none goes on': ['Main baad mein karunga', 'میں بعد میں کروں گا', 'Main thori der mein karta hoon', 'میں تھوڑی دیر میں کرتا ہوں', 'Baad mein kar leta hoon', 'بعد میں کر لیں گے', 'Kya baad mein kar sakte hain?', 'کیا ہم بعد میں کر سکتے ہیں؟',
+      'Main busy hoon', 'Abhi busy hoon', 'میں ابھی مصروف ہوں', 'Abhi masroof hoon', 'Abhi time nahi hai', 'ابھی وقت نہیں ہے', 'Mera mood nahi hai', 'ایک منٹ رک جاؤ', 'Ruk jao'],
+    'skip ends': ['Aaj mood nahi hai', 'آج موڈ نہیں ہے', 'Aaj mera mood nahi hai', 'Aaj time nahi hai', 'آج ٹائم نہیں ہے', 'آج میرے پاس وقت نہیں ہے', 'Aaj rehne dete hain', 'آج رہنے دیتے ہیں', 'Kya aaj skip kar sakte hain?', 'Skip kar dete hain'],
+    'done ends': ['Main kar chuka hoon', 'میں کر چکا ہوں', 'Hum kar chuke hain'],
+    model: ['Kya das minute baad shuru hai?', 'کیا دس منٹ بعد شروع ہے؟', 'Das minute baad?', 'دس منٹ بعد؟', 'Aaj rehne dein?', 'آج رہنے دیں؟', 'Kya aaj rehne dein?', 'Main das minute mein karunga', 'Main das minute baat nahi karunga', 'Das minute pehle kar lete hain',
+      'Kal das minute baad karunga', 'Main kal karunga', 'Main kal busy hoon', 'Main aath baje karunga', 'Main baad mein call karunga', 'Kya main busy hoon?', 'Time kya hai?', 'Aaj time hai', 'Mood hai', 'Main das minute baad gym jaunga', 'Ek baat karni hai', 'ایک بات کرنی ہے',
+      'Das minute baat karni hai', 'Main ruk jaunga', 'aage kar do', 'Kal mood nahi hai', 'Das minute baad nahi kar sakta', 'Baad mein nahi', 'Baad mein nahi karunga', 'Das minute late hoon', 'Aage kya hai?'],
+  });
+  // it has begun, or is about to: "in ten minutes" can mean nothing else
+  const due = { now: new Date('2026-10-25T13:01:00Z'), opening: 'Hello, this is DeepWork. It is time for your session labs, for 1 hour. Shall we start?' };
+  all(due, {
+    'snooze 10 ends': ['Can we do it in ten minutes?', 'Can we start in ten minutes?', "I'll start in ten minutes", "I'll do it in 10 minutes", "I'll be ready in ten minutes", 'Shall we do it in 10 minutes?', 'Start it in ten minutes'],
+    'start ends': ["Yes, let's do it", "Okay, let's do it"],
+    model: ['Shall we start?', 'It is in ten minutes', 'Will it start in ten minutes?'],
+  });
+  all({ ...due, urdu: true, opening: 'Aap ka session labs shuru karne ka waqt ho gaya hai. Shuru karein?' }, {
+    'snooze 10 ends': ['Main das minute mein shuru karta hoon', 'میں دس منٹ میں شروع کرتا ہوں', 'Das minute mein karta hoon', 'Main das minute mein karunga'],
+    model: ['Shuru karein?', 'شروع کریں؟'],
+  });
+  // a class doesn't move because you are late or busy
+  all({ kind: 'class' }, {
+    'skip ends': ["I'm not going today", 'I am not coming today', "I don't have time today"],
+    'none ends': ["I'm here", "I'm already there", 'I have arrived'],
+    model: ["I'm busy", 'Can we do it ten minutes later?', 'I will be ten minutes late', "I'm not going tomorrow", 'Where am I going today?'],
+  });
+  all({ kind: 'class', urdu: true }, {
+    'none ends': ['Theek hai main jata hoon', 'ٹھیک ہے میں جاتا ہوں', 'Main pohanch gaya hoon', 'میں پہنچ گیا ہوں'],
+    'skip ends': ['Aaj time nahi hai'],
+    model: ['Main busy hoon', 'Main nahi jata', 'Main das minute baad jaunga', 'Kya main jata hoon?'],
+  });
+  all({ kind: 'note' }, {
+    'done ends': ["I'll take it now", "I'll do it now", "I'm taking it now", "I'm doing it right now"],
+    'none ends': ['No need', 'Not needed', 'Okay, I will do it'],
+    'snooze 10 ends': ['Call me back in ten minutes', 'Can you remind me again in ten minutes?', 'Could you call me back in 10 minutes?'],
+    'move 10-25 17:30 ends': ['Can you remind me later?', 'Could you call me back later?', 'Call me back', "I'm busy right now"],
+    model: ["I'll take it tomorrow", "I'll take it at 7", "I won't take it", 'Can you remind me tomorrow?', 'Do I need it?', 'What do I need?', 'I need it', 'Shall I take it now?', 'Should I do it now?'],
+  });
+  all({ kind: 'note', urdu: true }, {
+    'snooze 10 ends': ['دس منٹ بعد دوبارہ یاد دلا سکتے ہیں؟', 'کیا دس منٹ بعد دوبارہ کال کر سکتے ہیں؟', 'دس منٹ بعد پھر بتانا', 'Das minute baad yaad dila dena', 'Main das minute baad karunga', 'میں دس منٹ بعد کھاؤں گا', 'دس منٹ بات یاد دلانا'],
+    'none ends': ['Zaroorat nahi', 'ضرورت نہیں ہے', 'Ab zaroorat nahi hai'],
+    'move 10-25 17:30 ends': ['Main baad mein karunga', 'میں بعد میں کروں گا', 'Abhi busy hoon', 'Baad mein kha loon ga'],
+    model: ['Kya das minute baad hai?', 'Das minute baad kya hai?', 'Zaroorat hai', 'Main nahi karunga', 'Kal baad mein karunga'],
+  });
+  all({ kind: 'day' }, { 'none ends': ['Looks good', 'Sounds good', 'That sounds great, thanks', 'No changes', 'No need'], model: ["I'm busy", 'It looks bad', 'Can we do it later?', "I don't have time today"] });
+  all({ kind: 'day', urdu: true }, { 'none ends': ['بس اتنا ہی کافی ہے', 'کافی ہے', 'Kafi hai', 'Zaroorat nahi'], model: ['Kafi kaam hai', 'Aaj time nahi hai'] });
+  // it moves by what was heard, and the screen shows the word that was meant
+  assertEquals(answer('دس منٹ بات کروں گا', { urdu: true })!.heard, '10 minute baad karoon ga');
+  assertEquals(answer("I'm busy now")!.reply, 'Okay. How many minutes later? Or shall we leave it for today?');
 });
 
 Deno.test('anything that says more, or something else, is for the model', () => {

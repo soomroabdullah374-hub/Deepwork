@@ -78,7 +78,7 @@ function lexicon(lines: string): Map<string, string> {
 
 // English, and what both languages use.
 const COMMON = lexicon(`
-  -: please pls plz then just actually well um uh umm uhh hmm پلیز
+  -: please pls plz then just actually well um uh umm uhh hmm sorry پلیز سوری
   yes: yeah yep yup yess یس
   sure: definitely absolutely شیور
   course:
@@ -118,6 +118,10 @@ const COMMON = lexicon(`
   quarter:
   more:
   later: لیٹر
+  late: لیٹ
+  back:
+  delay: postpone
+  busy: بزی
   maybe:
   little:
   bit:
@@ -151,10 +155,11 @@ const COMMON = lexicon(`
   can not: cant cannot
   can:
   could:
+  shall:
   would:
   will:
   want:
-  need:
+  need: needed
   wait:
   hold:
   make:
@@ -177,12 +182,15 @@ const COMMON = lexicon(`
   as:
   already:
   did:
+  doing:
   done: ڈن
   finished:
   completed:
   complete:
   have:
   had:
+  take:
+  taking:
   took:
   taken:
   ate:
@@ -190,12 +198,17 @@ const COMMON = lexicon(`
   called:
   sent:
   paid:
-  time:
+  time: ٹائم
+  mood: موڈ
   nothing:
   else:
   all:
   everything:
-  change:
+  change: changes
+  looks:
+  sounds:
+  arrived: reached
+  here:
   thanks: تھینکس
   thank: تھینک
   very:
@@ -265,6 +278,12 @@ const URDU = lexicon(`
   chalo: chalein chalen chalain chaliye چلو چلیں چلیے چلئے
   bas: bus بس
   zaroor: zarur ضرور
+  zaroorat: zarurat ضرورت
+  koi: کوئی
+  kafi: kaafi کافی
+  masroof: masruf مصروف
+  waqt: وقت
+  paas: پاس
   bilkul: بالکل بلکل
   tayyar: tayar tayyaar tyar taiyar taiyaar تیار
   abhi: abi ابھی
@@ -328,12 +347,16 @@ const URDU = lexicon(`
   di: دی
   leta: لیتا
   leti: لیتی
+  lete: لیتے
+  loon: lun لوں
+  dete: deta deti دیتے دیتا دیتی
   lo: لو
   lein: len lijiye لیں لیجیے
   rehne: rehnay rahne rahnay رہنے
   chhor: chhod chor chod choro chhoro چھوڑ چھوڑو چھوڑیں
   sakta: سکتا
   sakti: سکتی
+  sakte: سکتے
   sakoon: sakun سکوں
   sake: سکے
   ja: جا
@@ -341,8 +364,14 @@ const URDU = lexicon(`
   jaoon: jaun جاؤں
   jaoon ga: jaunga jaoonga jaonga جاؤنگا
   jaoon gi: jaungi jaoongi jaongi جاؤنگی
+  jao: jaen jaein jayen jayein جاؤ جاو جائیں
+  jata: جاتا
+  jati: جاتی
   nikal: نکل
-  baad: baadh بعد
+  pohanch: pahunch pohnch pahonch پہنچ
+  baad: baadh بعد باد
+  baat: بات
+  aage: agay aagay آگے اگے
   aur: اور
   mazeed: mazid مزید
   ruko: ruk ruken rukein رکو رکیں رک
@@ -362,6 +391,7 @@ const URDU = lexicon(`
   bhej: بھیج
   khata: کھاتا
   khati: کھاتی
+  khaoon: khaun کھاؤں
   peeta: پیتا
   peeti: پیتی
   parh: پڑھ
@@ -391,6 +421,7 @@ const URDU = lexicon(`
   aa: آ
   kya: kia کیا
   bata: بتا
+  batana: بتانا
   batao: btao batain bataen bataein batayen batayein bataiye بتاؤ بتاو بتائیں بتائیے بتایئے
   suna: سنا
   sunao: sunaen sunaein sunayen sunayein sunaiye سناؤ سناو سنائیں سنائیے
@@ -443,7 +474,9 @@ function read(said: string, about: string): Words | null {
     if (common === undefined && URDU.has(w)) urdu = true;
     if (word) out.push(word);
   }
-  return out.length ? { text: out.join(' '), urdu } : null;
+  // over a phone line "baad" (after) often comes in as "baat" (a talk): "das minute baat karunga"
+  const text = out.join(' ').replace(/\b(minute|ghante) baat(?= (?:phir|dobara|call|yaad|karoon|karein|karte|karta|karti|kar)(?: |$)|$)/, '$1 baad');
+  return text ? { text, urdu } : null;
 }
 
 /** "10m" for ten minutes, "an hour" and "aadhe ghante" included. */
@@ -462,23 +495,31 @@ const withMinutes = (text: string): string =>
 
 // ───────────────────────── short answers: "haan", "theek hai", "nahi bas", "shukriya"
 
-type Kind = 'bye' | 'no' | 'not yet' | 'never' | 'enough' | 'leave' | 'ok' | 'yes' | 'going' | 'again' | 'later' | 'wait' | 'thanks' | 'hello';
-const DO = '(?:kar|karo|karein|karte|karta|karti|karna|karoon|do|dein|lo|lein|hai|hain|hoon|ga|gi|ge|raha|rahi)';
+type Kind = 'bye' | 'no' | 'not yet' | 'busy' | 'never' | 'enough' | 'leave' | 'ok' | 'yes' | 'going' | 'again' | 'later' | 'wait' | 'thanks' | 'hello';
+const DOING = 'kar|karo|karein|karte|karta|karti|karna|karoon|do|dein|lo|lein|hai|hain|hoon|ga|gi|ge|raha|rahi';
+const DO = `(?:${DOING})`;
+/** "… kar lete hain", "… kar sakte hain", "… kar dena" as well. */
+const LET = `(?:${DOING}|lete|leta|leti|loon|dete|dena|sakte|sakta|sakti)`;
 
 // tried in this order, so "good bye" is no "good" and "bilkul theek" no "bilkul"
 const PHRASES: [Kind, RegExp][] = [
   ['bye', /^(?:bye(?: bye)?|good ?bye|(?:allah|khuda) hafiz)(?= |$)/],
-  ['enough', /^(?:nothing(?: else)?(?: to change)?|no more|no change|that is (?:all|it)|(?:aur )?kuch (?:aur )?nahi(?: badalna)?(?: hai)?|bas(?: (?:yehi|itna)(?: hi)?)?|yehi|leave it as it is)(?= |$)/],
-  ['leave', new RegExp(`^(?:(?:leave|forget) it|(?:(?:isay|is|ko|ab|yeh) )*(?:rehne|chhor)(?: ${DO})+)(?= |$)`)],
+  ['enough', /^(?:nothing(?: else)?(?: to change)?|no more|no change|that is (?:all|it)|(?:(?:bas|yehi|itna|hi) )*kafi(?: hai)?|(?:aur )?kuch (?:aur )?nahi(?: badalna)?(?: hai)?|bas(?: (?:yehi|itna)(?: hi)?)?|yehi|leave it as it is)(?= |$)/],
+  ['leave', new RegExp(`^(?:(?:leave|forget) it|(?:(?:isay|is|ko|ab|yeh) )*(?:rehne|chhor)(?: ${LET})+)(?= |$)`)],
   ['never', /^(?:(?:do not|dont|never) (?:call|remind) me(?: again)?|(?:(?:ab|phir|dobara|mujhe|se) )*(?:call|yaad) (?:mat|nahi) (?:karna|karo|karein|dilana|dilao))(?= |$)/],
   ['not yet', /^(?:(?:i am )?not ready(?: yet)?|not (?:now|yet)|(?:mein )?abhi (?:mein )?(?:tayyar )?nahi(?: tayyar)?(?: hoon)?|(?:mein )?tayyar nahi(?: hoon)?)(?= |$)/],
-  ['no', /^(?:nahi|no)(?= |$)/],
-  ['wait', /^(?:(?:wait|hold on)(?: (?:for )?(?:a|1)(?: (?:minute|moment|second|bit))?)?|(?:give me )?(?:a|1) (?:minute|moment|second)|[12] minute(?: (?:ruko|do|dein))?|ruko(?: [12] minute)?)(?= |$)/],
-  ['going', /^(?:(?:i am|we are) (?:going|coming|leaving|there|on (?:my|the|our) way)|(?:i|we) will (?:go|come|be there)|(?:mein |hum )?(?:ja|aa|nikal) (?:raha|rahi|rahe) (?:hoon|hain))(?: now)?(?= |$)/],
-  ['ok', /^(?:got it|cool|nice|(?:(?:that|it|this|everything) is |i am )?(?:ok|all good|good|great|fine|perfect|alright|all right)|(?:sab |bilkul |bohat )?(?:theek|sahi|acha|khoob)(?: hai)?|chalo|inshallah)(?= |$)/],
-  ['yes', /^(?:yes|haan|ji|sure|of course|zaroor|bilkul|go ahead|do it|kar (?:do|dein|lo|lein)|(?:i am |mein )?(?:ready|tayyar)(?: (?:hoon|now))?)(?= |$)/],
-  ['again', new RegExp(`^(?:(?:call|remind) me(?: again)?(?: later)?|(?:mujhe )?(?:(?:baad mein|phir|dobara)(?: se)? )*(?:yaad|call)(?: (?:dilana|dila|dilao|dena|${DO}))+)(?= |$)`)],
-  ['later', new RegExp(`^(?:(?:(?:maybe|a|little|bit|do it|i will (?:do|start) it|(?:lets )?start(?: it)?) )*later|(?:thori der (?:baad|mein|se)|baad mein)(?: (?:shuru|start|${DO}))*)(?= |$)`)],
+  ['busy', /^(?:(?:i am )?busy(?: (?:right )?now)?|(?:i (?:have no|dont have|do not have)|no) time(?: (?:right )?now)?|(?:(?:mein|hum|abhi|bohat) )*(?:busy|masroof) (?:hoon|hain)|(?:(?:abhi|mera|mere|paas|mein) )*(?:mood|time|waqt) nahi(?: hai)?)(?= |$)/],
+  ['no', /^(?:(?:(?:ab|is|ki|koi) )*zaroorat nahi(?: hai)?|nahi|no(?: need)?|not need)(?= |$)/],
+  ['wait', /^(?:(?:wait|hold on)(?: (?:for )?(?:a|1)(?: (?:minute|moment|second|bit))?)?|(?:give me )?(?:a|1) (?:minute|moment|second)|[12] minute(?: (?:ruko(?: jao)?|do|dein))?|ruko(?: jao)?(?: [12] minute)?)(?= |$)/],
+  ['going', /^(?:(?:i am|we are) (?:going|coming|leaving|(?:already )?(?:there|here)|on (?:my|the|our) way)|i (?:have )?arrived|(?:i|we) will (?:go|come|be there)|(?:mein |hum )?(?:(?:ja|aa|nikal) (?:raha|rahi|rahe)|pohanch (?:gaya|gayi|gaye)|jata|jati) (?:hoon|hain))(?: now)?(?= |$)/],
+  ['ok', /^(?:got it|cool|nice|(?:(?:that|it|this|everything) is |i am |(?:(?:that|it) )?(?:looks|sounds) )?(?:ok|all good|good|great|fine|perfect|alright|all right)|(?:sab |bilkul |bohat )?(?:theek|sahi|acha|khoob)(?: hai)?|chalo|inshallah)(?= |$)/],
+  ['yes', /^(?:yes|haan|ji|sure|of course|zaroor|bilkul|go ahead|(?:lets )?do it|kar (?:do|dein|lo|lein)|(?:i am |mein )?(?:ready|tayyar)(?: (?:hoon|now))?)(?= |$)/],
+  ['again', new RegExp(`^(?:(?:(?:can|could|will|would) you )?(?:call|remind) me(?: back)?(?: again)?(?: later)?|(?:mujhe )?(?:(?:baad mein|phir|dobara)(?: se)? )*(?:yaad|call)(?: (?:dilana|dila|dilao|dena|${DO}))+)(?= |$)`)],
+  ['later', new RegExp(
+    '^(?:(?:(?:maybe|a|little|bit) )*(?:(?:(?:can|could) (?:i|we|you)|shall we|(?:i|we) (?:will|can|want to)|lets) )?(?:(?:do|start)(?: it)? )?(?:(?:maybe|a|little|bit) )*later|' +
+      `(?:(?:kya|mein|hum|isay|yeh|ab|abhi) )*(?:thori der (?:baad|mein|se)|baad mein)(?: (?:shuru|start|kha|khaoon|${LET}))*)(?= |$)`,
+  )],
+  ['ok', /^(?:i|we) will (?:(?:do|start) it|start|be ready)(?: on time)?(?= |$)/],
   ['thanks', /^(?:(?:bohat )?(?:shukriya|meherbani)|thanks(?: a lot)?|thank you(?: (?:very|so) much)?)(?= |$)/],
   ['hello', /^(?:hello|hi|hey|(?:can|do) you hear me|(?:meri )?awaaz aa rahi hai|(?:(?:walaikum|assalam|salam|alaikum|o) ?)+|test|1 2 3(?: 4(?: 5)?)?)(?= |$)/],
 ];
@@ -503,7 +544,8 @@ function takeApart(text: string): { requests: Taken[]; short: Set<Kind> | null }
     }
     const phrase = PHRASES.map(([kind, form]) => ({ kind, found: form.exec(rest)?.[0] })).find((p) => p.found);
     const found = phrase?.found ?? JOINS.exec(rest)?.[0];
-    if (!found) return { requests, short: null };
+    // "baad mein nahi" is "not later"
+    if (!found || (phrase?.kind === 'no' && before.has('later'))) return { requests, short: null };
     if (phrase) before = new Set([...before, phrase.kind]);
     rest = rest.slice(found.length).trimStart();
   }
@@ -515,43 +557,60 @@ function takeApart(text: string): { requests: Taken[]; short: Set<Kind> | null }
 // (a word may stand only once in a group that repeats: else every repeat doubles the search)
 const IT = '(?:it|the|my|this|session|isay|is|ko|yeh|ab|abhi|now|right|away)';
 
+/** "Can we …?", "I want to …", "I will …": the same said as a wish. */
+const WISH = /^(?:(?:can|could|will|would) (?:i|we|you)|(?:i|we) (?:will|can|want to)|lets) /;
+/** Also how the phone itself asks ("shall we start?"): only for what it never says. */
+const SHALL_WE = /^shall we /;
+/** "Kya hum … kar sakte hain?" */
+const CAN_WE = /^kya (?:(?:hum|mein) )?(?=.* sakt[aei](?: |$))/;
+
 const START = [
   new RegExp(`^(?:(?:lets|i|i will|i am|i want to|we|we can|you can|i can|can you|can we) )?(?:start|begin)(?: ${IT})*$`),
   /^lets go$/,
-  new RegExp(`^(?:(?:${IT}|mein|hum) )*(?:shuru|start)(?: (?:${DO}|${IT}))*$`),
+  /^(?:(?:lets|i will|i can|we can|can i|can we) )?do it (?:now|right now|right away)$/,
+  new RegExp(`^(?:(?:${IT}|mein|hum) )*(?:shuru|start)(?: (?:${LET}|${IT}))*$`),
 ];
 const LATER = [
-  /^(?:(?:(?:can|could|will|would) you )?(?:make it|give me|snooze(?: it)?|(?:i will |lets )?start(?: it)?|(?:lets )?do it|move it|push it|i need|need|wait|it is)(?: (?:for|in|by))? )?(?:after )?(\d+)m (?:more|later|from now)$/,
+  /^(?:(?:make it|give me|snooze(?: it)?|start(?: (?:it|this))?|do (?:it|this|that)|move it|push it(?: back)?|delay it|i need|need|wait|it is)(?: (?:for|in|by))? )?(?:after )?(\d+)m (?:later|from now)$/,
+  /^(?:(?:give me|snooze(?: it)?|push it(?: back)?|delay it|i need|need|wait)(?: (?:for|by))? )?(\d+)m more$/,
+  /^(?:do|start|begin)(?: (?:it|this|that))? after (\d+)m$/,
+  /^(?:push|delay)(?: (?:it|this|that))?(?: back)?(?: by)? (\d+)m$/,
   /^snooze(?: it)?(?: (?:for|by))?(?: (\d+)m)?$/,
-  new RegExp(`^(?:(?:${IT}|phir|aur|mazeed) )*(\\d+)m (?:ke )?(?:baad|aur|mazeed)(?: (?:shuru|start|${DO}|${IT}))*$`),
+  new RegExp(`^(?!.* (?:shuru|start) hai$)(?:(?:${IT}|phir|aur|mazeed|mein|hum) )*(\\d+)m (?:ke )?(?:baad|aur|mazeed)(?: (?:shuru|start|${LET}|${IT}))*$`),
+  /^(\d+)m (?:ke )?baad ho sakt[aei](?: (?:hai|hain))?$/,
+  /^(?:(?:isay|is|ko|yeh|thing|session) )*(\d+)m (?:aage|late) kar (?:do|dein|dena)$/,
   /^(?:(?:after|another|wait(?: for)?|give me|can i have|i need|need) )?(\d+)m(?: more)?$/,
-  /^(?:(?:mujhe|abhi|aur|mazeed) )*(\d+)m(?: (?:aur|mazeed))? (?:ruko|(?:de )?(?:do|dein))$/,
+  /^(?:(?:mujhe|abhi|aur|mazeed) )*(\d+)m(?: (?:aur|mazeed))? (?:ruko(?: jao)?|(?:de )?(?:do|dein))$/,
 ];
 // from now on: the same as "later" once it is due
-const FROM_NOW = [/^(?:(?:lets )?start(?: it)? )?in (\d+)m$/, new RegExp(`^(\\d+)m (?:mein|me)(?: (?:shuru|start|${DO}))*$`)];
+const FROM_NOW = [/^(?:(?:do|start|begin)(?: (?:it|this|that))? |be ready )?in (\d+)m$/, new RegExp(`^(?:(?:mein|hum|abhi) )*(\\d+)m mein(?: (?:shuru|start|${LET}))*$`)];
 /** Around "10m" in "remind me about the medicine again in 10 minutes", "das minute baad phir call karna". */
 const REMIND = new Set(
   ('can could will would you call remind me mujhe again dobara phir se yaad dilana dila dilao dena karna kar karo karein do dein about for the my it this that thing ' +
-    'later more from now in after baad mein ke ka ki ko aur bata batao medicine dawa dawaiyan yes hai').split(' '),
+    'later more from now in after baad mein ke ka ki ko aur bata batao medicine dawa dawaiyan yes hai ' +
+    'back take batana hum karoon karein karte karta karti kha khaoon le loon leta leti lete ga gi ge sakte sakta sakti hain hoon').split(' '),
 );
 const NOT_TODAY = [
   /^(?:not (?:today|this time)|leave it(?: for)? today|(?:i|we) can not(?: (?:do|start|make|go|come))?(?: it)? today)$/,
+  /^(?:(?:i|we) (?:dont|do not) want to(?: (?:do|start)(?: it)?)?|(?:i (?:have no|dont have|do not have)|no) time) today$/,
+  /^(?=(?:.* )?aaj )(?:(?:aaj|mera|mere|paas) )*(?:mood|time|waqt) nahi(?: hai)?$/,
   /^(?:skip|cancel)(?: (?:it|this|that|the|session|thing|today|for|now))*$/,
-  new RegExp(`^aaj (?:(?:ke liye|mein|hum|thing|${IT}) )*(?:nahi(?: (?:ho|ja|jana|jaoon|sakta|sakti|sakoon|sake|${DO}))*|(?:rehne|chhor|skip|cancel)(?: ${DO})*)$`),
-  new RegExp(`^(?:(?:thing|${IT}) )*(?:skip|cancel)(?: ${DO})*(?: aaj)?$`),
+  new RegExp(`^aaj (?:(?:ke liye|mein|hum|thing|${IT}) )*(?:nahi(?: (?:ho|ja|jana|jaoon|sakoon|sake|${LET}))*|(?:rehne|chhor|skip|cancel)(?: ${LET})*)$`),
+  new RegExp(`^(?:(?:thing|${IT}) )*(?:skip|cancel)(?: ${LET})*(?: aaj)?$`),
 ];
 /** About a class or an appointment. */
-const CANT_GO = [/^(?:i|we) can not (?:go|come|make it)$/, /^(?:mein )?nahi (?:(?:ja|aa) (?:sakta|sakti|sakoon ga|sakoon gi)(?: hoon)?|jaoon (?:ga|gi))$/];
+const CANT_GO = [/^(?:i|we) can not (?:go|come|make it)$/, /^(?:i am|we are) not (?:going|coming) today$/, /^(?:mein )?nahi (?:(?:ja|aa) (?:sakta|sakti|sakoon ga|sakoon gi)(?: hoon)?|jaoon (?:ga|gi))$/];
 const DID_IT = [
   /^(?:(?:i|we|have|it|is) )*already (?:did|done|finished|completed)(?: (?:it|this|that|the|my|session|thing))*$/,
   /^i (?:have )?(?:already )?(?:did|done|finished|completed) (?:it|this|that|(?:the|my) (?:session|thing))(?: already)?$/,
-  /^(?:(?:mein ne|hum ne|yeh|isay|session|thing|pehle|hi|se|ko|abhi) )*(?:khatam |mukammal )?(?:ho|kar) (?:gaya|gayi|chuka|chuki|chuke|liya|li|diya)(?: (?:hai|hoon|hain))?$/,
+  /^(?:(?:mein ne|hum ne|mein|hum|yeh|isay|session|thing|pehle|hi|se|ko|abhi) )*(?:khatam |mukammal )?(?:ho|kar) (?:gaya|gayi|chuka|chuki|chuke|liya|li|diya)(?: (?:hai|hoon|hain))?$/,
 ];
 /** About a reminder, where "done" can mean nothing else: "I took it", "main ne dawa kha li". */
 const DID_THAT = [
-  /^(?:(?:i|we|am|have|it|is|already|all) )*(?:done|did|took|taken|had|finished|completed|ate|drank|called|sent|paid)(?: (?:it|this|that|the|my|to|thing|medicine|already|now))*$/,
+  /^(?:(?:i|we|am|have|it|is|already|all) )*(?:done|did|took|taken|had|finished|completed|ate|drank|called|sent|paid)(?: (?:it|this|that|the|my|to|thing|take|medicine|already|now))*$/,
   /^(?:(?:mein ne|hum ne|mein|yeh|isay|apni|mere|meri|pehle|hi|se|ko|ki|ka|abhi|thing|call|dawa|dawaiyan|medicine) )*(?:khatam |mukammal )?(?:ho|kar|kha|pi|le|de|bhej|parh|likh) (?:gaya|gayi|gaye|chuka|chuki|chuke|liya|li|liye|diya|di|leta|leti)(?: (?:hai|hoon|hain))?$/,
   // "I'm taking it now"
+  /^i (?:will (?:do|take)|am (?:doing|taking)) (?:it|this|that|(?:(?:the|my) )?(?:thing|medicine))(?: right)? now$/,
   /^(?:(?:mein|thing|dawa|medicine) )*abhi (?:(?:thing|dawa|medicine) )*(?:khata|khati|peeta|peeti|leta|leti|karta|karti) hoon$/,
 ];
 
@@ -667,10 +726,11 @@ function request({ text, before }: Taken, { state, now, subject }: Situation, as
   const live = block && LIVE.has(block.status) ? block : null;
   if (!note && !live) return null;
   const session = live?.kind === 'session';
-  const timed = withMinutes(text);
+  const timed = withMinutes(text).replace(CAN_WE, '');
+  const wish = timed.replace(WISH, '');
   const is = (forms: RegExp[]) => forms.some((f) => f.test(timed));
 
-  if (is(NOT_TODAY)) return { say: SAY.skip, action: { type: 'skip' } };
+  if (is(NOT_TODAY) || NOT_TODAY.some((f) => f.test(wish))) return { say: SAY.skip, action: { type: 'skip' } };
   if (note) {
     if (is(DID_THAT)) return { say: SAY.done, action: { type: 'done' } };
     const words = timed.split(' ');
@@ -684,9 +744,10 @@ function request({ text, before }: Taken, { state, now, subject }: Situation, as
   }
   if (!session) return is(CANT_GO) ? { say: SAY.skip, action: { type: 'skip' } } : null;
   if (is(DID_IT)) return { say: SAY.done, action: { type: 'done' } };
-  if (is(START) && !REFUSED.some((k) => before.has(k))) return { say: SAY.start, action: { type: 'start' } };
+  if (is(START) && ![...REFUSED, 'busy' as const].some((k) => before.has(k))) return { say: SAY.start, action: { type: 'start' } };
   const due = minutesBetween(now, live!.starts_at) < 1;
-  const minutes = asked === 'later' && /^(?:after )?\d+$/.test(timed) ? Number(/\d+/.exec(timed)![0]) : minutesIn(due ? [...LATER, ...FROM_NOW] : LATER, timed);
+  const forms = due ? [...LATER, ...FROM_NOW] : LATER;
+  const minutes = asked === 'later' && /^(?:after )?\d+$/.test(timed) ? Number(/\d+/.exec(timed)![0]) : minutesIn(forms, timed) ?? minutesIn(forms, wish.replace(SHALL_WE, ''));
   return minutes !== null && minutes >= 5 && minutes <= 120 ? { say: later(minutes), action: { type: 'snooze', minutes } } : null;
 }
 
@@ -713,6 +774,7 @@ function shortAnswer(said: Set<Kind>, asks: boolean, { state, now, subject, hist
   const time = (at: string) => localTime(at, state.profile.timezone);
 
   if (has('again', 'never') && asked !== 'again') return null;
+  if (has('busy') && asked !== 'ready' && asked !== 'start' && asked !== 'again') return null;
   if (has('going') && !(asked === 'change' && !has(...REFUSED))) return null;
 
   switch (asked) {
@@ -721,7 +783,7 @@ function shortAnswer(said: Set<Kind>, asks: boolean, { state, now, subject, hist
       const { block } = subject;
       if (!block || block.kind !== 'session' || !LIVE.has(block.status)) return null;
       if (has('leave')) return { say: SAY.skip, action: { type: 'skip' } };
-      if (has('no', 'not yet', 'later')) return has('bye') ? goodbye : { say: thenAsk(OKAY, 'later'), stay: true };
+      if (has('no', 'not yet', 'later', 'busy')) return has('bye') ? goodbye : { say: thenAsk(OKAY, 'later'), stay: true };
       if (has('enough')) return null;
       if (!has('yes', 'ok')) return has('bye') ? goodbye : null;
       return asked === 'ready' && minutesBetween(now, block.starts_at) > ABOUT_TO_BEGIN
@@ -731,7 +793,7 @@ function shortAnswer(said: Set<Kind>, asks: boolean, { state, now, subject, hist
     case 'again': {
       if (subject.about !== 'note' || !subject.at) return null;
       const left = minutesBetween(now, subject.at);
-      const again = has('yes', 'not yet', 'later', 'again');
+      const again = has('yes', 'not yet', 'later', 'again', 'busy');
       if (has('no', 'enough', 'leave', 'never')) {
         if (again) return null;
         return left > 0 ? { say: noteAt(NO_CALLS, time(subject.at)) } : { say: SAY.bye, action: { type: 'skip' } };
@@ -778,6 +840,11 @@ export function strayUrdu(line: string): string {
   return URDU_SCRIPT.test(roman) ? line : roman;
 }
 
+/** "Not today?" is a question; "can I have ten more minutes?" is none, and "das minute baad kar lein?" neither. */
+const isWish = (text: string, type: CallAction['type']): boolean =>
+  /^(?:can|could|will|would) /.test(text) || (/ sakt[aei](?: |$)/.test(text) && !/ nahi(?: |$)/.test(text)) ||
+  (type === 'snooze' && (SHALL_WE.test(text) || / kar (?:lein|lete hain)$/.test(text)));
+
 /** The answer to one of the usual things, as the model would give it; null: ask the model. */
 export function usualAnswer(said: string, situation: Situation): CallReply | null {
   const { state, subject, history } = situation;
@@ -790,8 +857,7 @@ export function usualAnswer(said: string, situation: Situation): CallReply | nul
   for (const r of requests) answer ??= request(r, situation, asked);
   answer ??= short && shortAnswer(short, asks, situation);
   if (!answer) return null;
-  // "not today?" is a question; "can I have ten more minutes?" is not
-  if (asks && answer.action && answer.action.type !== 'plan' && !/^(?:can|could|will|would) /.test(words.text)) return null;
+  if (asks && answer.action && answer.action.type !== 'plan' && !isWish(words.text, answer.action.type)) return null;
   const { text, voice } = inLanguage(answer.say, state.profile.language === 'ur-Latn' || words.urdu);
   return {
     heard: URDU_SCRIPT.test(said) ? inRoman(words.text) : said.trim(),

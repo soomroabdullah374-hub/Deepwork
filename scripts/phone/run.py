@@ -8,8 +8,9 @@ something on the schedule and a reminder, a notification 30 and a call 15 minute
 every Android), "calls" (calls in every situation), "asleep" (the app closed, the phone
 locked, sleeping or restarted), "voice" (someone really speaks, in a call and to the assistant),
 "update" (an older DeepWork finds the new one, puts it in place and still rings), "old" (the new
-one installed over the published 1.3.1) and "life" (everyday use: goals, the schedule, the
-timer, the assistant, no internet, Roman Urdu).
+one installed over the published 1.3.1), "life" (everyday use: goals, the schedule, the timer,
+the assistant, no internet, Roman Urdu) and, only when asked for, "published" (the file that is
+out, from the link people get).
 
 It talks to the real server, with an account the app makes for itself. The last part deletes
 that account through the app's own settings. Pictures and logs land in the output folder.
@@ -53,6 +54,7 @@ PAGES = ((245, 244, 237), (20, 20, 19))  # and behind the app's pages, by day an
 # the last version that can not update itself, as it was published
 OLD = 'https://github.com/soomroabdullah374-hub/Deepwork/releases/download/v1.3.1-build11/DeepWork-1.3.1-build11.apk'
 OLD_CODE, OLD_SUM = 6, '7e2ec85f43e963ef845c75998ffa0f3845b052a7436b463839ec1e3455ec2c16'
+NEWEST = 'https://github.com/soomroabdullah374-hub/Deepwork/releases/latest/download'
 BOTH = (30, 34)  # Android 11, what a Vivo Y51 runs, and Android 14
 EVERY = ()
 GYM = re.compile('gym|جم|جیم|جام', re.I)  # as it is heard through the microphone of a virtual phone
@@ -591,11 +593,11 @@ def update() -> None:
     remove(item)
 
 
-def published_before() -> str:
-    """The file of the last version that can not update itself, as people downloaded it."""
-    app = urllib.request.urlopen(OLD, timeout=120).read()
-    if hashlib.sha256(app).hexdigest() != OLD_SUM:
-        raise Failed(f'{OLD} is not the file that was published ({len(app):,} bytes)')
+def download(link: str, checksum: str) -> str:
+    """A published app, as people download it."""
+    app = urllib.request.urlopen(link, timeout=120).read()
+    if hashlib.sha256(app).hexdigest() != checksum:
+        raise Failed(f'{link} is not the file that was published ({len(app):,} bytes)')
     file = Path(tempfile.mkdtemp()) / 'published.apk'
     file.write_bytes(app)
     return str(file)
@@ -643,20 +645,25 @@ def runs_here(published: str) -> str:
     return str(aligned)
 
 
+def install_published(file: str) -> None:
+    """Puts it on this phone. Android 11 stumbles over the 64-bit code of its JavaScript engine, newer ones know no other."""
+    adb('install', *(['--abi', 'armeabi-v7a'] if p.api <= 30 else []), runs_here(file), timeout=240)
+
+
 @part('The new version over the published 1.3.1: nothing to set up twice, and it rings', 'old')
 def over_the_old() -> None:
     delete_account()
     adb('uninstall', APP)
-    published = published_before()
+    published = download(OLD, OLD_SUM)
     adb('install', published, timeout=240)
     check(on_phone() == OLD_CODE, f"the published 1.3.1 is on the phone, which runs {sh('getprop ro.product.cpu.abilist').strip()}")
     adb('install', '-r', str(new_app), timeout=240)
     check(on_phone() > OLD_CODE, 'Android takes the new version as an update of the published file')
     adb('uninstall', APP)
-    adb('install', runs_here(published), timeout=240)
+    install_published(published)
 
     # someone used it: here with an account the server knows, on the other phone with one it has never seen
-    known = p.api <= 30
+    known = p.api > 30
     if not known:
         p.internet(False)
     p.launch()
@@ -720,6 +727,37 @@ def over_the_old() -> None:
     check(not p.sees('Make sure it rings.'), 'the next start goes straight to Today')
     p.open('deepwork://settings')
     check(finds('^You have version [2-9]'), f'the settings say which version it is: {p.find(re.compile("^You have version"))}')
+
+
+@part('The file that is out, from the link people get: it starts, reminds and calls', 'published')
+def published() -> None:
+    feed = json.load(urllib.request.urlopen(f'{NEWEST}/latest.json', timeout=60))
+    file = download(f'{NEWEST}/DeepWork.apk', feed['sha256'])
+    check(True, f"the link gives {feed['version']} ({feed['size']:,} bytes), the same file phones hear of as an update")
+    delete_account()
+    adb('uninstall', APP)
+    install_published(file)
+    check(on_phone() == feed['code'], f"{feed['version']} is on the phone")
+    start()
+
+    gym = book('Gym', 290, lead=3, call=1, focus=False)
+    p.close_app()
+    deep_asleep()
+    on_time(gym.hear('lead', 'shown', gym.start - 180), gym.start - 180, 'the notification')
+    on_time(gym.hear('call', 'rang', gym.start - 60), gym.start - 60, 'the call')
+    p.wait('Answer', timeout=10)
+    p.shot('published-rings')
+    talking('OK')
+    time.sleep(1)
+    p.shot('published-talking')
+    p.tap('OK')
+    call_over()
+    p.undoze()
+    p.wake()
+    p.open('deepwork://today')
+    check(finds(rf'^{gym.name}, {hm(gym.start)}'), 'Today shows what is planned')
+    p.shot('published-today')
+    remove(gym)
 
 
 @part('Test reminder from the phone setup', 'calls')
@@ -1605,7 +1643,8 @@ def assistant() -> None:
     p.wait('Open my week', timeout=60)
     time.sleep(1)
     p.shot('assistant-day')
-    check(finds('Dinner with friends', 5), f'it lists the day: {p.words(500)}')
+    dinner = any(r['part'] == 'commitment' for r in RESULTS)
+    check(finds('Dinner with friends' if dinner else '^Nothing is planned', 5), f'it lists the day: {p.words(500)}')
 
 
 def speak(clip: str) -> None:
@@ -1801,7 +1840,7 @@ def chosen(group: str, api: int, only: str) -> list[str]:
         raise SystemExit(f"There is no part {', '.join(sorted(unknown))}. There are: {', '.join(x.name for x in PARTS if x.group)}")
     return [
         x.name for x in PARTS
-        if x.group and x.group == (group or x.group) and (not x.apis or api in x.apis) and (not names or x.name in names)
+        if x.group and x.group == (group or x.group) and (not x.apis or api in x.apis) and (x.name in names if names else x.group != 'published')
     ]
 
 
@@ -1837,7 +1876,7 @@ def main() -> int:
     args.add_argument('--apk')
     args.add_argument('--out', default='out')
     args.add_argument('--old', default='', help='an older DeepWork that looks for updates at releases.py, for the part "update"')
-    args.add_argument('--group', default='', help='usual, calls, asleep, voice, update, old or life (default: all of them on this phone)')
+    args.add_argument('--group', default='', help='usual, calls, asleep, voice, update, old, life or published (default: all but the last one on this phone)')
     args.add_argument('--only', default='', help='parts to run between the first start and the clean-up, separated by commas')
     args.add_argument('--message', default='', help='a commit message: "[phone: missed, restart]" in it chooses parts too')
     args.add_argument('--matrix', default='', metavar='30,34', help='only prints which groups to run on these Androids, as JSON')
