@@ -27,6 +27,7 @@ export function Chip({
   tone = 'sand',
   mono,
   icon,
+  lines,
   style,
   disabled,
 }: {
@@ -36,6 +37,8 @@ export function Chip({
   tone?: 'sand' | 'ink' | 'kiln' | 'outline';
   mono?: boolean;
   icon?: IconName;
+  /** A long label takes at most this many lines, centred. */
+  lines?: number;
   style?: StyleProp<ViewStyle>;
   disabled?: boolean;
 }) {
@@ -57,7 +60,8 @@ export function Chip({
       <T
         variant={mono ? 'time' : 'label'}
         color={on.fg}
-        style={mono ? { fontSize: 14 } : { fontFamily: fonts.uiMedium, fontSize: 14 }}
+        numberOfLines={lines}
+        style={[mono ? { fontSize: 14 } : { fontFamily: fonts.uiMedium, fontSize: 14 }, lines ? { flexShrink: 1, textAlign: 'center' } : null]}
       >
         {label}
       </T>

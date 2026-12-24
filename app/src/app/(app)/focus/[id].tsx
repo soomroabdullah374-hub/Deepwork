@@ -184,7 +184,7 @@ function Running({ block, onOver }: { block: Block; onOver: (message: string) =>
           </T>
           {milestone && !profile.hide_titles ? (
             <View style={{ marginTop: 10, maxWidth: size * 0.72 }}>
-              <Chip label={milestone.title.length > 28 ? `${milestone.title.slice(0, 27)}…` : milestone.title} tone="sand" style={{ backgroundColor: '#2A2927', borderColor: '#2A2927' }} />
+              <Chip label={milestone.title} lines={2} tone="sand" style={{ backgroundColor: '#2A2927', borderColor: '#2A2927' }} />
             </View>
           ) : null}
         </Ring>

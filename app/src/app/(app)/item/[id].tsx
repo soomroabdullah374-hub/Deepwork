@@ -125,7 +125,7 @@ function Details({ block, now, week }: { block: Block; now: Date; week?: string 
             <T tone="secondary" style={{ fontFamily: fonts.mono, fontSize: 14 }}>
               {clockRange(block.starts_at, block.ends_at, tz)}
             </T>
-            {` · ${lengthLabel(minutes)}`}
+            {minutes ? ` · ${lengthLabel(minutes)}` : null}
           </T>
           {series?.note && !profile.hide_titles ? <T tone="secondary">{series.note}</T> : null}
         </View>

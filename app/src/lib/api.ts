@@ -5,7 +5,7 @@ import { File } from 'expo-file-system';
 import { Platform } from 'react-native';
 import type { BlockAction } from './actions';
 import { getToken } from './auth';
-import { ApiError, call, type CallOptions } from './http';
+import { ApiError, call, within, type CallOptions } from './http';
 import type {
   AppState,
   ApplyResult,
@@ -151,9 +151,12 @@ export const api = {
   recentSessions: (goalId: string, limit = 10) =>
     authed<Block[]>('GET', `/goals/${goalId}/sessions`, { query: { limit } }),
 
-  /** `until` stops the check after that day (a goal's deadline). */
+  /**
+   * `until` stops the check after that day (a goal's deadline). A form can't be saved while it
+   * runs, so not for long on a dead line: the server checks again on saving.
+   */
   checkSlots: (input: CommitmentInput & { id?: string; ignore_goal?: string; until?: string }) =>
-    authed<CommitmentCheck>('POST', '/commitments/check', { body: input }),
+    within(8_000, authed<CommitmentCheck>('POST', '/commitments/check', { body: input })),
 
   saveCommitment: (input: CommitmentInput, id?: string) =>
     id

@@ -37,6 +37,16 @@ export function buildUrl(path: string, query?: CallOptions['query']): string {
   return `${API_URL}${path}${qs ? `?${qs}` : ''}`;
 }
 
+const offline = () => new ApiError(0, 'offline', "Can't reach DeepWork. Check your connection and try again.");
+
+/** Waits no longer than this, whatever goes on below (signing in, a second try). */
+export function within<T>(ms: number, work: Promise<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(offline()), ms);
+    work.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
+
 export async function call<T>(method: string, path: string, opts: CallOptions = {}): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json', 'x-timezone': deviceTimeZone() };
   if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
@@ -57,7 +67,7 @@ export async function call<T>(method: string, path: string, opts: CallOptions = 
     // the time limit counts until the last byte: a weak line can stall half way
     text = await res.text();
   } catch {
-    throw new ApiError(0, 'offline', "Can't reach DeepWork. Check your connection and try again.");
+    throw offline();
   } finally {
     clearTimeout(timer);
   }
