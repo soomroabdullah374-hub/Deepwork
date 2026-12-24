@@ -13,20 +13,30 @@ const VAULT_NAMES: Record<string, string> = {
   ELEVENLABS_API_KEY: 'elevenlabs_api_key',
   FCM_SERVICE_ACCOUNT_JSON: 'fcm_service_account',
 };
-let vault: Record<string, string> = {};
+let vault: Record<string, string> | undefined;
 let vaultNextCheck = 0;
+let reading: Promise<void> | undefined;
 
 const env = (key: string): string | undefined => {
-  const value = Deno.env.get(key)?.trim() || (VAULT_NAMES[key] ? vault[VAULT_NAMES[key]]?.trim() : undefined);
+  const value = Deno.env.get(key)?.trim() || (VAULT_NAMES[key] ? vault?.[VAULT_NAMES[key]]?.trim() : undefined);
   return value ? value : undefined;
 };
 
-/** Refresh the Vault copy of the secrets: every 5 minutes, or 30 s after a failed read. */
+/**
+ * Keeps a copy of the secrets in the Vault, read again every 5 minutes, or 30 s after a read that
+ * failed. On a server that has just started every request waits for the first copy, also those
+ * that come while it is on its way: without it the assistant says that it is not set up.
+ */
 export async function loadSecrets(): Promise<void> {
   if (Date.now() < vaultNextCheck) return;
+  reading ??= readVault().finally(() => (reading = undefined));
+  if (!vault) await reading;
+}
+
+async function readVault(): Promise<void> {
   const url = config.supabaseUrl;
   const key = config.supabaseServiceKey;
-  vaultNextCheck = Date.now() + 30_000;
+  if (vault) vaultNextCheck = Date.now() + 30_000;
   if (!url || !key) return;
   try {
     const res = await fetch(`${url}/rest/v1/rpc/dw_secrets`, {
