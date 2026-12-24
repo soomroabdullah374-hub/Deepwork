@@ -96,7 +96,7 @@ export function door(dive: number, reach: number) {
     closed: mix(FULL, TURN, out(part(dive, 0, 0.3))),
     rim: dive > 0.12 ? mix(RIM, reach * 1.3, x) : 0,
     page: dive > 0.12 ? mix(HOLE, reach * 1.02, x) : 0,
-    /** Then what covered the app goes. */
-    cover: 1 - part(dive, 0.86, 1),
+    /** What covers the app goes while the circle still grows: the page's words come up inside it. */
+    cover: 1 - inOut(part(dive, 0.55, 0.95)),
   };
 }

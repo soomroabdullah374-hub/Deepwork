@@ -6,13 +6,13 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { Pressable, View } from 'react-native';
 import { api } from '@/lib/api';
 import { showBanner } from '@/lib/banner';
-import { clockAt, clockRange } from '@/lib/clock';
+import { clockRange } from '@/lib/clock';
 import { errorMessage } from '@/lib/http';
 import { deadlineIn, goalProgress, goalSessions, milestonesDone, plannedMinutes, startsLater } from '@/lib/model';
 import { useGoBack } from '@/lib/nav';
 import { type Outlook, outlook } from '@/lib/outlook';
 import { useChange, useLoadedState, useNow } from '@/lib/queries';
-import { type Ring, ringsAhead } from '@/lib/rings';
+import { ringsAhead, stillBefore } from '@/lib/rings';
 import { fonts, useTheme } from '@/lib/theme';
 import { dayLabel, lengthLabel, localDate, mondayOf, MONTHS_SHORT, shortDate, WEEKDAYS_SHORT, weekdayOf } from '@/lib/time';
 import type { Block, Goal, GoalStatus, Milestone } from '@/lib/types';
@@ -124,15 +124,6 @@ function Heading({ goal, view }: { goal: Goal; view: Outlook }) {
   );
 }
 
-/** "Notification 7:30 PM, call 7:45 PM": what is set on this phone before it starts. */
-function whatRings(ahead: Ring[], tz: string): string {
-  const sure = ahead.filter((r) => !r.maybe);
-  const note = sure.find((r) => !r.call);
-  const call = sure.find((r) => r.call);
-  const text = [note && `notification ${clockAt(note.at, tz)}`, call && `call ${clockAt(call.at, tz)}`].filter(Boolean).join(', ');
-  return text && text[0].toUpperCase() + text.slice(1);
-}
-
 const openItem = (b: Block, tz: string) => router.push({ pathname: '/item/[id]', params: { id: b.id, week: mondayOf(localDate(b.starts_at, tz)) } });
 
 export default function GoalDetail() {
@@ -162,7 +153,7 @@ export default function GoalDetail() {
   const [y, mo, d] = goal.deadline.split('-').map(Number);
   const startDay = startsLater(goal, localDate(now, tz));
   const currentIdx = goal.milestones.findIndex((m) => !m.done_at);
-  const rings = next ? whatRings(ringsAhead(state, now).filter((r) => r.block_id === next.id), tz) : '';
+  const rings = next ? stillBefore(ringsAhead(state, now).filter((r) => r.block_id === next.id), new Date(next.starts_at).getTime(), tz) : '';
   const active = goal.status === 'active';
 
   return (

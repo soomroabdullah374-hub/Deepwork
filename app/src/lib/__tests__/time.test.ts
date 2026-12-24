@@ -1,5 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
 import { addDays, dayLabel, lengthUntil, localDate, localTime, localToUtc, mondayOf, relativeIn, zoneLabel } from '../time';
+import { TZ } from './fixtures';
 
 describe('time zones', () => {
   it('converts local wall time to UTC and back', () => {
@@ -18,10 +19,15 @@ describe('time zones', () => {
     expect(mondayOf('2026-10-25')).toBe('2026-10-19');
     expect(addDays('2026-12-31', 1)).toBe('2027-01-01');
     const now = new Date('2026-10-25T12:15:00Z');
-    expect(relativeIn(now, new Date('2026-10-25T13:00:00Z'))).toBe('in 45 min');
-    expect(relativeIn(now, new Date('2026-10-25T14:20:00Z'))).toBe('in 2 h 5 min');
-    expect(relativeIn(now, new Date('2026-10-25T20:05:00Z'))).toBe('in 8 h');
-    expect(relativeIn(now, new Date('2026-10-26T12:00:00Z'))).toBe('in 1 day');
+    expect(relativeIn(now, new Date('2026-10-25T13:00:00Z'), TZ)).toBe('in 45 min');
+    expect(relativeIn(now, new Date('2026-10-25T14:20:00Z'), TZ)).toBe('in 2 h 5 min');
+    expect(relativeIn(now, new Date('2026-10-25T20:05:00Z'), TZ)).toBe('in 8 h');
+    expect(relativeIn(now, new Date('2026-10-26T12:20:00Z'), TZ)).toBe('tomorrow');
+    // in the middle of the night Friday evening is 43 hours away, and still tomorrow
+    const night = localToUtc('2026-12-24T01:38', TZ);
+    expect(relativeIn(night, localToUtc('2026-12-25T21:00', TZ), TZ)).toBe('tomorrow');
+    expect(relativeIn(night, localToUtc('2026-12-26T07:00', TZ), TZ)).toBe('in 2 days');
+    expect(relativeIn(localToUtc('2026-12-24T22:00', TZ), localToUtc('2026-12-28T06:00', TZ), TZ)).toBe('in 4 days');
     expect(zoneLabel('Asia/Karachi')).toContain('UTC+5');
   });
 });

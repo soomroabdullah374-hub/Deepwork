@@ -12,6 +12,7 @@ import { callMeNow, usePhoneSetup, useRingLog } from '@/features/phone';
 import { agenda, dayToTell, shownTitle } from '@/lib/agenda';
 import { showBanner } from '@/lib/banner';
 import { clockAt, clockRange } from '@/lib/clock';
+import { useFirstPage } from '@/lib/firstPage';
 import {
   blocksOn,
   currentMilestone,
@@ -19,13 +20,14 @@ import {
   goalProgress,
   greeting,
   missedSessions,
-  nextSession,
+  type Next,
+  nextUp,
   todaySummary,
   weekStats,
 } from '@/lib/model';
 import { usePulse, useRise } from '@/lib/motion';
 import { useAppState, useLoadedState, useNow } from '@/lib/queries';
-import { type Ring, ringsAhead } from '@/lib/rings';
+import { type Ring, ringsAhead, stillBefore } from '@/lib/rings';
 import { whyNot } from '@/lib/session';
 import { ringTrouble, troubleText } from '@/lib/setup';
 import { act } from '@/lib/sync';
@@ -45,24 +47,28 @@ function PulseDot({ color }: { color: string }) {
   return <Animated.View style={[{ width: 8, height: 8, borderRadius: 4, backgroundColor: color }, style]} />;
 }
 
-function UpNext({ state, block, now }: { state: AppState; block: Block; now: Date }) {
-  const tz = state.profile.timezone;
-  const goal = goalById(state, block.goal_id);
-  const milestone = goal ? currentMilestone(goal) : null;
-  const running = new Date(block.starts_at) <= now;
-  const open = (start: boolean) => router.push({ pathname: '/focus/[id]', params: start ? { id: block.id, start: '1' } : { id: block.id } });
-  const snooze = () =>
-    act(block.id, 'snooze', { minutes: 10 }).then(
-      (b) => showBanner(`Now at ${clockAt((b ?? block).starts_at, tz)}. I remind you again.`),
-      (e) => showBanner(whyNot(e, state.profile), 'danger', 5000),
-    );
+/** What comes next, whatever it is, and when the phone notifies and calls for it. A session can be started here. */
+function UpNext({ state, next: { at, block, reminder }, rings, now }: { state: AppState; next: Next; rings: Ring[]; now: Date }) {
+  const { profile } = state;
+  const tz = profile.timezone;
+  const session = block?.kind === 'session' ? block : null;
+  const goal = goalById(state, block?.goal_id);
+  const milestone = goal && !profile.hide_titles ? currentMilestone(goal) : null;
+  const title = block ? shownTitle(block, profile) : (reminder?.title ?? '');
+  const alerts = stillBefore(rings.filter((r) => (block ? r.block_id === block.id : r.reminder_id === reminder?.id && r.starts_at === at)), at, tz);
   const progress = goal ? goalProgress(goal, tz) : 0;
   const size = 190;
   const r = 70;
   const circ = 2 * Math.PI * r;
-  const label = block.status === 'in_progress' ? 'In progress' : running ? 'Up next · now' : `Up next · ${relativeIn(now, new Date(block.starts_at))}`;
+  const label = block?.status === 'in_progress' ? 'In progress' : `Up next · ${relativeIn(now, new Date(at), tz)}`;
   return (
-    <Card tone="ink" padded={false} style={{ padding: 20, gap: 10 }} onPress={() => router.push({ pathname: '/item/[id]', params: { id: block.id } })} accessibilityLabel={`${label}: ${shownTitle(block, state.profile)}`}>
+    <Card
+      tone="ink"
+      padded={false}
+      style={{ padding: 20, gap: 10 }}
+      onPress={() => (block ? router.push({ pathname: '/item/[id]', params: { id: block.id } }) : router.push({ pathname: '/reminder', params: { id: reminder!.id } }))}
+      accessibilityLabel={`${label}: ${title}${alerts ? `. ${alerts}` : ''}`}
+    >
       <View style={{ position: 'absolute', right: -60, top: -64, width: size, height: size }} accessibilityElementsHidden>
         <Svg width={size} height={size}>
           <Circle cx={size / 2} cy={size / 2} r={r} stroke="#30302E" strokeWidth={30} fill="none" />
@@ -86,26 +92,50 @@ function UpNext({ state, block, now }: { state: AppState; block: Block; now: Dat
         </T>
       </View>
       <T variant="h2" color={onInk.text} style={{ fontSize: 26, lineHeight: 32, marginRight: 96 }} numberOfLines={3}>
-        {state.profile.hide_titles ? shownTitle(block, state.profile) : (milestone?.title ?? block.title)}
+        {milestone?.title ?? title}
       </T>
-      <T variant="bodySm" color={onInk.secondary} style={{ marginRight: 60 }}>
-        {state.profile.hide_titles ? '' : `${block.title} · `}
-        <T variant="bodySm" color={onInk.secondary} style={{ fontFamily: fonts.mono }}>
-          {/* the time stays in one piece */}
-          {clockRange(block.starts_at, block.ends_at, tz).replace(/ /g, '\u00a0').replace('–', '\u2060–\u2060')}
+      {/* clear of the ring in the corner */}
+      <View style={{ marginRight: 76, gap: 2 }}>
+        {milestone ? (
+          <T variant="bodySm" color={onInk.secondary} numberOfLines={1}>
+            {title}
+          </T>
+        ) : null}
+        <T variant="bodySm" color={onInk.secondary}>
+          <T variant="bodySm" color={onInk.secondary} style={{ fontFamily: fonts.mono }}>
+            {block ? clockRange(block.starts_at, block.ends_at, tz) : clockAt(at, tz)}
+          </T>
+          {reminder ? ' · Reminder' : ''}
         </T>
-      </T>
-      <View style={{ flexDirection: 'row', gap: 10, marginTop: 8 }}>
-        {block.status === 'in_progress' ? (
-          <Button label="Continue" icon="play" style={{ flex: 1 }} onPress={() => open(false)} />
-        ) : (
-          <>
-            <Button label="Start now" icon="play" style={{ flex: 1 }} onPress={() => open(true)} />
-            <Button label="In 10 min" variant="dark" onPress={snooze} />
-          </>
-        )}
       </View>
+      {alerts ? (
+        <T variant="caption" color={onInk.secondary}>
+          {alerts}
+        </T>
+      ) : null}
+      {session ? <SessionButtons block={session} profile={profile} /> : null}
     </Card>
+  );
+}
+
+function SessionButtons({ block, profile }: { block: Block; profile: Profile }) {
+  const open = (start: boolean) => router.push({ pathname: '/focus/[id]', params: start ? { id: block.id, start: '1' } : { id: block.id } });
+  const snooze = () =>
+    act(block.id, 'snooze', { minutes: 10 }).then(
+      (b) => showBanner(`Now at ${clockAt((b ?? block).starts_at, profile.timezone)}. I remind you again.`),
+      (e) => showBanner(whyNot(e, profile), 'danger', 5000),
+    );
+  return (
+    <View style={{ flexDirection: 'row', gap: 10, marginTop: 8 }}>
+      {block.status === 'in_progress' ? (
+        <Button label="Continue" icon="play" style={{ flex: 1 }} onPress={() => open(false)} />
+      ) : (
+        <>
+          <Button label="Start now" icon="play" style={{ flex: 1 }} onPress={() => open(true)} />
+          <Button label="In 10 min" variant="dark" onPress={snooze} />
+        </>
+      )}
+    </View>
   );
 }
 
@@ -305,6 +335,7 @@ function WeekTarget({ state, now }: { state: AppState; now: Date }) {
 }
 
 export default function Today() {
+  useFirstPage();
   const { c } = useTheme();
   const insets = useSafeAreaInsets();
   const state = useLoadedState();
@@ -314,7 +345,7 @@ export default function Today() {
   const [starting, setStarting] = useState(false);
   const tz = state.profile.timezone;
   const today = localDate(now, tz);
-  const next = nextSession(state, now);
+  const next = nextUp(state, now);
   const missed = missedSessions(state, now)[0];
   const rings = useMemo(() => ringsAhead(state, now), [state, now]);
   const firstRun = !state.goals.length && !state.commitments.length && !state.reminders.length;
@@ -361,12 +392,12 @@ export default function Today() {
             <UpdateCard />
             {next ? (
               <Rise i={1}>
-                <UpNext state={state} block={next} now={now} />
+                <UpNext state={state} next={next} rings={rings} now={now} />
               </Rise>
             ) : null}
             <Rise i={2}>
               <View style={{ flexDirection: 'row', gap: 10 }}>
-                <Button label="Deep work now" icon="play" variant={next ? 'secondary' : 'primary'} style={{ flex: 1 }} onPress={() => setStarting(true)} />
+                <Button label="Deep work now" icon="play" variant={next?.block?.kind === 'session' ? 'secondary' : 'primary'} style={{ flex: 1 }} onPress={() => setStarting(true)} />
                 {phoneAvailable ? <Button label="Call me" icon="phone" variant="secondary" onPress={() => callMeNow()} /> : null}
               </View>
             </Rise>

@@ -6,6 +6,7 @@ import { StatusBar } from 'expo-status-bar';
 import type { ReactNode } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, type StyleProp, View, type ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useFirstPage } from '@/lib/firstPage';
 import { useGoBack } from '@/lib/nav';
 import { fonts, screenPadding, useTheme } from '@/lib/theme';
 import { Button, IconButton } from './Button';
@@ -144,6 +145,7 @@ export function Loading({ label }: { label?: string }) {
 }
 
 export function ErrorState({ message, onRetry }: { message: string; onRetry?: () => void }) {
+  useFirstPage();
   const { c } = useTheme();
   return (
     <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16, padding: 32, backgroundColor: c.bg }}>

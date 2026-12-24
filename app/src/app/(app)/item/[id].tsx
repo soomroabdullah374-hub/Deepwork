@@ -26,7 +26,7 @@ import { dayLabel, lengthLabel, localDate, minutesBetween, relativeIn } from '@/
 import type { Block } from '@/lib/types';
 import { Button, Card, Field, Icon, Loading, Row, Rows, Screen, SectionTitle, Sheet, T, TopBar } from '@/ui';
 
-function status(b: Block, now: Date): { text: string; tone: 'mark' | 'danger' | 'success' | 'secondary' } {
+function status(b: Block, now: Date, tz: string): { text: string; tone: 'mark' | 'danger' | 'success' | 'secondary' } {
   const over = new Date(b.ends_at) <= now;
   const begun = new Date(b.starts_at) <= now;
   switch (b.status) {
@@ -43,7 +43,7 @@ function status(b: Block, now: Date): { text: string; tone: 'mark' | 'danger' | 
     default:
       if (over) return b.kind === 'session' ? { text: 'Not started', tone: 'danger' } : { text: 'Over', tone: 'secondary' };
       if (begun) return { text: 'Now', tone: 'mark' };
-      return { text: relativeIn(now, new Date(b.starts_at)), tone: 'mark' };
+      return { text: relativeIn(now, new Date(b.starts_at), tz), tone: 'mark' };
   }
 }
 
@@ -86,7 +86,7 @@ function Details({ block, now, week }: { block: Block; now: Date; week?: string 
   const over = new Date(block.ends_at) <= now;
   const open = block.status === 'planned' || block.status === 'snoozed';
   const late = block.status === 'missed' || (open && over);
-  const s = status(block, now);
+  const s = status(block, now, tz);
   const minutes = minutesBetween(block.starts_at, block.ends_at);
 
   const times = alertTimes(state, { ...block, lead_min: null, call_lead_min: null });
@@ -174,7 +174,7 @@ function Details({ block, now, week }: { block: Block; now: Date; week?: string 
           <View style={{ gap: 6 }}>
             <Button label="Start now" icon="play" onPress={() => timer(true)} />
             {start.getTime() - now.getTime() > 60 * 60_000 ? (
-              <T variant="caption" tone="secondary" align="center">{`It then runs now for ${lengthLabel(minutes)}, not ${relativeIn(now, start)}.`}</T>
+              <T variant="caption" tone="secondary" align="center">{`It then runs now for ${lengthLabel(minutes)}, not ${relativeIn(now, start, tz)}.`}</T>
             ) : null}
           </View>
         ) : null}

@@ -1,11 +1,13 @@
-// The starting animation. It lies over the app while that loads underneath, so nothing waits
-// for it, and it takes over the logo exactly where the phone's own splash screen has it.
+// The starting animation. It lies over the app and takes over the logo exactly where the
+// phone's own splash screen has it. The first page is built underneath while the logo still
+// stands: from the first movement on, nothing is left to do that could make it stop.
 
 import * as SplashScreen from 'expo-splash-screen';
 import { useEffect, useState } from 'react';
 import { Dimensions, Pressable, StyleSheet, View } from 'react-native';
 import Animated, { runOnJS, type SharedValue, useAnimatedProps, useAnimatedStyle, useDerivedValue, useFrameCallback, useReducedMotion, useSharedValue } from 'react-native-reanimated';
 import Svg, { Circle } from 'react-native-svg';
+import { useFirstPageThere } from '@/lib/firstPage';
 import { DIVE, door, INTRO, layer, letter, MARK, mark, motto, O, REST, ring, ROUND, WORD } from '@/lib/launch';
 import { fonts, useTheme } from '@/lib/theme';
 import { Bars, T } from '@/ui';
@@ -134,9 +136,25 @@ export function LaunchPicture({ clock, spin, dive, page, screen, onReady }: Mome
   );
 }
 
+/** Longer than this, in ms, the logo does not wait for the page before it moves. */
+const PATIENCE = 700;
+
+/** Runs `done` once the phone has drawn so many more pictures. */
+function afterFrames(count: number, done: () => void): () => void {
+  let left = count;
+  let id = requestAnimationFrame(function next() {
+    if (--left) id = requestAnimationFrame(next);
+    else done();
+  });
+  return () => cancelAnimationFrame(id);
+}
+
 /** Covers the app until it is `ready` and the animation has come to its end. A tap makes it hurry. */
 export function Launch({ ready, onGone }: { ready: boolean; onGone: () => void }) {
   const { c } = useTheme();
+  const built = useFirstPageThere() && ready;
+  const [drawn, setDrawn] = useState(false);
+  const [waited, setWaited] = useState(false);
   const reduced = useReducedMotion();
   const clock = useSharedValue(reduced ? INTRO : 0);
   const spin = useSharedValue(0);
@@ -158,29 +176,34 @@ export function Launch({ ready, onGone }: { ready: boolean; onGone: () => void }
   }, false);
   const { setActive } = frames;
   const [known, setKnown] = useState(false);
+  useEffect(() => (built ? afterFrames(3, () => setDrawn(true)) : undefined), [built]);
   useEffect(() => {
-    if (!known) return;
+    const t = setTimeout(() => setWaited(true), PATIENCE);
+    return () => clearTimeout(t);
+  }, []);
+  const moves = known && (drawn || waited);
+  useEffect(() => {
+    if (!moves) return;
     // Two frames later the first picture is on the screen. It is the same as the phone's own.
-    let wait = requestAnimationFrame(() => {
-      wait = requestAnimationFrame(() => {
-        SplashScreen.hide();
-        setActive(true);
-      });
+    return afterFrames(2, () => {
+      SplashScreen.hide();
+      setActive(true);
     });
-    return () => cancelAnimationFrame(wait);
-  }, [known, setActive]);
-
+  }, [moves, setActive]);
   useEffect(() => {
-    open.value = ready;
+    open.value = built && drawn;
+  }, [built, drawn, open]);
+  useEffect(() => {
     if (!ready) return;
     // Whatever happens to the animation, it must never keep anyone out of the app.
     const enough = setTimeout(onGone, 5000);
     return () => clearTimeout(enough);
-  }, [onGone, open, ready]);
+  }, [onGone, ready]);
 
   const cover = useAnimatedStyle(() => ({ opacity: reduced ? 1 - still.value : door(dive.value, 1).cover }));
   return (
-    <Animated.View style={[StyleSheet.absoluteFill, cover]}>
+    // It fades as one picture: each layer by itself would let the colours below shine through.
+    <Animated.View needsOffscreenAlphaCompositing style={[StyleSheet.absoluteFill, cover]}>
       <Bars on="dark" />
       <Pressable style={{ flex: 1 }} accessibilityRole="image" accessibilityLabel="DeepWork. Show up. Go deep." onPress={() => (speed.value = 3)}>
         <LaunchPicture clock={clock} spin={spin} dive={dive} page={c.bg} screen={Dimensions.get('screen')} onReady={() => setKnown(true)} />

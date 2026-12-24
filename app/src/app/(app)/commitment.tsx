@@ -8,7 +8,7 @@ import Animated from 'react-native-reanimated';
 import { AlertTiles, DateTile, DurationTile, TimeTile } from '@/features/pickers';
 import { api } from '@/lib/api';
 import { showBanner } from '@/lib/banner';
-import { clock, hourTick } from '@/lib/clock';
+import { clock, clockText, hourTick } from '@/lib/clock';
 import { errorMessage } from '@/lib/http';
 import { daysPhrase, holdsTime, usualTimes } from '@/lib/model';
 import { useShake } from '@/lib/motion';
@@ -310,7 +310,7 @@ function CommitmentForm() {
                   <T variant="bodySm" tone="danger" style={{ fontFamily: fonts.uiBold }}>
                     That time is taken.
                   </T>
-                  {cl.message.replace('That time is taken.', '')}
+                  {clockText(cl.message.replace('That time is taken.', ''))}
                 </T>
               </View>
             ))}

@@ -1,7 +1,7 @@
 import { describe, expect, it } from '@jest/globals';
 import { savedDays } from '../api';
 import {
-  aheadOfLastWeek, cadenceLetters, dayRibbon, daySpan, deadlineIn, goalProgress, greeting, hourSpan, missedSessions, nextSession,
+  aheadOfLastWeek, cadenceLetters, dayRibbon, daySpan, deadlineIn, goalProgress, greeting, hourSpan, missedSessions, nextUp,
   overlapCount, sessionNumber, sessionsBetween, shortLabel, timeBefore, todaySummary, usualTimes, weekStats,
 } from '../model';
 import { addDays, localToUtc } from '../time';
@@ -32,9 +32,33 @@ describe('Today', () => {
     expect(todaySummary(state, NOW)).toBe('Two reminders left today.');
   });
 
-  it('picks the next open session and the missed one', () => {
+  it('shows what really comes next: a session, an appointment or a reminder', () => {
     const state = makeState();
-    expect(nextSession(state, NOW)?.id).toBe('s_sun25');
+    const next = () => {
+      const n = nextUp(state, NOW); // Sunday, 17:15
+      return n && (n.block?.id ?? `${n.reminder?.id} ${n.reminder?.title}`);
+    };
+    expect(next()).toBe('s_sun25'); // 18:00
+    state.blocks.push(block('gym', 'commitment', 'Gym', '2026-10-25T17:45', '2026-10-25T18:00'));
+    expect(next()).toBe('gym');
+    state.reminders = [reminder('r1', 'Call Ammi', '17:30'), reminder('r2', 'Medicine', '17:00'), { ...reminder('r3', 'Off', '17:20'), enabled: false }];
+    expect(next()).toBe('r1 Call Ammi');
+    // an appointment that has begun is not next, a session whose time has come is: it can still be started
+    state.reminders = [];
+    state.blocks = [block('work', 'commitment', 'Work', '2026-10-25T09:00', '2026-10-25T18:30'), block('late', 'session', 'Essay', '2026-10-25T20:00', '2026-10-25T21:00')];
+    expect(next()).toBe('late');
+    state.blocks.push(block('now', 'session', 'Now', '2026-10-25T17:00', '2026-10-25T17:30'));
+    expect(next()).toBe('now');
+    // only a weekly reminder: its next day
+    state.blocks = [];
+    state.reminders = [{ ...reminder('bins', 'Bins', '08:00'), weekdays: [3] }];
+    expect(new Date(nextUp(state, NOW)!.at).toISOString()).toBe('2026-10-28T03:00:00.000Z');
+    state.reminders = [];
+    expect(next()).toBeNull();
+  });
+
+  it('finds the missed session', () => {
+    const state = makeState();
     expect(missedSessions(state, NOW).map((b) => b.id)).toEqual(['s_sat24']);
   });
 
@@ -160,5 +184,12 @@ describe('labels', () => {
     expect(shortLabel('Cloud Data Engineering labs')).toBe('Labs');
     expect(shortLabel('Training class')).toBe('Class');
     expect(shortLabel('Gym')).toBe('Gym');
+    // a word that says something, not one that only joins or counts
+    expect(shortLabel('Read chapter one')).toBe('Read');
+    expect(shortLabel('Dinner with friends')).toBe('Dinner');
+    expect(shortLabel('Meeting at 10')).toBe('Meetin');
+    expect(shortLabel('Ammi ke saath bazaar')).toBe('Ammi');
+    expect(shortLabel('One to one')).toBe('One');
+    expect(shortLabel('امی کے ساتھ بازار')).toBe('امی');
   });
 });

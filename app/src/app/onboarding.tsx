@@ -7,6 +7,7 @@ import { FlatList, Pressable, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { startAccount } from '@/lib/auth';
 import { showBanner } from '@/lib/banner';
+import { useFirstPage } from '@/lib/firstPage';
 import { errorMessage } from '@/lib/http';
 import { setFlag } from '@/lib/prefs';
 import { fonts, useTheme } from '@/lib/theme';
@@ -19,6 +20,7 @@ const SLIDES = [
 ] as const;
 
 export default function Onboarding() {
+  useFirstPage();
   const { c } = useTheme();
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();

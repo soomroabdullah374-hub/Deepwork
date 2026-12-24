@@ -42,17 +42,21 @@ describe('the starting animation', () => {
     expect(motto(INTRO, 0)).toEqual({ opacity: 1, down: 0 });
   });
 
-  it('opens the way into the app through the "o" until its page covers the whole screen, and only then goes', () => {
+  it('opens the way into the app through the "o", and the page comes up inside while it still grows', () => {
     const reach = 520; // from the "o" to the farthest corner
     let page = 0;
     for (const d of steps(DIVE)) {
       const at = door(d, reach);
       expect(at.page).toBeGreaterThanOrEqual(page);
       expect(at.rim).toBeGreaterThanOrEqual(at.page);
-      if (at.cover < 1) expect(at.page).toBeGreaterThanOrEqual(reach);
+      // the page shows once most of the screen is open, never through the dark layers
+      if (at.cover < 0.9) expect(at.page).toBeGreaterThan(reach * 0.75);
       page = at.page;
     }
-    expect(door(1, reach).cover).toBe(0);
+    expect(door(1, reach)).toMatchObject({ cover: 0 });
+    // nobody looks at an empty page: half of it is there when the circle reaches the corners
+    const open = steps(DIVE).find((d) => door(d, reach).page >= reach) ?? 1;
+    expect(door(open, reach).cover).toBeLessThan(0.5);
     for (const i of [0, 4]) expect(letter(INTRO, i, 1).opacity).toBe(0);
   });
 });

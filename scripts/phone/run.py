@@ -32,6 +32,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from PIL import Image, ImageChops, ImageStat
+
 from phone import APP, SYSTEM_UI, Failed, Line, Node, Phone, adb, sh, until
 from releases import Releases
 
@@ -1131,6 +1133,29 @@ SCREENS = {
 }
 
 
+def unlike(a, b) -> float:
+    """How different two pictures are, from 0 to 255."""
+    return ImageStat.Stat(ImageChops.difference(a, b).convert('L')).mean[0]
+
+
+def page_is_empty(pictures: list, there: int, page: tuple[int, int, int]) -> int:
+    """For how many pictures after the logo is gone hardly anything can be read on the page."""
+    nothing = Image.new('RGB', pictures[-1].size, page)
+    full = unlike(pictures[-1], nothing)
+    return next(i for i, x in enumerate(pictures[there:]) if unlike(x, nothing) > full * 0.6)
+
+
+def longest_stop(pictures: list) -> int:
+    """The most pictures in a row that are all the same, once the logo has begun to move."""
+    def middle(x):
+        return x.crop((round(x.width * 0.2), round(x.height * 0.42), round(x.width * 0.8), round(x.height * 0.58)))
+
+    moves = [unlike(a, b) > 0.15 or unlike(middle(a), middle(b)) > 0.4 for a, b in zip(pictures, pictures[1:])]
+    begun = ''.join('x' if m else '.' for m in moves).lstrip('.')
+    say(f'movement, picture by picture: {begun}')
+    return max(map(len, begun.split('x')), default=0)
+
+
 @part('The starting animation, filmed', 'life')
 def film() -> None:
     p.close_app()
@@ -1142,7 +1167,7 @@ def film() -> None:
     pictures = p.film(15, lambda: p.tap_at(*icon.middle) if icon else p.launch())
 
     def corner(x) -> tuple[int, int, int]:
-        return x.getpixel((round(x.width * 0.06), round(x.height * 0.5)))
+        return x.getpixel((round(x.width * 0.025), round(x.height * 0.5)))  # in the margin, beside every card
 
     def near(a: tuple[int, int, int], b: tuple[int, int, int]) -> bool:
         return max(abs(i - j) for i, j in zip(a, b)) < 24
@@ -1156,6 +1181,10 @@ def film() -> None:
     p.sheet('start-film', pictures[max(0, first - 2) : there + 8] if there else pictures[::3])
     if check(there, 'the app opens while the film runs'):
         check((there - first) / 15 < 8, f'the app is open {(there - first) / 15:.1f} s after the logo came up')
+        gap = page_is_empty(pictures, there, page)
+        check(gap < 6, f'its page is not empty by then: the words are there {gap / 15:.2f} s later')
+        still = longest_stop(pictures[first : there + 1])
+        check(still < 10, f'from the first movement on, the picture never stands still for longer than {still / 15:.2f} s')
     check(shows(re.compile('^(Good (morning|afternoon|evening)|What is on your schedule)')), 'and it is the page of today')
 
 

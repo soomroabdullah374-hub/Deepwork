@@ -192,8 +192,8 @@ export function partOfDay(minutes: number): 'morning' | 'afternoon' | 'evening' 
   return 'evening';
 }
 
-/** "in 45 min", "in 2 h 5 min", "now" */
-export function relativeIn(from: Date, to: Date): string {
+/** "in 45 min", "in 2 h 5 min", "now", "tomorrow", "in 3 days" */
+export function relativeIn(from: Date, to: Date, tz: string): string {
   const mins = Math.round((to.getTime() - from.getTime()) / 60_000);
   if (mins <= 0) return 'now';
   if (mins < 60) return `in ${mins} min`;
@@ -202,8 +202,9 @@ export function relativeIn(from: Date, to: Date): string {
   const h = far ? Math.round(mins / 60) : Math.floor(mins / 60);
   const m = far ? 0 : mins % 60;
   if (h >= 24) {
-    const days = Math.round(h / 24);
-    return `in ${days} day${days === 1 ? '' : 's'}`;
+    // counted the way people do: at two in the night, Friday evening is still tomorrow
+    const days = daysBetween(localDate(from, tz), localDate(to, tz));
+    return days === 1 ? 'tomorrow' : `in ${days} days`;
   }
   return m ? `in ${h} h ${m} min` : `in ${h} h`;
 }

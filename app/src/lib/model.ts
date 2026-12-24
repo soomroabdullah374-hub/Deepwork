@@ -1,7 +1,7 @@
 // Pure functions that turn the app state into what the screens show. No React here,
 // so they are unit-tested directly.
 
-import { wholeDay } from './agenda';
+import { type DayReminder, remindersOn, wholeDay } from './agenda';
 import type { AppState, Block, Goal, Profile, Rule } from './types';
 import {
   addDays,
@@ -72,12 +72,32 @@ export function todaySummary(state: AppState, now: Date): string {
   return `${parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0]}.`;
 }
 
-/** The session the Up next card shows: running now, or the next one still to come. */
-export function nextSession(state: AppState, now: Date): Block | null {
-  const open = state.blocks
-    .filter((b) => isOpenSession(b) && new Date(b.ends_at) > now)
-    .sort((a, b) => a.starts_at.localeCompare(b.starts_at));
-  return open[0] ?? null;
+export interface Next {
+  /** When it begins, epoch ms. */
+  at: number;
+  /** A session or an appointment... */
+  block?: Block;
+  /** ...or a reminder of your own. */
+  reminder?: DayReminder;
+}
+
+/**
+ * What the Up next card shows: a session that runs or can still be started, else whatever
+ * begins first. Your own reminders count too, up to a week ahead.
+ */
+export function nextUp(state: AppState, now: Date): Next | null {
+  const at = now.getTime();
+  const ahead: Next[] = state.blocks
+    .filter((b) => (isOpenSession(b) ? new Date(b.ends_at).getTime() > at : (b.status === 'planned' || b.status === 'snoozed') && new Date(b.starts_at).getTime() > at))
+    .map((block) => ({ at: new Date(block.starts_at).getTime(), block }));
+  const today = localDate(now, state.profile.timezone);
+  for (let day = 0; day <= 7; day++) {
+    const [reminder] = remindersOn(state, addDays(today, day), now);
+    if (!reminder) continue;
+    ahead.push({ at: reminder.at, reminder });
+    break;
+  }
+  return ahead.reduce<Next | null>((first, x) => (first && first.at <= x.at ? first : x), null);
 }
 
 export function goalById(state: AppState, id: string | null | undefined): Goal | undefined {
@@ -320,14 +340,20 @@ export function weekdayName(date: string): string {
   return WEEKDAYS_LONG[weekdayOf(date)];
 }
 
+/** Words that only join, count or say that something is to be done. */
+const FILLERS = new Set(
+  `finish write the a an my do training learn build study of and for to with in on at by from or is it one two three four five first next
+  ka ki ke ko se mein par aur wala wali wale saath sath karna krna jana hai
+  کا کی کے کو سے میں پر اور والا والی ساتھ کرنا جانا ہے`.split(/\s+/),
+);
+
 /** A one-word label for a small block: "Finish AI Agent portfolio project" → "AI",
  *  "Write the freelance case study" → "Case", "Cloud Data Engineering labs" → "Labs". */
 export function shortLabel(title: string): string {
   // letters, digits and spaces only (Latin and Urdu script)
   const words = title.replace(/[^A-Za-z0-9\u00C0-\u024F\u0600-\u06FF\s]/g, '').split(/\s+/).filter(Boolean);
-  const skip = new Set(['finish', 'write', 'the', 'a', 'an', 'my', 'do', 'training', 'learn', 'build', 'study', 'of', 'and', 'for', 'to']);
-  const candidates = words.filter((w) => !skip.has(w.toLowerCase()) && w.length >= 2);
-  const pool = candidates.length ? candidates : words;
+  const candidates = words.filter((w) => !FILLERS.has(w.toLowerCase()) && w.length >= 2 && !/^\d+$/.test(w));
+  const pool = candidates.length ? candidates : words.slice(0, 1);
   // the shortest word says the most in the least space; ties go to the later word
   const pick = pool.reduce((best, w) => (w.length <= best.length ? w : best), pool[0] ?? '');
   const word = pick.length > 6 ? pick.slice(0, 6) : pick;

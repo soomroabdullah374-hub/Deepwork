@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { alertLine, reminderAlerts, reminderLine, ringsAhead } from '../rings';
+import { alertLine, reminderAlerts, reminderLine, ringsAhead, stillBefore } from '../rings';
 import { localTime, localToUtc } from '../time';
 import { block, makeState, NOW, reminder, TZ } from './fixtures';
 
@@ -36,6 +36,15 @@ describe('what the screens say about reminders and calls', () => {
     expect(lines(gym, late)).toEqual(['18:00 call Call', "18:00 note It's time"]);
     mockLog = [{ id: `call:gym@${at('2026-10-26T18:00').getTime() / 60_000}:15`, what: 'rang' }];
     expect(lines(gym, late)).toEqual(["18:00 note It's time"]);
+  });
+
+  it('tells in one line what the phone still does before it begins', () => {
+    const start = at('2026-10-26T18:00').getTime();
+    const line = (now: string) => stillBefore(ringsAhead(gym, at(now)), start, TZ);
+    expect(line('2026-10-26T12:00')).toBe('Notification 5:30 PM, call 5:45 PM');
+    expect(line('2026-10-26T17:35')).toBe('Call 5:45 PM');
+    // what comes when it begins is not before it
+    expect(line('2026-10-26T17:50')).toBe('');
   });
 
   it('gives a reminder the same, with its name and time', () => {

@@ -3,7 +3,7 @@
 
 import { ringHistory } from '../../modules/deepwork-call';
 import { reminderTimes, shownReminder } from './agenda';
-import { clock, clock24 } from './clock';
+import { clock, clock24, clockAt } from './clock';
 import { onBreak } from './focus';
 import { timeBefore } from './model';
 import { type AlarmKind, heard, type PhoneAlarm, planPhone, willRing } from './plan';
@@ -61,6 +61,17 @@ export function ringsAhead(state: AppState, now: Date): Ring[] {
       const about = own ? { reminder_id: own.id, title: shownReminder(own, state.profile), starts_at: a.starts_at } : { block_id: a.block_id };
       return { id: a.id, at: a.at, call: a.mode === 'call', label: label(a, own?.about === 'schedule'), maybe: a.kind === 'missed' || undefined, ...about };
     });
+}
+
+/** "Notification 7:30 PM, call 7:45 PM": what this phone still does before something begins. */
+export function stillBefore(rings: Ring[], start: number, tz: string): string {
+  const ahead = rings.filter((r) => !r.maybe && r.at < start);
+  const line = [ahead.find((r) => !r.call), ahead.find((r) => r.call)]
+    .filter((r) => r !== undefined)
+    .sort((a, b) => a.at - b.at)
+    .map((r) => `${r.call ? 'call' : 'notification'} ${clockAt(r.at, tz)}`)
+    .join(', ');
+  return line && line[0].toUpperCase() + line.slice(1);
 }
 
 /** In the order it happens. `lead`, `call`: minutes before; a call at 0 is at the time itself, null is none. */

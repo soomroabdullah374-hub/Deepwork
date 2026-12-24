@@ -2,6 +2,7 @@
 // the server's friendly message; a network failure becomes code "offline".
 
 import Constants from 'expo-constants';
+import { clockText } from './clock';
 import { deviceTimeZone } from './time';
 
 export const API_URL: string =
@@ -81,7 +82,7 @@ export async function call<T>(method: string, path: string, opts: CallOptions = 
 }
 
 export function errorMessage(err: unknown): string {
-  if (err instanceof ApiError) return err.message;
+  if (err instanceof ApiError) return clockText(err.message);
   if (err instanceof Error && err.message) return err.message;
   return 'Something went wrong. Please try again.';
 }
