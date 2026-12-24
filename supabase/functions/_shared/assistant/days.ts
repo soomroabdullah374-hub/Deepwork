@@ -44,21 +44,34 @@ const ANY_DAY = [
   / (?:[0-9]+|اگلے|دوسرے|اسی|ایک|دو|تین|چار|پانچ) (?:دن|روز) /,
 ];
 
-/** The days in their words; none when the words leave the day open. */
-export function daysSaid(said: string): SaidDay[] {
-  const text = ` ${plain(said)} `
+const WEEKS = / (?:weeks?|haft[aeo]n?|haftay|ہفت[ہے]|ہفتوں) /;
+const EVERY = / (?:every|each|daily|har|roz|roza+na|ہر|روز|روزانہ) /;
+
+/** Their words, with every day in one word of its own. */
+const spelled = (said: string): string =>
+  ` ${plain(said)} `
     .replace(/ (?:the )?day after tomorrow(?= )/g, ' parson')
     .replace(/ haft[ae]y? ko(?= )| ہفت[ہے] کو(?= )/g, ' saturday')
     // "these days"; "not today"
     .replace(/ aa?j ?kal(?= )| آج ?کل(?= )/g, '')
     .replace(/ not today(?= )| aa?j (?:nahin?|nai|nhi|na|mat)(?= )| آج (?:نہیں|نہ|مت)(?= )/g, '');
+
+/** The days in their words; none when the words leave the day open. */
+export function daysSaid(said: string): SaidDay[] {
+  const text = spelled(said);
   if (ANY_DAY.some((form) => form.test(text))) return [];
-  const weeks = / (?:weeks?|haft[aeo]n?|haftay|ہفت[ہے]|ہفتوں) /.test(text);
+  const weeks = WEEKS.test(text);
   return text.trim().split(' ').flatMap((word) => {
     const day = DAYS.find(([form]) => form.test(word))?.[1];
     // "kal se agle hafte": only the names of days are sure then
     return day && !(weeks && day.near) ? [{ word, ...day }] : [];
   });
+}
+
+/** "Call me at ten": not a word about the day. */
+export function noDaySaid(said: string): boolean {
+  const text = spelled(said);
+  return ![...ANY_DAY, WEEKS, EVERY].some((form) => form.test(text)) && !text.trim().split(' ').some((word) => DAYS.some(([form]) => form.test(word)));
 }
 
 /** A date from the model, and the days it can stand for. */
@@ -76,7 +89,7 @@ const isDay = (day: SaidDay, g: Given, today: string): boolean => {
   return day.near!.some((n) => dates.includes(addDays(today, n)) || (g.weekly && n === 0 && g.date === addDays(today, 1)));
 };
 
-const dated = (d: string) => `${WEEKDAYS_SHORT[weekdayOf(d)]} ${d}`;
+export const dated = (d: string) => `${WEEKDAYS_SHORT[weekdayOf(d)]} ${d}`;
 
 /**
  * What to tell the model when it put something on a day they did not name while a day they named

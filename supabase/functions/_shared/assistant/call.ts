@@ -26,7 +26,7 @@ import {
   WEEKDAYS_SHORT,
 } from '../time.ts';
 import { usualAnswer } from './answers.ts';
-import { calendarLine, comingYear, otherDay } from './days.ts';
+import { calendarLine, comingYear, dated, noDaySaid, otherDay } from './days.ts';
 import { busyLine, COULD_NOT, movedLine, savedLine, takenLine } from './lines.ts';
 import { type ChatMessage, chatJson, type ChatOptions } from './llm.ts';
 import { fromStandIn, planWithLlm, promptContext } from './planner.ts';
@@ -435,7 +435,8 @@ export function holdRepeat(a: CallAction, done: string[], said: string | null, s
 }
 
 // "5 baje phir call karna" is about the call, not about moving what the call is about.
-const CALL_ME = /\b(call|phone|remind\w*|yaad|bula\w*|alarm)\b/i;
+const CALL_ME = / (?:calls?|phone|remind[a-z]*|yaa?d|bula[a-z]*|alarm|کال|فون|یاد|الارم) /;
+const askForCall = (said: string) => CALL_ME.test(` ${plain(said)} `);
 
 /**
  * They asked for something on their plan at a time and the agent didn't move it (often
@@ -444,7 +445,7 @@ const CALL_ME = /\b(call|phone|remind\w*|yaad|bula\w*|alarm)\b/i;
  */
 export function askedMove(r: CallReply, offered: string[], said: string | null, scope: CallScope): CallAction | null {
   if (r.action.type !== 'none' || !r.asked_date || !r.asked_time || !targetOf(r.action, scope)) return null;
-  if (said && CALL_ME.test(said)) return null;
+  if (said && askForCall(said)) return null;
   return matchOffered({ ...r.action, type: 'move', date: r.asked_date, time: r.asked_time }, offered, said);
 }
 
@@ -484,7 +485,10 @@ export async function callReply(c: CallContext, history: CallLine[], said: strin
     };
   };
   const first = await answer(15_000);
-  const off = note ? null : wrongDate(first, said, c.today) ?? (c.about === 'note' ? null : forNothing(first, said));
+  const off = note ? '' : [
+    wrongDate(first, said, c.today) ?? notTheNext(first, said, c),
+    c.about === 'note' ? null : forNothing(first, said),
+  ].filter(Boolean).join(' ');
   if (!off) return holdOffer(first);
   messages.push({ role: 'assistant', content: JSON.stringify(first) }, { role: 'user', content: `${off} Return the whole JSON object again.` });
   // they are waiting on the phone: without a second answer the first one stands
@@ -495,6 +499,17 @@ export async function callReply(c: CallContext, history: CallLine[], said: strin
 export function wrongDate({ action: a, asked_date }: CallReply, said: string | null, today: string): string | null {
   const dates = [...new Set([a.date, asked_date].filter((d): d is string => !!d))];
   return said ? otherDay(said, dates.map((date) => ({ date, night: !!a.time && a.time < '05:00' })), today) : null;
+}
+
+/**
+ * "Call me at ten", without a day, is the next time the clock shows it, whatever day the talk was
+ * about: what to tell the agent when it took another one, or null.
+ */
+export function notTheNext({ action: a }: CallReply, said: string | null, c: Pick<CallContext, 'now' | 'today'>): string | null {
+  if (a.type !== 'remind' || !a.date || !a.time || !said || !askForCall(said) || !noDaySaid(said)) return null;
+  const next = a.time > c.now.slice(-5) ? c.today : addDays(c.today, 1);
+  if (a.date === next) return null;
+  return `They named no day, so it is the next time the clock shows ${a.time}: ${dated(next)}, not ${dated(a.date)}. If they named that day for this call before, keep it.`;
 }
 
 // "ammi ko phone karna hai", "I have to take my medicine": they said what the call is for

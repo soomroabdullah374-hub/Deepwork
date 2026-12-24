@@ -1,5 +1,5 @@
 import { assert, assertEquals, assertStringIncludes } from 'jsr:@std/assert@1';
-import { calendarLine, comingYear, daysSaid, inComingYear, otherDay, planOnOtherDay, weekFromToday } from '../_shared/assistant/days.ts';
+import { calendarLine, comingYear, daysSaid, inComingYear, noDaySaid, otherDay, planOnOtherDay, weekFromToday } from '../_shared/assistant/days.ts';
 import type { Plan, PlanAction } from '../_shared/assistant/schema.ts';
 
 const SUNDAY = '2026-10-25'; // the day all of this is said on
@@ -30,6 +30,17 @@ Deno.test('the days in their words, in all three ways of writing', () => {
   }
   // "next week" moves tomorrow, but a Friday stays a Friday
   assertEquals(words('agle hafte juma ko, kal nahi'), ['juma']);
+});
+
+Deno.test('whether they said a day at all', () => {
+  for (const said of [
+    'Aur mujhe raat das baje call karna, ammi ko phone karna hai', 'Call me at ten', 'remind me at 6 to water the plants, please',
+    'aaj kal main bhool jata hoon, 6 baje yaad dilana', 'مجھے رات دس بجے کال کرنا، امی کو فون کرنا ہے', 'Monica ko 6 baje phone karna hai, yaad dilana',
+  ]) assert(noDaySaid(said), said);
+  for (const said of [
+    'kal raat das baje call karna', 'Call me on Friday at six', 'aaj raat 10 baje', 'tonight at ten', 'on the 26th at 6', '3 din baad 6 baje', 'agle hafte 6 baje',
+    'roz raat das baje call karna', 'call me every day at ten', 'har subah 7 baje call karna', 'daily at 9', 'کل رات دس بجے', 'روز رات دس بجے کال کرنا', 'ہر صبح سات بجے',
+  ]) assert(!noDaySaid(said), said);
 });
 
 Deno.test('a day they did not say is looked at again', () => {

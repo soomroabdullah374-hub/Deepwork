@@ -780,6 +780,32 @@ Deno.test('on a call, a day they did not name and a call for nothing are looked 
   for (const said of ['Call me at ten, I have to take my medicine', 'مجھے رات دس بجے کال کرنا، دوائی لینی ہے']) {
     assertEquals((await ask(said, call(null), call('x'))).asked.length, 2, said);
   }
+
+  // A call at a time without a day is the next time the clock shows it, also when the talk was
+  // about tomorrow just before: a call that comes a day late is of no use.
+  const at = (date: string, time = '22:00', title: string | null = 'Ammi ko phone karna') => {
+    const c = call(title);
+    return { ...c, action: { ...c.action, date, time } };
+  };
+  const [today, tomorrow] = ['2026-10-25', '2026-10-26'];
+  for (const said of ['Aur mujhe raat das baje call karna, ammi ko phone karna hai', 'اور مجھے رات دس بجے کال کرنا، امی کو فون کرنا ہے', 'And call me at ten, I have to phone mum']) {
+    const late = await ask(said, at(tomorrow), at(today));
+    assertEquals([late.asked.length, late.date], [2, today], said);
+    assertStringIncludes(late.asked[1].messages.at(-1)!.content, 'the next time the clock shows 22:00: Sun 2026-10-25, not Mon 2026-10-26');
+  }
+  // that hour is over today: then it is tomorrow
+  assertEquals((await ask('Subah 7 baje call karna', at(tomorrow, '07:00'))).asked.length, 1);
+  const over = await ask('Subah 7 baje call karna', at(today, '07:00'), at(tomorrow, '07:00'));
+  assertEquals([over.asked.length, over.date], [2, tomorrow]);
+  // they did name the day, just now or when they were asked for the time
+  for (const said of ['Kal raat das baje call karna', 'Raat das baje', 'Call me on Monday at ten', 'mujhe parson nahi, kal das baje phone karna']) {
+    assertEquals((await ask(said, at(tomorrow))).asked.length, 1, said);
+  }
+  // both at once: told together, as there is only one more try
+  const both = await ask('Aur mujhe raat das baje call karna, ammi ko phone karna hai', at(tomorrow, '22:00', null), at(today));
+  assertEquals([both.asked.length, both.date, both.title], [2, today, 'Ammi ko phone karna']);
+  const told = both.asked[1].messages.at(-1)!.content;
+  assert(told.includes('Sun 2026-10-25') && told.includes('put it in "title"'), told);
 });
 
 Deno.test('no room left for the main model: the smaller one plans the change, and what is saved is said back', async () => {
