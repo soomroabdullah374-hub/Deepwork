@@ -508,7 +508,7 @@ const PHRASES: [Kind, RegExp][] = [
   ['leave', new RegExp(`^(?:(?:leave|forget) it|(?:(?:isay|is|ko|ab|yeh) )*(?:rehne|chhor)(?: ${LET})+)(?= |$)`)],
   ['never', /^(?:(?:do not|dont|never) (?:call|remind) me(?: again)?|(?:(?:ab|phir|dobara|mujhe|se) )*(?:call|yaad) (?:mat|nahi) (?:karna|karo|karein|dilana|dilao))(?= |$)/],
   ['not yet', /^(?:(?:i am )?not ready(?: yet)?|not (?:now|yet)|(?:mein )?abhi (?:mein )?(?:tayyar )?nahi(?: tayyar)?(?: hoon)?|(?:mein )?tayyar nahi(?: hoon)?)(?= |$)/],
-  ['busy', /^(?:(?:i am )?busy(?: (?:right )?now)?|(?:i (?:have no|dont have|do not have)|no) time(?: (?:right )?now)?|(?:(?:mein|hum|abhi|bohat) )*(?:busy|masroof) (?:hoon|hain)|(?:(?:abhi|mera|mere|paas|mein) )*(?:mood|time|waqt) nahi(?: hai)?)(?= |$)/],
+  ['busy', /^(?:(?:i am )?busy(?: (?:right )?now)?|(?:i (?:have no|dont have|do not have)|no) time(?: (?:right )?now)?|(?:(?:mein|hum|abhi|bohat) )*(?:busy|masroof) (?:hoon|hain)|(?:(?:abhi|mera|mere|paas|mein) )*(?:mood|time|waqt) nahi(?: (?:hai|abhi|mera|mere|paas))*)(?= |$)/],
   ['no', /^(?:(?:(?:ab|is|ki|koi) )*zaroorat nahi(?: hai)?|nahi|no(?: need)?|not need)(?= |$)/],
   ['wait', /^(?:(?:wait|hold on)(?: (?:for )?(?:a|1)(?: (?:minute|moment|second|bit))?)?|(?:give me )?(?:a|1) (?:minute|moment|second)|[12] minute(?: (?:ruko(?: jao)?|do|dein))?|ruko(?: jao)?(?: [12] minute)?)(?= |$)/],
   ['going', /^(?:(?:i am|we are) (?:going|coming|leaving|(?:already )?(?:there|here)|on (?:my|the|our) way)|i (?:have )?arrived|(?:i|we) will (?:go|come|be there)|(?:mein |hum )?(?:(?:ja|aa|nikal) (?:raha|rahi|rahe)|pohanch (?:gaya|gayi|gaye)|jata|jati) (?:hoon|hain))(?: now)?(?= |$)/],
@@ -593,7 +593,7 @@ const REMIND = new Set(
 const NOT_TODAY = [
   /^(?:not (?:today|this time)|leave it(?: for)? today|(?:i|we) can not(?: (?:do|start|make|go|come))?(?: it)? today)$/,
   /^(?:(?:i|we) (?:dont|do not) want to(?: (?:do|start)(?: it)?)?|(?:i (?:have no|dont have|do not have)|no) time) today$/,
-  /^(?=(?:.* )?aaj )(?:(?:aaj|mera|mere|paas) )*(?:mood|time|waqt) nahi(?: hai)?$/,
+  /^(?=(?:.* )?aaj(?: |$))(?:(?:aaj|mera|mere|paas) )*(?:mood|time|waqt) nahi(?: (?:hai|aaj|mera|mere|paas))*$/,
   /^(?:skip|cancel)(?: (?:it|this|that|the|session|thing|today|for|now))*$/,
   new RegExp(`^aaj (?:(?:ke liye|mein|hum|thing|${IT}) )*(?:nahi(?: (?:ho|ja|jana|jaoon|sakoon|sake|${LET}))*|(?:rehne|chhor|skip|cancel)(?: ${LET})*)$`),
   new RegExp(`^(?:(?:thing|${IT}) )*(?:skip|cancel)(?: ${LET})*(?: aaj)?$`),
