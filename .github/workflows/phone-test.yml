@@ -19,8 +19,8 @@ permissions:
   contents: read
 
 concurrency:
-  # a push without the word must not stop a test that is running
-  group: ${{ (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[phone')) && format('phone-test-{0}', github.ref) || github.run_id }}
+  # a push without the word must not stop a test that is running, and a test of some parts not the full one
+  group: ${{ (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[phone')) && format('phone-test-{0}{1}', github.ref, (inputs.only || contains(github.event.head_commit.message, '[phone:')) && '-parts' || '') || github.run_id }}
   cancel-in-progress: true
 
 jobs:
