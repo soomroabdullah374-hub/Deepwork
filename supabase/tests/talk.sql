@@ -5,6 +5,7 @@
 -- Run one part at a time (each a call of its own, under a minute; the free AI plan allows
 -- about two turns a minute):   select * from pg_temp.talk(1);   parts 1 to 6
 --                              select * from pg_temp.chat(1);   parts 1 and 2
+--                              select * from pg_temp.usual();   the everyday answers, which need no AI
 --
 -- Each part makes a throwaway account (for a call with a class every day at 14:00 and a goal every
 -- day at 20:00), talks, checks the plan afterwards and deletes the account.
@@ -191,6 +192,68 @@ begin
 
   r := pg_temp.call('DELETE', '/account', v_jwt);
   said := 'account deleted'; ok := r.status = 200; status := r.status; ms := null; answer := null; cards := null; return next;
+end $$;
+
+
+-- "Later", "I'm busy", "not today" on the call before a session: understood without the AI, so at
+-- once (under a second), and the session on the calendar moves with them.
+create or replace function pg_temp.usual()
+returns table (said text, ok boolean, status int, ms int, answer text, action text, starts text)
+language plpgsql as $$
+declare
+  v_jwt   text;
+  v_id    text;
+  v_was   timestamptz;
+  v_is    timestamptz;
+  v_lang  text;
+  t       jsonb;
+  t0      timestamptz;
+  r       extensions.http_response;
+  b       jsonb;
+begin
+  perform extensions.http_set_curlopt('CURLOPT_TIMEOUT_MS', '30000');
+  r := pg_temp.call('POST', '/auth/sign-up', '', jsonb_build_object('email', 'talk-' || encode(extensions.gen_random_bytes(5), 'hex') || '@example.com',
+         'password', encode(extensions.gen_random_bytes(18), 'hex'), 'name', 'Abdullah'));
+  v_jwt := pg_temp.j(r.content) ->> 'jwt';
+  if v_jwt is null then said := 'sign up'; ok := false; status := r.status; answer := left(r.content, 200); return next; return; end if;
+
+  begin
+    perform pg_temp.call('GET', '/state', v_jwt);
+    r := pg_temp.call('POST', '/commitments', v_jwt, jsonb_build_object('title', 'Physics chapter', 'focus', true, 'weekdays', '[]'::jsonb, 'duration_min', 30,
+           'start_time', to_char((now() + interval '15 minutes') at time zone 'Asia/Karachi', 'HH24:MI'), 'one_off_date', ((now() + interval '15 minutes') at time zone 'Asia/Karachi')::date));
+    select x ->> 'id', (x ->> 'starts_at')::timestamptz into v_id, v_was from jsonb_array_elements(pg_temp.j((pg_temp.call('GET', '/state', v_jwt)).content) -> 'blocks') x where x ->> 'title' = 'Physics chapter';
+
+    for t in select value from jsonb_array_elements('[
+      {"lang": "en",      "say": "Can we do it ten minutes later?", "type": "snooze", "moves": 10},
+      {"lang": "en",      "say": "I''m busy right now",             "type": "none",   "moves": 0, "asks": true},
+      {"lang": "ur-Latn", "say": "Main das minute baat karunga",    "type": "snooze", "moves": 10},
+      {"lang": "ur-Latn", "say": "Kya hum pandra minute baad kar sakte hain?", "type": "snooze", "moves": 15},
+      {"lang": "ur-Latn", "say": "Theek hai, main tayyar hoon",     "type": "none",   "moves": 0},
+      {"lang": "ur-Latn", "say": "Aaj time nahi hai mere paas",     "type": "skip",   "moves": 0}]'::jsonb) loop
+      if v_lang is distinct from t ->> 'lang' then
+        v_lang := t ->> 'lang';
+        perform pg_temp.call('PATCH', '/profile', v_jwt, jsonb_build_object('language', v_lang));
+      end if;
+      t0 := clock_timestamp();
+      r := pg_temp.call('POST', '/call/turn', v_jwt, jsonb_build_object('about', 'block', 'block_id', v_id, 'said', t ->> 'say', 'history', jsonb_build_array(jsonb_build_object('who', 'agent',
+             'text', case v_lang when 'en' then 'Physics chapter starts in 15 minutes. Are you ready?' else 'Physics chapter 15 minute mein shuru hai. Kya aap tayyar hain?' end))));
+      b := pg_temp.j(r.content);
+      said := t ->> 'say'; status := r.status; ms := (extract(epoch from clock_timestamp() - t0) * 1000)::int;
+      answer := b -> 'reply' ->> 'text';
+      action := concat_ws(' ', b -> 'action' ->> 'type', b -> 'action' ->> 'minutes', case when (b ->> 'end_call')::boolean then 'hangs up' end);
+      select (x ->> 'starts_at')::timestamptz into v_is from jsonb_array_elements(pg_temp.j((pg_temp.call('GET', '/state', v_jwt)).content) -> 'blocks') x where x ->> 'id' = v_id;
+      starts := to_char(v_was at time zone 'Asia/Karachi', 'HH24:MI') || ' -> ' || to_char(v_is at time zone 'Asia/Karachi', 'HH24:MI');
+      ok := r.status = 200 and ms < 1000 and b -> 'action' ->> 'type' = t ->> 'type' and v_is - v_was = make_interval(mins => (t ->> 'moves')::int)
+            and (t ->> 'asks' is null or (not (b ->> 'end_call')::boolean and answer like '%?'));
+      v_was := v_is;
+      return next;
+    end loop;
+  exception when others then
+    said := coalesce(said, '') || ' (stopped)'; ok := false; answer := sqlerrm; return next;
+  end;
+
+  r := pg_temp.call('DELETE', '/account', v_jwt);
+  said := 'account deleted'; ok := r.status = 200; status := r.status; ms := null; answer := null; action := null; starts := null; return next;
 end $$;
 
 select * from pg_temp.talk(1);
