@@ -768,6 +768,16 @@ function shortAnswer(said: Set<Kind>, asks: boolean, { state, now, subject, hist
 const inRoman = (text: string): string =>
   capital(text.replace(/(^|(?:haan|ji|nahi|aaj|kal|abhi|phir|aur|acha|hai|ok|yes) )mein\b/g, '$1main').replace(/\b(allah|khuda) hafiz\b/g, (_, who) => `${capital(who)} Hafiz`));
 
+/**
+ * A Roman Urdu line in which the model wrote a word or two in Urdu letters ("phone karne ke لیے"):
+ * those in Roman ones as well. As it is when one of them is not known, or all of it is Urdu.
+ */
+export function strayUrdu(line: string): string {
+  if (!URDU_SCRIPT.test(line) || !/[a-z]/i.test(line)) return line;
+  const roman = line.replace(/[\u0620-\u06D3\u06D5-\u06FF]+/g, (word) => COMMON.get(word) || URDU.get(word) || word).replace(/،/g, ',').replace(/۔/g, '.');
+  return URDU_SCRIPT.test(roman) ? line : roman;
+}
+
 /** The answer to one of the usual things, as the model would give it; null: ask the model. */
 export function usualAnswer(said: string, situation: Situation): CallReply | null {
   const { state, subject, history } = situation;

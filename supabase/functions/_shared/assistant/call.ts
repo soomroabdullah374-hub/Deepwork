@@ -25,7 +25,7 @@ import {
   WEEKDAYS_LONG,
   WEEKDAYS_SHORT,
 } from '../time.ts';
-import { usualAnswer } from './answers.ts';
+import { strayUrdu, usualAnswer } from './answers.ts';
 import { calendarLine, comingYear, dated, noDaySaid, otherDay } from './days.ts';
 import { busyLine, COULD_NOT, movedLine, savedLine, takenLine } from './lines.ts';
 import { type ChatMessage, chatJson, type ChatOptions } from './llm.ts';
@@ -959,8 +959,8 @@ export async function callTurn(input: TurnInput, ask: typeof callReply = callRep
   const language = languageOf(line.voice);
   const finished = outcome.ok && (outcome.finished === true || (instead && outcome.changed));
   return {
-    heard: reply.heard || (said ?? ''),
-    reply: { text: line.text, voice: language === 'en' ? line.voice : await script(line.voice, line.text), language },
+    heard: strayUrdu(reply.heard || (said ?? '')),
+    reply: { text: strayUrdu(line.text), voice: language === 'en' ? line.voice : await script(line.voice, line.text), language },
     action: {
       type: action.type,
       ok: outcome.ok,

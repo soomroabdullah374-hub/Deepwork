@@ -572,6 +572,19 @@ Deno.test('a turn: said, done, and remembered', async () => {
   });
 });
 
+Deno.test('a turn: a word in Urdu letters on a Roman line is written in Roman ones for the screen', async () => {
+  const shown = async (text: string, heard = 'haan') => {
+    const out = await turn({ said: 'koi aur baat' }, [{ heard, reply: text, reply_voice: 'ٹھیک ہے۔' }], true).run();
+    return [out.reply.text, out.heard, out.reply.voice];
+  };
+  assertEquals(await shown('Theek hai, aaj raat das baje call kar deta hoon, ammi ko phone karne ke لیے.', 'raat دس baje'), [
+    'Theek hai, aaj raat das baje call kar deta hoon, ammi ko phone karne ke liye.', 'raat 10 baje', 'ٹھیک ہے۔',
+  ]);
+  assertEquals((await shown('Ji بالکل, کل shaam ٹھیک rahega?'))[0], 'Ji bilkul, kal shaam theek rahega?');
+  // a word it doesn't know, or a line all in Urdu: better as it is than half of it
+  for (const text of ['Theek hai, قطب مینار kal.', 'ٹھیک ہے، کل شام پانچ بجے ملتے ہیں۔']) assertEquals((await shown(text))[0], text);
+});
+
 Deno.test('a turn: the usual answers need no model, and no free times are looked up for them', async () => {
   const usual = async (said: string, input: Partial<TurnInput> = {}, romanUrdu = false) => {
     const t = turn({ said, ...input }, [], romanUrdu); // asked, the model would throw
