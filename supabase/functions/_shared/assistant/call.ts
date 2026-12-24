@@ -33,7 +33,7 @@ import { fromStandIn, planWithLlm, promptContext } from './planner.ts';
 import type { Question } from './questions.ts';
 import { plain } from './quick.ts';
 import { MUTATING_TYPES, type ResolvedAction, resolvePlan } from './resolve.ts';
-import { inLanguage } from './saying.ts';
+import { inLanguage, titled } from './saying.ts';
 import { forVoice, URDU_SCRIPT } from './script.ts';
 
 export const CALL_ACTIONS = ['none', 'start', 'snooze', 'move', 'skip', 'done', 'add', 'remind', 'plan', 'change'] as const;
@@ -92,7 +92,7 @@ export const CallReplySchema = z.object({
       minutes: z.number().int().nullish().catch(null),
       date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullish().catch(null),
       time: clock.nullish().catch(null),
-      title: z.string().transform((t) => t.trim().slice(0, 80)).nullish().catch(null),
+      title: z.string().transform((t) => titled(t.trim().slice(0, 80))).nullish().catch(null),
       focus: z.boolean().nullish().catch(null),
       request: z.string().nullish().catch(null),
     })

@@ -4,6 +4,7 @@
 
 import { z } from 'npm:zod@3.25.76';
 import { WEEKDAYS_SHORT } from '../time.ts';
+import { titled } from './saying.ts';
 
 export const ACTION_TYPES = [
   'add_commitment',
@@ -127,7 +128,7 @@ const before = z.number().transform((n) => Math.min(240, Math.max(0, Math.round(
 export const ActionSchema = z.object({
   type: z.enum(ACTION_TYPES),
   summary: clip(120).default(''),
-  title: opt(clip(80)),
+  title: opt(clip(80).transform(titled)),
   goal_id: opt(z.string().trim().min(1)),
   session_id: opt(z.string().trim().min(1)),
   commitment_id: opt(z.string().trim().min(1)),

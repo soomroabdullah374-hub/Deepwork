@@ -63,6 +63,9 @@ export function sayWhen(date: string, time: string, today: string): Question {
 
 export const capital = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 
+/** What they call something, on a card and in their plan: "gym" is "Gym", "iPhone repair" stays. */
+export const titled = (s: string): string => (/^\p{Ll}\p{Lu}/u.test(s) ? s : capital(s));
+
 /** One line of a call: what stands on the screen, and what the voice reads. */
 export const inLanguage = ([en, roman, urdu]: Question, inUrdu: boolean): { text: string; voice: string } =>
   inUrdu ? { text: capital(roman), voice: urdu } : { text: capital(en), voice: capital(en) };

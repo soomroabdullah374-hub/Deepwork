@@ -1,4 +1,5 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1';
+import { CallReplySchema } from '../_shared/assistant/call.ts';
 import { PlanSchema } from '../_shared/assistant/schema.ts';
 
 const action = (over: Record<string, unknown>) => ({
@@ -63,4 +64,14 @@ Deno.test('the newer actions: 0 minutes is an answer, dates may carry a time', (
   assertEquals([alerts.lead_min, alerts.call_lead_min], [15, 0]);
   assertEquals([goal.from_date, goal.until_date, goal.rule?.start_time], ['2026-11-01', '2027-01-15', '21:00']);
   assertEquals([call.mode, call.title, call.focus], ['call', undefined, undefined]);
+});
+
+Deno.test('a title begins with a capital letter, however it was said', () => {
+  const titles = (...list: string[]) =>
+    PlanSchema.parse({ reply_language: 'en', reply_text: '', reply_tts: '', actions: list.map((title) => ({ type: 'add_commitment', summary: '', title })) }).actions.map((a) => a.title);
+  assertEquals(titles('gym', ' doctor appointment', 'Python study', 'ammi ko phone karna'), ['Gym', 'Doctor appointment', 'Python study', 'Ammi ko phone karna']);
+  assertEquals(titles('iPhone repair', 'امی کو فون کرنا', '5 km run'), ['iPhone repair', 'امی کو فون کرنا', '5 km run']);
+  // the same on a call
+  const said = (title: string | null) => CallReplySchema.parse({ heard: '', reply: 'Okay.', action: { type: 'add', title }, end_call: false }).action.title;
+  assertEquals([said('  gym '), said('eBay parcel'), said(null)], ['Gym', 'eBay parcel', null]);
 });
