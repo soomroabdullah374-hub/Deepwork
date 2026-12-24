@@ -75,7 +75,7 @@ Settings → Vault, under the name in brackets); an Edge Function secret wins.
 
 Optional: `LLM_MODEL` (default `openai/gpt-oss-120b` on Groq), `LLM_FALLBACK_MODEL` (the models
 that stand in for it, best first, with commas between them; default on Groq
-`openai/gpt-oss-20b,qwen/qwen3.8-27b`), `ELEVENLABS_VOICE_ID`, `ELEVENLABS_MODEL_ID`,
+`qwen/qwen3.8-27b,openai/gpt-oss-20b`; the last one also does the small jobs), `ELEVENLABS_VOICE_ID`, `ELEVENLABS_MODEL_ID`,
 `FCM_PROJECT_ID` (default: the service account's project). `GET /functions/v1/api/health` shows
 what is configured.
 
@@ -163,7 +163,8 @@ SQL editor); `supabase/tests/talk.sql` holds whole conversations and calls. The 
 (72 things people say, some of them right after another) is `supabase/tests/assistant_eval.sql`,
 run the same way; it calls `POST /assistant/eval` with the project's cron secret from Vault and
 answers with the pass count and the failures. Name the cases: each one costs one or two of the
-model's requests of the day. `"stand_in": 1` (or 2) examines a model that stands in for the main one.
+model's requests of the day. `"stand_in": 1` (or 2) examines a model that stands in for the main one,
+`{"calls": [1, 2]}` what it makes of sentences on a call (`_shared/assistant/call_eval.ts`).
 `POST /assistant/voice-check` (same secret) runs speech → text → plan → speech with the real
 providers, using the clips in `supabase/tests/audio` or ElevenLabs.
 

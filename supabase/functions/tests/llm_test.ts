@@ -1,4 +1,5 @@
 import { assert, assertEquals, assertStringIncludes } from 'jsr:@std/assert@1';
+import { config } from '../_shared/env.ts';
 import { chatJson, smallJob } from '../_shared/assistant/llm.ts';
 
 const MAIN = 'openai/gpt-oss-120b';
@@ -315,8 +316,10 @@ Deno.test('a model that is down hands over to the next one', async () => {
 
 Deno.test('a small job leaves the main model alone', () => {
   Deno.env.set('LLM_API_KEY', 'gsk_test');
+  // what stands in for the main one keeps its room for what people say as well
   const { model, standIns, maxTokens } = smallJob({ maxTokens: 900 });
   assertEquals([model, standIns, maxTokens], [SMALL, [THIRD], 900]);
+  assertEquals(config.llm.standIns, [THIRD, SMALL]);
   Deno.env.set('LLM_FALLBACK_MODEL', 'some/other');
   assertEquals([smallJob().model, smallJob().standIns], ['some/other', []]);
   Deno.env.delete('LLM_FALLBACK_MODEL');

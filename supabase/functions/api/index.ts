@@ -87,6 +87,7 @@ import { isAutoApplicable, MUTATING_TYPES, type ResolvedAction, resolvePlan } fr
 import { type Plan, PlanSchema } from '../_shared/assistant/schema.ts';
 import { draftPlan } from '../_shared/assistant/draft.ts';
 import { EVAL_CASES, runEval, runVoiceCheck, type VoicePhrase } from '../_shared/assistant/eval.ts';
+import { CALL_CASES, runCallEval } from '../_shared/assistant/call_eval.ts';
 import { hasCronSecret } from '../_shared/cron.ts';
 
 type Params = Record<string, string>;
@@ -929,11 +930,15 @@ route('POST', '/assistant/speak', async (ctx) => {
 // The eval runs real model calls, so only the project's own cron secret may start it.
 route('POST', '/assistant/eval', async (ctx) => {
   if (!(await hasCronSecret(ctx.req))) throw new HttpError(401, 'unauthorized', 'Not allowed.');
-  const body = await readJson<{ cases?: unknown; stand_in?: unknown }>(ctx.req);
+  const body = await readJson<{ cases?: unknown; calls?: unknown; stand_in?: unknown }>(ctx.req);
   // each case costs a few thousand of the day's free tokens, so they are always named
-  const cases = (Array.isArray(body.cases) ? body.cases.map(Number) : []).filter((n) => EVAL_CASES.some((c) => c.n === n));
+  const named = (list: unknown, of: { n: number }[]) => (Array.isArray(list) ? list.map(Number) : []).filter((n) => of.some((c) => c.n === n));
+  const standIn = Number(body.stand_in ?? 0) || 0;
+  const calls = named(body.calls, CALL_CASES);
+  if (calls.length) return json(await runCallEval(calls, standIn));
+  const cases = named(body.cases, EVAL_CASES);
   if (!cases.length) throw new HttpError(400, 'invalid', 'Which cases?');
-  const out = await runEval(cases, Number(body.stand_in ?? 0) || 0);
+  const out = await runEval(cases, standIn);
   return json({ ...out, provider: config.llm.label, model: config.llm.model });
 });
 

@@ -21,6 +21,10 @@ const WAS_DONE = new RegExp(`\\b(?:(?:has|have) ${ALSO}been|is|are|was|were) ${A
 /** "Reminder set for ...", not "the updated class" or "should be set". */
 const NOUN_DONE = new RegExp(`^((?:(?!\\b(?:here|is|are|was|were|will|can|could|should|would|must|may|do|does|did|has|have|to|be|not|no)\\b|['’]ll)[^,;])*?\\b(?!(?:a|an|the|your|my|our|this|that|every|any|and)\\b)[\\w’'-]+) (${DID})\\b(?! (?:your|the|a|an|my|it|them|this|that)\\b)`, 'i');
 
+/** "Gym is on your plan now." What is there already, or a reason, stays. */
+const IS_THERE = /\b(?:is|are)(?: (?:now|also|both))* ((?:on|in) your (?:plan|schedule|calendar|week))\b/gi;
+const AS_IT_IS = /\b(?:already|so|but|because|since)\b/i;
+
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 function english(sentence: string): string {
@@ -31,7 +35,7 @@ function english(sentence: string): string {
     const to = (did: string) => VERBS[did.toLowerCase()];
     return `${lead}I'll ${rest.replace(I_DID, (_, did: string) => to(did)).replace(AND_DID, (_, and: string, did: string) => `${and} ${to(did)}`)}`;
   }
-  return lead + rest
+  return lead + (AS_IT_IS.test(rest) ? rest : rest.replace(IS_THERE, 'will be $1'))
     .replace(WAS_DONE, 'will be $1')
     .split(/((?:,|;| and| but) )/)
     .map((part) => part.replace(NOUN_DONE, '$1 will be $2'))

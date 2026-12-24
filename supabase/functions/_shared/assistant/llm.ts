@@ -53,9 +53,9 @@ export interface ChatOptions {
   waitBudgetMs?: number;
 }
 
-/** For a small job: the smaller model and what stands in for it. The main one's few requests are for what people say. */
+/** For a small job: the smallest model and what stands in for it. The main one's few requests are for what people say. */
 export function smallJob(opts: ChatOptions = {}): ChatOptions {
-  const [model, ...standIns] = config.llm.standIns;
+  const [model, ...standIns] = config.llm.standIns.toReversed();
   return { model, standIns, reasoningEffort: 'low', ...opts };
 }
 

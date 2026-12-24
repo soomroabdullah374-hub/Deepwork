@@ -7,7 +7,7 @@ import { type PlanResult, planWithLlm, sayAgainPlan, withShortIds } from './plan
 import type { PromptContext } from './prompt.ts';
 import { plain } from './quick.ts';
 import { MUTATING_TYPES, type ResolvedAction } from './resolve.ts';
-import type { Plan, PlanAction } from './schema.ts';
+import { ActionSchema, type Plan, type PlanAction } from './schema.ts';
 
 export interface Earlier {
   transcript: string;
@@ -76,6 +76,16 @@ const sameThing = (a: PlanAction, b: PlanAction) =>
   (!!a.title && plain(a.title) === plain(b.title ?? '')) ||
   (target(a) === target(b) && (!a.title || !b.title || a.start_local === b.start_local));
 
+/** Everything an action does; two that differ only in their wording are equal. */
+const does = (a: PlanAction) => JSON.stringify({ ...ActionSchema.parse(a), summary: '' });
+
+/** "Leave the gym", and the answer is the same plan again, gym and all. */
+function notHeard(open: Plan, next: Plan, text: string): string | null {
+  if (!TAKES_BACK.test(` ${plain(text)} `)) return null;
+  const [before, now] = [open, next].map((p) => p.actions.filter(isChange).map(does).sort().join());
+  return before && before === now ? `That is the earlier plan again, but they said "${text}". Leave out what they no longer want, or correct it.` : null;
+}
+
 const SAY_AGAIN = [sayAgainPlan('en'), sayAgainPlan('ur-Latn')].map((p) => p.reply_text);
 const withoutQuestion = (s: string) => s.replace(/[^.!?؟۔]*[?؟]\s*$/, '').trim();
 
@@ -109,6 +119,11 @@ export function keepOpen(open: Plan, next: Plan, text: string): Plan {
 export async function planNext(before: Earlier | null, text: string, ctx: PromptContext, opts: ChatOptions = {}): Promise<PlanResult> {
   if (!before) return await planWithLlm(text, ctx, [], opts);
   const next = followUp(before, text, ctx.ids);
-  const result = await planWithLlm(next.text, ctx, next.history, { ...opts, said: next.said });
-  return before.now === 'waiting' ? { ...result, plan: keepOpen(before.plan, result.plan, text) } : result;
+  const waiting = before.now === 'waiting';
+  const result = await planWithLlm(next.text, ctx, next.history, {
+    ...opts,
+    said: next.said,
+    wrong: waiting ? (plan) => notHeard(before.plan, plan, text) : undefined,
+  });
+  return waiting ? { ...result, plan: keepOpen(before.plan, result.plan, text) } : result;
 }

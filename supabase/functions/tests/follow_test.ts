@@ -1,9 +1,10 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1';
-import { earlier, followUp, keepOpen, stillOpen } from '../_shared/assistant/follow.ts';
-import { sayAgainPlan } from '../_shared/assistant/planner.ts';
+import { earlier, followUp, keepOpen, planNext, stillOpen } from '../_shared/assistant/follow.ts';
+import { promptContext, sayAgainPlan } from '../_shared/assistant/planner.ts';
 import { quickPlan } from '../_shared/assistant/quick.ts';
 import { type Plan, type PlanAction, PlanSchema } from '../_shared/assistant/schema.ts';
 import type { ResolvedAction } from '../_shared/assistant/resolve.ts';
+import { makeState, NOW } from './fixtures.ts';
 
 const plan = (reply_text: string, ...actions: Partial<PlanAction>[]): Plan =>
   PlanSchema.parse({ reply_language: 'en', reply_text, reply_tts: reply_text, actions });
@@ -106,4 +107,40 @@ Deno.test('the model reads the earlier request with its plan, and whether it is 
   const gone = followUp({ transcript: 'Gym tomorrow at 7', plan: waiting, now: 'gone' }, 'then at 8', {});
   assert(gone.text.includes('nothing of it is saved') && !gone.text.includes('still stands'), gone.text);
   assertEquals(gone.said, 'Gym tomorrow at 7\nthen at 8');
+});
+
+/** What they say while `before` waits for a yes; the model gives these answers one after the other. */
+async function goesOn(before: Plan, text: string, ...answers: Plan[]) {
+  Deno.env.set('LLM_API_KEY', 'gsk_test');
+  const asked: string[] = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = ((_url: string, init: RequestInit) => {
+    asked.push(JSON.parse(String(init.body)).messages.at(-1).content);
+    return Promise.resolve(Response.json({ model: 'm', choices: [{ message: { content: JSON.stringify(answers.shift()) } }] }));
+  }) as typeof fetch;
+  try {
+    const { plan } = await planNext({ transcript: 'x', plan: before, now: 'waiting' }, text, promptContext(makeState(), NOW));
+    return { asked, left: plan.actions.map((a) => a.title ?? a.type) };
+  } finally {
+    globalThis.fetch = real;
+    Deno.env.delete('LLM_API_KEY');
+  }
+}
+
+Deno.test('they take something back and the answer is the same plan again: it is asked for once more', async () => {
+  // as the database keeps it: the same plan with its fields in another order
+  const both = JSON.parse(JSON.stringify(plan('Both.', gym, milk)), (_, v) => v && !Array.isArray(v) && typeof v === 'object' ? Object.fromEntries(Object.entries(v).reverse()) : v);
+  const again = plan('Gym and milk are on your plan.', { ...gym, summary: 'Gym' }, milk);
+  const onlyMilk = plan('Only the milk then.', milk);
+  for (const text of ['gym rehne do', 'Forget the gym', 'جم رہنے دو']) {
+    const { asked, left } = await goesOn(both, text, again, onlyMilk);
+    assertEquals([asked.length, left], [2, ['Buy milk']], text);
+    assert(asked[1].includes(text), asked[1]);
+  }
+  // still the same: then it is this one, which they see before it is saved
+  assertEquals((await goesOn(both, 'gym rehne do', again, again)).left, ['Gym', 'Buy milk']);
+  // it did change something, or they took nothing back
+  assertEquals((await goesOn(both, 'gym rehne do', onlyMilk)).asked.length, 1);
+  assertEquals((await goesOn(both, 'No, make it two hours', plan('Two hours.', { ...gym, duration_min: 120 }, milk))).asked.length, 1);
+  assertEquals((await goesOn(both, 'hmm', again)).asked.length, 1);
 });

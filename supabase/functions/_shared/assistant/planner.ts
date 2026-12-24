@@ -255,13 +255,14 @@ export const fromStandIn = (model: string | null) => !!model && model !== config
 /**
  * Ask the model for a plan. `history` carries an earlier exchange when the user answers
  * one of the assistant's questions (its plan through withShortIds()); `said` is then everything
- * in their own words, without what the assistant wrote around it.
+ * in their own words, without what the assistant wrote around it. `wrong` says what else is not
+ * right with a plan (which has real ids by then), and the model is asked once more.
  */
 export async function planWithLlm(
   text: string,
   ctx: PromptContext,
   history: ChatMessage[] = [],
-  { said = text, ...opts }: ChatOptions & { said?: string } = {},
+  { said = text, wrong, ...opts }: ChatOptions & { said?: string; wrong?: (plan: Plan) => string | null } = {},
 ): Promise<PlanResult> {
   // Someone is waiting for the answer, and the app gives up after 30 seconds.
   opts = { maxTokens: 2000, moreTokens: 3500, standIns: config.llm.standIns, patienceMs: 4000, waitBudgetMs: 12_000, ...opts };
@@ -293,7 +294,7 @@ export async function planWithLlm(
     if (parsed.success) {
       plan = inComingYear(parsed.data, said, ctx.today);
       complaint = wrongDay(plan) ?? planOnOtherDay(plan, said, ctx.today) ?? callInTwo(plan, said) ??
-        addedTwice(plan, said, ctx.commitments) ?? otherOneMoved(plan, said, ctx);
+        addedTwice(plan, said, ctx.commitments) ?? otherOneMoved(plan, said, ctx) ?? wrong?.(withRealIds(plan, ctx.ids)) ?? null;
     } else complaint = `That JSON does not match the schema (${describeIssues(parsed.error)}).`;
     if (!complaint) break;
     messages = [

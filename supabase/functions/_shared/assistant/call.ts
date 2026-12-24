@@ -461,7 +461,7 @@ export function holdOffer(r: CallReply): CallReply {
 /** Someone is on the phone: never wait out a rate limit when another model can answer. */
 const onTheLine = (opts: ChatOptions = {}): ChatOptions => ({ standIns: config.llm.standIns, ...opts });
 
-export async function callReply(c: CallContext, history: CallLine[], said: string | null, note?: string): Promise<CallReply> {
+export async function callReply(c: CallContext, history: CallLine[], said: string | null, note?: string, opts: ChatOptions = {}): Promise<CallReply> {
   const messages: ChatMessage[] = [
     { role: 'system', content: callSystemPrompt(c) },
     { role: 'user', content: callUserMessage(history, said) },
@@ -473,7 +473,7 @@ export async function callReply(c: CallContext, history: CallLine[], said: strin
       CALL_JSON_SCHEMA as unknown as Record<string, unknown>,
       'deepwork_call',
       // The provider counts the answer cap against its per-minute limit, so keep it close to what a turn needs.
-      onTheLine({ reasoningEffort: 'low', maxTokens: 700, waitBudgetMs }),
+      onTheLine({ reasoningEffort: 'low', maxTokens: 700, waitBudgetMs, ...opts }),
     );
     const parsed = CallReplySchema.safeParse(out.data);
     if (!parsed.success || !parsed.data.reply) throw new HttpError(502, 'ai_failed', 'The call agent could not answer.');

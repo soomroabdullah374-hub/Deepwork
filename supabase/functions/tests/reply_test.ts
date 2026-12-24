@@ -20,6 +20,8 @@ Deno.test('what still waits for a yes does not sound done: the replies the model
     ['Gym has been added for tomorrow and your class was moved to 4 pm.', 'Gym will be added for tomorrow and your class will be moved to 4 pm.'],
     ["I have added gym and moved your class to 4 pm.", "I'll add gym and move your class to 4 pm."],
     ['Done! Gym is added for Friday at 7 pm.', 'Gym will be added for Friday at 7 pm.'],
+    ['Gym and milk reminder are on your plan.', 'Gym and milk reminder will be on your plan.'],
+    ['Gym is now in your calendar for Friday at 7 pm.', 'Gym will be in your calendar for Friday at 7 pm.'],
     ['Gym kal shaam 7 baje add kar diya gaya hai.', 'Gym kal shaam 7 baje add karna hai.'],
     ['Kal ki class 4 baje shift kar di gayi hai.', 'Kal ki class 4 baje shift karni hai.'],
     ['Kal ki class 4 baje add kar di gayi.', 'Kal ki class 4 baje add karni hai.'],
@@ -38,6 +40,8 @@ Deno.test('what still waits for a yes does not sound done: the replies the model
 
 Deno.test('what is right already stays as it is', () => {
   for (const fine of [
+    'Your class is already on your plan at 10.',
+    "The doctor is on your plan at 3, so I'll add the gym at 5.",
     'Gym tomorrow at 7 pm.',
     "I'll add gym tomorrow at 7 pm.",
     'Okay, I’ll remind you to drink water in 20 minutes.',

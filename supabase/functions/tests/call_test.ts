@@ -821,7 +821,7 @@ Deno.test('on a call, a day they did not name and a call for nothing are looked 
   assert(told.includes('Sun 2026-10-25') && told.includes('put it in "title"'), told);
 });
 
-Deno.test('no room left for the main model: the smaller one plans the change, and what is saved is said back', async () => {
+Deno.test('no room left for the main model: another one plans the change, and what is saved is said back', async () => {
   const gym = { reply_language: 'en', reply_text: 'Ok.', reply_tts: 'Ok.', actions: [{ type: 'add_commitment', summary: 'Add gym', title: 'Gym', start_local: '2026-10-26T18:00', duration_min: 60 }] };
   const wanted = { action: action({ type: 'change', request: 'Add gym tomorrow at 6 pm' }), reply: 'Setting it up.', reply_voice: 'Setting it up.', end_call: true };
   const talk = async (room: Record<string, boolean>, plan: object = gym, wait = '20', answer: Partial<CallReply> = wanted) => {
@@ -847,14 +847,14 @@ Deno.test('no room left for the main model: the smaller one plans the change, an
   };
   const main = await talk({ '120b': true });
   assertEquals([main.asked, main.saved, main.notes.length, main.out.reply.text, main.out.end_call], [['120b'], true, 1, 'Setting it up.', true]);
-  const smaller = await talk({ '20b': true });
-  assertEquals([smaller.asked, smaller.saved, smaller.out.changed, smaller.out.end_call], [['120b', '20b'], true, true, false]);
-  assertEquals([smaller.out.reply.text, smaller.notes.length], ['Saved: Gym, tomorrow at 6 PM. Anything else?', 1]);
-  const urdu = await talk({ '20b': true }, gym, '20', { ...wanted, reply: 'Theek hai, kar deta hoon.', reply_voice: 'ٹھیک ہے، کر دیتا ہوں۔' });
+  const other = await talk({ '27b': true });
+  assertEquals([other.asked, other.saved, other.out.changed, other.out.end_call], [['120b', '27b'], true, true, false]);
+  assertEquals([other.out.reply.text, other.notes.length], ['Saved: Gym, tomorrow at 6 PM. Anything else?', 1]);
+  const urdu = await talk({ '27b': true }, gym, '20', { ...wanted, reply: 'Theek hai, kar deta hoon.', reply_voice: 'ٹھیک ہے، کر دیتا ہوں۔' });
   assertEquals([urdu.out.reply.text, urdu.out.reply.voice], ['Save ho gaya: Gym, kal shaam 6 baje. Aur kuch?', 'محفوظ ہو گیا: Gym، کل شام چھ بجے۔ اور کچھ؟']);
   // more than a day and a time: the agent says that itself
   const weekly = { ...gym, actions: [{ ...gym.actions[0], repeat_weekdays: [1] }] };
-  const repeated = await talk({ '20b': true }, weekly);
+  const repeated = await talk({ '27b': true }, weekly);
   assertEquals(repeated.out.reply.text, 'Gym is in, every Monday at 6. Is that right?');
   assertStringIncludes(repeated.notes[1]!, 'In their plan now: Gym, added');
   // both are busy: nobody hears that it can't be done, and nobody waits half a minute for it
