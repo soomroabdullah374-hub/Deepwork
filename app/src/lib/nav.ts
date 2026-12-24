@@ -1,7 +1,7 @@
 // Ways around the app, for everything that is not a page itself.
 
 import { router, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
-import { type ComponentType, createElement, useCallback, useEffect } from 'react';
+import { type ComponentType, createElement, useCallback, useLayoutEffect } from 'react';
 
 /**
  * Closes the page this is used on, back to where it was opened from; what a reminder opened goes
@@ -37,6 +37,8 @@ const windows: ReturnType<typeof useRouter>[] = [];
  * Expo Router switches it off whenever a window closes, also when a newer one is open by then.
  * Android does it in that order when you leave with "back" and come straight back, and after
  * another text size, display size or language: every button that opens a page would be dead.
+ * It can also happen while the newer one is still being built: this runs before the first
+ * effects of its pages, which may already want to go somewhere.
  *
  * Its `canGoBack()`, `canDismiss()` and `setParams()` stay dead in a window that was opened again
  * after "back" (seen on Android 11 and 14: no way back was found from a page with two behind it).
@@ -44,7 +46,7 @@ const windows: ReturnType<typeof useRouter>[] = [];
  */
 export function useWindow(): void {
   const own = useRouter();
-  useEffect(() => {
+  useLayoutEffect(() => {
     windows.push(own);
     Object.assign(router, own);
     return () => {

@@ -21,12 +21,17 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import re
+import struct
+import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import traceback
 import urllib.request
+import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -44,6 +49,7 @@ RESULTS: list[dict] = []
 CALL_SCREEN = 'CallActivity'
 KARACHI = 5 * 3600  # the time zone of the virtual phone
 KILN = (184, 83, 47)  # the colour behind the logo
+PAGES = ((245, 244, 237), (20, 20, 19))  # and behind the app's pages, by day and by night
 # the last version that can not update itself, as it was published
 OLD = 'https://github.com/soomroabdullah374-hub/Deepwork/releases/download/v1.3.1-build11/DeepWork-1.3.1-build11.apk'
 OLD_CODE, OLD_SUM = 6, '7e2ec85f43e963ef845c75998ffa0f3845b052a7436b463839ec1e3455ec2c16'
@@ -289,7 +295,7 @@ def book(name: str, start_in: float, lead: int | None = None, call: int | None =
         raise Failed(f'"{name}" can not be saved. On screen: {p.words()}')
     p.shot(f'form-{name.split()[0].lower()}')
     push('Add to schedule')
-    p.gone('Add to your schedule', timeout=30)  # the form's title; Today has a button named like the other one
+    p.gone(re.compile('^No clash'), timeout=30)  # Today and My schedule have buttons named like the form and its button
     return made(name, start, (30 if lead is None else lead) or None, (15 if call is None else call) or None, since)
 
 
@@ -595,12 +601,59 @@ def published_before() -> str:
     return str(file)
 
 
+def libraries_unpacked(manifest: bytes) -> bytes:
+    """The app's manifest (binary XML), with android:extractNativeLibs switched on."""
+    names: list[int] = []
+    at = 8
+    while at < len(manifest):
+        kind, head, size = struct.unpack_from('<HHI', manifest, at)
+        if kind == 0x0180:  # what the attribute names stand for
+            names = list(struct.unpack_from(f'<{(size - head) // 4}I', manifest, at + head))
+        elif kind == 0x0102:  # a tag with its attributes
+            start, each, count = struct.unpack_from('<HHH', manifest, at + 24)
+            for i in range(count):
+                attribute = at + 16 + start + i * each
+                if struct.unpack_from('<I', manifest, attribute + 4)[0] == names.index(0x010104EA):
+                    return manifest[:attribute + 16] + b'\xff' * 4 + manifest[attribute + 20:]
+        at += size
+    raise Failed('the manifest does not say how its libraries are kept')
+
+
+def runs_here(published: str) -> str:
+    """
+    The published file as a virtual phone can run it. Its libraries are for the processors of
+    real phones. Android translates them, but the app only finds them when Android unpacked
+    them, so this copy asks for that: one switch in its manifest. It has to be signed again
+    then, with the same key (the public one that comes with Expo's template).
+    """
+    folder = Path(published).parent
+    copy, aligned = folder / 'copy.apk', folder / 'runs-here.apk'
+    with zipfile.ZipFile(published) as old, zipfile.ZipFile(copy, 'w') as new:
+        for item in old.infolist():
+            if not re.match(r'META-INF/.*\.(SF|RSA|MF)$', item.filename):
+                content = old.read(item)
+                new.writestr(item.filename, libraries_unpacked(content) if item.filename == 'AndroidManifest.xml' else content, item.compress_type)
+    subprocess.run(['npm', 'pack', '--silent', 'expo-template-bare-minimum@sdk-58'], cwd=folder, check=True, timeout=120)
+    with tarfile.open(next(folder.glob('expo-template-*.tgz'))) as template:
+        key = folder / 'debug.keystore'
+        key.write_bytes(template.extractfile('package/android/app/debug.keystore').read())
+    tools = max(Path(os.environ['ANDROID_HOME'], 'build-tools').iterdir(), key=lambda v: [int(n) for n in re.findall(r'\d+', v.name)])
+    subprocess.run([tools / 'zipalign', '-f', '-p', '4', copy, aligned], check=True, timeout=120)
+    subprocess.run([tools / 'apksigner', 'sign', '--ks', key, '--ks-pass', 'pass:android', aligned], check=True, timeout=120)
+    return str(aligned)
+
+
 @part('The new version over the published 1.3.1: nothing to set up twice, and it rings', 'old')
 def over_the_old() -> None:
     delete_account()
     adb('uninstall', APP)
-    adb('install', published_before(), timeout=240)
+    published = published_before()
+    adb('install', published, timeout=240)
     check(on_phone() == OLD_CODE, f"the published 1.3.1 is on the phone, which runs {sh('getprop ro.product.cpu.abilist').strip()}")
+    adb('install', '-r', str(new_app), timeout=240)
+    check(on_phone() > OLD_CODE, 'Android takes the new version as an update of the published file')
+    adb('uninstall', APP)
+    adb('install', runs_here(published), timeout=240)
 
     # someone used it: here with an account the server knows, on the other phone with one it has never seen
     known = p.api <= 30
@@ -631,7 +684,7 @@ def over_the_old() -> None:
     since = p.now()
     adb('install', '-r', str(new_app), timeout=240)
     p.hear(r'^system: android.intent.action.MY_PACKAGE_REPLACED', since, 40)
-    check(on_phone() > OLD_CODE, 'Android takes the new version as an update of it')
+    check(on_phone() > OLD_CODE, 'the new version is installed over the one that was used')
     p.launch()
     first = p.wait('Make sure it rings.', 'Your phone is ready.', 'Next', 'Today', timeout=90)
     if str(first) == 'Today':  # the setup comes over it a moment later
@@ -1138,22 +1191,38 @@ def unlike(a, b) -> float:
     return ImageStat.Stat(ImageChops.difference(a, b).convert('L')).mean[0]
 
 
-def page_is_empty(pictures: list, there: int, page: tuple[int, int, int]) -> int:
+def moments(pictures: list) -> tuple[int | None, int | None, int | None]:
+    """The pictures in which the logo is up, the layers behind it begin to open, and the app is open."""
+    def at(x, across: float) -> tuple[int, int, int]:
+        return x.getpixel((round(x.width * across), round(x.height * 0.5)))
+
+    def near(a: tuple[int, int, int], b: tuple[int, int, int]) -> bool:
+        return max(abs(i - j) for i, j in zip(a, b)) < 24
+
+    def when(which: Callable, after: int | None = -1) -> int | None:
+        return None if after is None else next((i for i, x in enumerate(pictures) if i > after and which(x)), None)
+
+    first = when(lambda x: near(at(x, 0.025), KILN))  # in the margin, beside every card
+    begun = when(lambda x: not near(at(x, 0.28), KILN), first)  # between the logo and the edge
+    return first, begun, when(lambda x: any(near(at(x, 0.025), page) for page in PAGES), begun)
+
+
+def page_is_empty(pictures: list, there: int) -> int:
     """For how many pictures after the logo is gone hardly anything can be read on the page."""
-    nothing = Image.new('RGB', pictures[-1].size, page)
+    nothing = Image.new('RGB', pictures[-1].size, pictures[-1].getpixel((round(pictures[-1].width * 0.025), round(pictures[-1].height * 0.5))))
     full = unlike(pictures[-1], nothing)
     return next(i for i, x in enumerate(pictures[there:]) if unlike(x, nothing) > full * 0.6)
 
 
 def longest_stop(pictures: list) -> int:
-    """The most pictures in a row that are all the same, once the logo has begun to move."""
+    """The most pictures in a row that are all the same."""
     def middle(x):
         return x.crop((round(x.width * 0.2), round(x.height * 0.42), round(x.width * 0.8), round(x.height * 0.58)))
 
     moves = [unlike(a, b) > 0.15 or unlike(middle(a), middle(b)) > 0.4 for a, b in zip(pictures, pictures[1:])]
-    begun = ''.join('x' if m else '.' for m in moves).lstrip('.')
-    say(f'movement, picture by picture: {begun}')
-    return max(map(len, begun.split('x')), default=0)
+    line = ''.join('x' if m else '.' for m in moves)
+    say(f'movement, picture by picture: {line}')
+    return max(map(len, line.split('x')), default=0)
 
 
 @part('The starting animation, filmed', 'life')
@@ -1164,27 +1233,20 @@ def film() -> None:
     icon = until(lambda: p.find('DeepWork'), 8, 0.5)
     if not icon:
         say(f'the icon is not in the list of apps, so it is opened without it. On screen: {p.words()}')
-    pictures = p.film(15, lambda: p.tap_at(*icon.middle) if icon else p.launch())
-
-    def corner(x) -> tuple[int, int, int]:
-        return x.getpixel((round(x.width * 0.025), round(x.height * 0.5)))  # in the margin, beside every card
-
-    def near(a: tuple[int, int, int], b: tuple[int, int, int]) -> bool:
-        return max(abs(i - j) for i, j in zip(a, b)) < 24
-
-    first = next((i for i, x in enumerate(pictures) if near(corner(x), KILN)), None)
-    if not check(first is not None, 'it starts in the colour of the logo'):
+    pictures = p.film(20, lambda: p.tap_at(*icon.middle) if icon else p.launch())
+    first, begun, there = moments(pictures)
+    if first is None or begun is None or there is None:
         p.sheet('start-film', pictures[::3])
+        check(first is not None, 'it starts in the colour of the logo')
+        check(False, 'the app opens while the film runs')
         return
-    page = corner(pictures[-1])
-    there = next((i for i, x in enumerate(pictures) if i > first and near(corner(x), page) and not near(page, KILN)), None)
-    p.sheet('start-film', pictures[max(0, first - 2) : there + 8] if there else pictures[::3])
-    if check(there, 'the app opens while the film runs'):
-        check((there - first) / 15 < 8, f'the app is open {(there - first) / 15:.1f} s after the logo came up')
-        gap = page_is_empty(pictures, there, page)
-        check(gap < 6, f'its page is not empty by then: the words are there {gap / 15:.2f} s later')
-        still = longest_stop(pictures[first : there + 1])
-        check(still < 10, f'from the first movement on, the picture never stands still for longer than {still / 15:.2f} s')
+    p.sheet('start-film', pictures[max(0, first - 2) : first + 2] + pictures[max(first + 2, begun - 6) : there + 8])
+    check(True, f'it starts in the colour of the logo, which moves {(begun - first) / 15:.1f} s later')
+    check((there - first) / 15 < 12, f'the app is open {(there - first) / 15:.1f} s after the logo came up, {(there - begun) / 15:.1f} s after it began to move')
+    gap = page_is_empty(pictures, there)
+    check(gap < 6, f'its page is not empty by then: the words are there {gap / 15:.2f} s later')
+    still = longest_stop(pictures[begun : there + 1])
+    check(still < 10, f'on the way there the picture never stands still for longer than {still / 15:.2f} s')
     check(shows(re.compile('^(Good (morning|afternoon|evening)|What is on your schedule)')), 'and it is the page of today')
 
 

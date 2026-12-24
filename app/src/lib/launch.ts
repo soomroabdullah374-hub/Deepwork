@@ -22,6 +22,20 @@ export const ROUND = 1100;
 export const FULL = 288; // the ring is 80 % of a circle, in degrees
 const TURN = 360;
 
+/** A frame that takes more, in ms, was held up by something. */
+const LONG = 40;
+
+/**
+ * How far it goes in one frame: `since` the last one, after so many `long` ones. A long frame
+ * holds the picture for a moment, it does not jump ahead: something was being built. After a
+ * few of them the phone is simply slow. From then on the clock counts, or the animation would
+ * take many times as long there.
+ */
+export function step(since: number, long: number) {
+  'worklet';
+  return { by: Math.min(since, long < 5 ? LONG : 250), long: since > LONG };
+}
+
 const clamp = (x: number) => {
   'worklet';
   return x < 0 ? 0 : x > 1 ? 1 : x;

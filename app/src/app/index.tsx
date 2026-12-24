@@ -3,7 +3,7 @@
 // The plan saved on the phone opens at once. Without one it waits until this phone's
 // account is checked.
 
-import { router } from 'expo-router';
+import { useRouter } from 'expo-router';
 import { useEffect, useRef } from 'react';
 import { View } from 'react-native';
 import { startAccount, useAuth } from '@/lib/auth';
@@ -13,6 +13,8 @@ import { palette } from '@/lib/theme';
 
 export default function Launch() {
   const auth = useAuth();
+  // this window's own: the shared one is off while an older window closes, and then nobody gets past here
+  const router = useRouter();
   const routed = useRef(false);
 
   useEffect(() => {
@@ -32,7 +34,7 @@ export default function Launch() {
         router.replace('/onboarding');
       }
     })();
-  }, [auth.status]);
+  }, [auth.status, router]);
 
   return <View style={{ flex: 1, backgroundColor: palette.light.button }} />;
 }

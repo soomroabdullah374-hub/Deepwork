@@ -4,14 +4,32 @@ import { act, useEffect, useState } from 'react';
 import { Text } from 'react-native';
 import { createRoot, type Root } from 'test-renderer';
 import * as nativeIntent from '../../app/+native-intent';
+import Start from '../../app/index';
 import { anewForLink, useGoBack, useWindow } from '../nav';
 
 // the router lets go in the same phase as on a phone
 jest.mock('expo-router/build/react-navigation/core/useClientLayoutEffect', () => ({ useClientLayoutEffect: jest.requireActual<typeof import('react')>('react').useLayoutEffect }));
 
+// on a phone nothing of a window is built before Android has told how wide its edges are
+const mockEdges = { known: true, tell: (): void => undefined };
+jest.mock('expo-router/build/SafeAreaProvider', () => {
+  const { createElement, useState } = jest.requireActual<typeof import('react')>('react');
+  const { SafeAreaProvider } = jest.requireActual<typeof import('react-native-safe-area-context')>('react-native-safe-area-context');
+  return {
+    SafeAreaProvider: function MockEdges(props: object) {
+      const [known, setKnown] = useState(mockEdges.known);
+      if (!known) mockEdges.tell = () => setKnown(true);
+      return known ? createElement(SafeAreaProvider, props) : null;
+    },
+  };
+});
+
 // which page the phone was asked for last (Opening in DeepworkPackage.kt)
 const mockOpenedAt = jest.fn(async (): Promise<string | null> => null);
 jest.mock('../../../modules/deepwork-call', () => ({ phoneAvailable: true, openedAt: () => mockOpenedAt() }));
+
+// this phone has its account
+jest.mock('../auth', () => ({ useAuth: () => ({ status: 'signed_in' }), startAccount: jest.fn() }));
 
 // links that arrive while the app is open
 const mockLinks = new Set<(event: { url: string }) => void>();
@@ -64,16 +82,20 @@ const pages: Record<string, unknown> = {
   './form.tsx': { default: Form },
   './+native-intent.tsx': nativeIntent,
 };
-const context = Object.assign((id: string) => pages[id], { keys: () => Object.keys(pages), resolve: (id: string) => id, id: '0' });
+type Pages = typeof pages;
+const contextOf = (all: Pages) => Object.assign((id: string) => all[id], { keys: () => Object.keys(all), resolve: (id: string) => id, id: '0' });
+const context = contextOf(pages);
+/** With the page a start from the icon really comes past. */
+const real = contextOf({ ...pages, './index.tsx': { default: Start } });
 
 const open: Root[] = [];
 
 /** `first`: the link this window was built with, which is all that Android itself still tells. */
-async function openWindow(asked: Promise<string | null> = Promise.resolve('deepwork://today'), first = '/today'): Promise<Root> {
+async function openWindow(asked: Promise<string | null> = Promise.resolve('deepwork://today'), first = '/today', app = context): Promise<Root> {
   mockOpenedAt.mockReturnValueOnce(asked);
   const window = createRoot();
   open.push(window);
-  await act(async () => window.render(<ExpoRoot context={context} location={first} />));
+  await act(async () => window.render(<ExpoRoot context={app} location={first} />));
   return window;
 }
 
@@ -142,6 +164,24 @@ describe('opening pages', () => {
     const now = await openWindow();
     await act(async () => router.push('/item/3'));
     expect(page(now)).toBe('/item/3');
+  });
+});
+
+describe('a start from the icon', () => {
+  it('leads to Today', async () => {
+    expect(page(await openWindow(Promise.resolve(null), '/', real))).toBe('/today');
+  });
+
+  it('leads to Today when the window before it closes while the new one is being built', async () => {
+    const old = await openWindow();
+    mockEdges.known = false;
+    const now = await openWindow(Promise.resolve(null), '/', real);
+    mockEdges.known = true;
+    await closeWindow(old);
+    await act(async () => mockEdges.tell());
+    expect(page(now)).toBe('/today');
+    await act(async () => router.push('/item/4'));
+    expect(page(now)).toBe('/item/4');
   });
 });
 

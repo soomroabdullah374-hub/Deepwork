@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
-import { DIVE, door, FULL, INTRO, layer, letter, MARK, mark, motto, O, ring } from '../launch';
+import { DIVE, door, FULL, INTRO, layer, letter, MARK, mark, motto, O, REST, ring, step } from '../launch';
 
 const steps = (n: number, to = 1) => Array.from({ length: n + 1 }, (_, i) => (i / n) * to);
 
@@ -58,5 +58,31 @@ describe('the starting animation', () => {
     const open = steps(DIVE).find((d) => door(d, reach).page >= reach) ?? 1;
     expect(door(open, reach).cover).toBeLessThan(0.5);
     for (const i of [0, 4]) expect(letter(INTRO, i, 1).opacity).toBe(0);
+  });
+
+  it('holds the picture when something takes long, and still gets to the end on a slow phone', () => {
+    const film = (frame: (n: number) => number) => {
+      let at = 0;
+      let long = 0;
+      let took = 0;
+      let jump = 0;
+      for (let n = 0; at < INTRO + REST + DIVE; n++) {
+        const moved = step(frame(n), long);
+        if (moved.long) long++;
+        at += moved.by;
+        took += frame(n);
+        jump = Math.max(jump, moved.by);
+      }
+      return { took, jump };
+    };
+    const whole = INTRO + REST + DIVE;
+    // 60 pictures a second, and the page behind it makes one of them wait for most of a second
+    expect(film(() => 1000 / 60).took).toBeCloseTo(whole, -2);
+    const once = film((n) => (n === 20 ? 800 : 1000 / 60));
+    expect(once.jump).toBeLessThanOrEqual(40);
+    expect(once.took).toBeLessThan(whole + 850);
+    // 10 and 4 pictures a second: nearly as long as on any other phone, not five times as long
+    expect(film(() => 100).took).toBeLessThan(whole + 600);
+    expect(film(() => 250).took).toBeLessThan(whole + 1300);
   });
 });

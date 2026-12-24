@@ -8,7 +8,7 @@ import { Dimensions, Pressable, StyleSheet, View } from 'react-native';
 import Animated, { runOnJS, type SharedValue, useAnimatedProps, useAnimatedStyle, useDerivedValue, useFrameCallback, useReducedMotion, useSharedValue } from 'react-native-reanimated';
 import Svg, { Circle } from 'react-native-svg';
 import { useFirstPageThere } from '@/lib/firstPage';
-import { DIVE, door, INTRO, layer, letter, MARK, mark, motto, O, REST, ring, ROUND, WORD } from '@/lib/launch';
+import { DIVE, door, INTRO, layer, letter, MARK, mark, motto, O, REST, ring, ROUND, step, WORD } from '@/lib/launch';
 import { fonts, useTheme } from '@/lib/theme';
 import { Bars, T } from '@/ui';
 
@@ -136,8 +136,12 @@ export function LaunchPicture({ clock, spin, dive, page, screen, onReady }: Mome
   );
 }
 
-/** Longer than this, in ms, the logo does not wait for the page before it moves. */
-const PATIENCE = 700;
+/**
+ * So long, in ms, the logo stands still at most. While the phone's account is being checked there
+ * is nothing to hold it up, so it soon moves and says that the app is alive. A page that is being
+ * built gets more time: it would make a moving picture stop.
+ */
+const PATIENCE = { account: 700, page: 3000 };
 
 /** Runs `done` once the phone has drawn so many more pictures. */
 function afterFrames(count: number, done: () => void): () => void {
@@ -154,7 +158,7 @@ export function Launch({ ready, onGone }: { ready: boolean; onGone: () => void }
   const { c } = useTheme();
   const built = useFirstPageThere() && ready;
   const [drawn, setDrawn] = useState(false);
-  const [waited, setWaited] = useState(false);
+  const [waited, setWaited] = useState(0);
   const reduced = useReducedMotion();
   const clock = useSharedValue(reduced ? INTRO : 0);
   const spin = useSharedValue(0);
@@ -162,10 +166,12 @@ export function Launch({ ready, onGone }: { ready: boolean; onGone: () => void }
   const still = useSharedValue(0);
   const speed = useSharedValue(1);
   const open = useSharedValue(false);
+  const long = useSharedValue(0);
 
   const frames = useFrameCallback(({ timeSincePreviousFrame }) => {
-    // A frame that took long holds the picture for a moment, it does not jump ahead.
-    const passed = Math.min(timeSincePreviousFrame ?? 0, 40) * speed.value;
+    const next = step(timeSincePreviousFrame ?? 0, long.value);
+    if (next.long) long.value += 1;
+    const passed = next.by * speed.value;
     const way = reduced ? still : dive;
     if (way.value >= 1) return;
     if (clock.value < INTRO + REST) clock.value += passed;
@@ -178,10 +184,10 @@ export function Launch({ ready, onGone }: { ready: boolean; onGone: () => void }
   const [known, setKnown] = useState(false);
   useEffect(() => (built ? afterFrames(3, () => setDrawn(true)) : undefined), [built]);
   useEffect(() => {
-    const t = setTimeout(() => setWaited(true), PATIENCE);
-    return () => clearTimeout(t);
+    const timers = Object.values(PATIENCE).map((ms) => setTimeout(() => setWaited(ms), ms));
+    return () => timers.forEach(clearTimeout);
   }, []);
-  const moves = known && (drawn || waited);
+  const moves = known && (drawn || waited >= (ready ? PATIENCE.page : PATIENCE.account));
   useEffect(() => {
     if (!moves) return;
     // Two frames later the first picture is on the screen. It is the same as the phone's own.
