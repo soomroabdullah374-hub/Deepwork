@@ -627,12 +627,17 @@ def runs_here(published: str) -> str:
     real phones. Android translates them, but the app only finds them when Android unpacked
     them, so this copy asks for that: one switch in its manifest. It has to be signed again
     then, with the same key (the public one that comes with Expo's template).
+
+    Android 11 stumbles over the 64-bit code of the app's JavaScript engine, newer ones know no
+    other. So its copy has only the 32-bit code. (`install --abi` would do that too, but Android
+    remembers it for the app and then refuses an update that has no such code.)
     """
+    unusable = ('lib/arm64-v8a/',) if p.api <= 30 else ()
     folder = Path(published).parent
     copy, aligned = folder / 'copy.apk', folder / 'runs-here.apk'
     with zipfile.ZipFile(published) as old, zipfile.ZipFile(copy, 'w') as new:
         for item in old.infolist():
-            if not re.match(r'META-INF/.*\.(SF|RSA|MF)$', item.filename):
+            if not re.match(r'META-INF/.*\.(SF|RSA|MF)$', item.filename) and not item.filename.startswith(unusable):
                 content = old.read(item)
                 new.writestr(item.filename, libraries_unpacked(content) if item.filename == 'AndroidManifest.xml' else content, item.compress_type)
     subprocess.run(['npm', 'pack', '--silent', 'expo-template-bare-minimum@sdk-58'], cwd=folder, check=True, timeout=120)
@@ -645,11 +650,6 @@ def runs_here(published: str) -> str:
     return str(aligned)
 
 
-def install_published(file: str) -> None:
-    """Puts it on this phone. Android 11 stumbles over the 64-bit code of its JavaScript engine, newer ones know no other."""
-    adb('install', *(['--abi', 'armeabi-v7a'] if p.api <= 30 else []), runs_here(file), timeout=240)
-
-
 @part('The new version over the published 1.3.1: nothing to set up twice, and it rings', 'old')
 def over_the_old() -> None:
     delete_account()
@@ -660,7 +660,7 @@ def over_the_old() -> None:
     adb('install', '-r', str(new_app), timeout=240)
     check(on_phone() > OLD_CODE, 'Android takes the new version as an update of the published file')
     adb('uninstall', APP)
-    install_published(published)
+    adb('install', runs_here(published), timeout=240)
 
     # someone used it: here with an account the server knows, on the other phone with one it has never seen
     known = p.api > 30
@@ -736,7 +736,7 @@ def published() -> None:
     check(True, f"the link gives {feed['version']} ({feed['size']:,} bytes), the same file phones hear of as an update")
     delete_account()
     adb('uninstall', APP)
-    install_published(file)
+    adb('install', runs_here(file), timeout=240)
     check(on_phone() == feed['code'], f"{feed['version']} is on the phone")
     start()
 
