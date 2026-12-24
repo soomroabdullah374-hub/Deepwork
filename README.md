@@ -73,9 +73,20 @@ Settings → Vault, under the name in brackets); an Edge Function secret wins.
 | `ELEVENLABS_API_KEY` (`elevenlabs_api_key`) | spoken replies |
 | `FCM_SERVICE_ACCOUNT_JSON` (`fcm_service_account`) | Firebase service account for push |
 
-Optional: `LLM_MODEL` (default `openai/gpt-oss-120b` on Groq), `ELEVENLABS_VOICE_ID`,
-`ELEVENLABS_MODEL_ID`, `FCM_PROJECT_ID` (default: the service account's project).
-`GET /functions/v1/api/health` shows what is configured.
+Optional: `LLM_MODEL` (default `openai/gpt-oss-120b` on Groq), `LLM_FALLBACK_MODEL` (the models
+that stand in for it, best first, with commas between them; default on Groq
+`openai/gpt-oss-20b,qwen/qwen3.8-27b`), `ELEVENLABS_VOICE_ID`, `ELEVENLABS_MODEL_ID`,
+`FCM_PROJECT_ID` (default: the service account's project). `GET /functions/v1/api/health` shows
+what is configured.
+
+**The free Groq plan is small.** Since December 2026 it allows each model 100 requests a day and
+10 a minute, for everybody who uses this server together. So the server asks as little as it can:
+"start", "10 minutes later", "not today", "what is on my plan" and the other usual answers on a
+call are understood without a model (`_shared/assistant/answers.ts`), and what was moved, saved or
+taken is said without one (`lines.ts`). When the main model has no room, the next one answers, and
+speech goes from Whisper to its quicker sister and then to AssemblyAI. With all of them used up
+the assistant says when it can go on. Notifications, ringing and reading out the plan need no
+model at all. For more people, move the Groq account to its paid plan; nothing else changes.
 
 **Spoken replies.** ElevenLabs refuses free-plan keys that are used from a server
 ("detected_unusual_activity"), so with a free key the app speaks replies with the phone's
@@ -149,9 +160,10 @@ real notifications and calls. `[phone: usual, restart]` runs only those parts.
 
 The end-to-end check of the deployed API is `supabase/tests/e2e.sql` (run it in the Supabase
 SQL editor); `supabase/tests/talk.sql` holds whole conversations and calls. The assistant's exam
-(72 things people say, some of them right after another) is `supabase/tests/assistant_eval.sql`, run the same way; it calls
-`POST /assistant/eval` with the project's cron secret from Vault and answers with the pass count
-and the failures. Name the cases: each one costs some of the model's free daily tokens.
+(72 things people say, some of them right after another) is `supabase/tests/assistant_eval.sql`,
+run the same way; it calls `POST /assistant/eval` with the project's cron secret from Vault and
+answers with the pass count and the failures. Name the cases: each one costs one or two of the
+model's requests of the day. `"stand_in": 1` (or 2) examines a model that stands in for the main one.
 `POST /assistant/voice-check` (same secret) runs speech → text → plan → speech with the real
 providers, using the clips in `supabase/tests/audio` or ElevenLabs.
 

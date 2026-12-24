@@ -72,8 +72,10 @@ export const config = {
       apiKey: env('LLM_API_KEY'),
       baseUrl: (env('LLM_BASE_URL') ?? d.baseUrl).replace(/\/+$/, ''),
       model: env('LLM_MODEL') ?? d.model,
-      // A live call can't wait out a rate limit; this model has its own limit and answers instead.
-      fallbackModel: env('LLM_FALLBACK_MODEL') ?? (provider === 'groq' ? 'openai/gpt-oss-20b' : undefined),
+      // Nobody waits out a rate limit: these have limits of their own and answer instead, the best
+      // first. The first one also does the small jobs.
+      standIns: (env('LLM_FALLBACK_MODEL') ?? (provider === 'groq' ? 'openai/gpt-oss-20b,qwen/qwen3.8-27b' : ''))
+        .split(',').map((m) => m.trim()).filter(Boolean),
       reasoningEffort: env('LLM_REASONING_EFFORT') ?? 'medium',
     };
   },

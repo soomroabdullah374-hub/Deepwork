@@ -2,7 +2,7 @@
 // Uses the LLM when it is set up; otherwise (or if it fails) a sensible template, so
 // creating a goal never depends on a third-party service.
 
-import { chatJson } from './llm.ts';
+import { chatJson, smallJob } from './llm.ts';
 import { DRAFT_JSON_SCHEMA, DraftSchema } from './schema.ts';
 import { PLAN_DRAFT_PROMPT } from './prompt.ts';
 import { addDays, daysBetween, weekdayOf } from '../time.ts';
@@ -89,6 +89,8 @@ export async function draftPlan(input: DraftInput): Promise<DraftResult> {
       ],
       DRAFT_JSON_SCHEMA as unknown as Record<string, unknown>,
       'deepwork_milestones',
+      // they look at "Drafting your plan…": rather the template now than better steps in a minute
+      smallJob({ maxTokens: 1500, waitBudgetMs: 2000 }),
     );
     const parsed = DraftSchema.safeParse(data);
     if (!parsed.success || parsed.data.milestones.length < 2) return fallback;

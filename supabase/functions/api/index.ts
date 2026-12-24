@@ -73,7 +73,7 @@ import { LOW_CONFIDENCE, transcribeQuick, transcribeSpoken } from '../_shared/as
 import { type CallLine, type CallSubject, callTurn, reminderTime } from '../_shared/assistant/call.ts';
 import { speak } from '../_shared/assistant/tts.ts';
 import {
-  fromFallback,
+  fromStandIn,
   guessReplyLanguage,
   planWithLlm,
   promptContext,
@@ -707,7 +707,7 @@ function planResponse(run: { id: string; transcript: string }, plan: Plan, actio
 }
 
 async function maybeAutoApply(db: Db, state: AppState, runId: string, actions: ResolvedAction[], model: string | null) {
-  if (!state.profile.assistant_auto_apply || !isAutoApplicable(actions) || fromFallback(model)) return { auto_applied: false };
+  if (!state.profile.assistant_auto_apply || !isAutoApplicable(actions) || fromStandIn(model)) return { auto_applied: false };
   try {
     const applied = await db.rpc('assistant_apply', {
       p_run: runId,
@@ -929,11 +929,11 @@ route('POST', '/assistant/speak', async (ctx) => {
 // The eval runs real model calls, so only the project's own cron secret may start it.
 route('POST', '/assistant/eval', async (ctx) => {
   if (!(await hasCronSecret(ctx.req))) throw new HttpError(401, 'unauthorized', 'Not allowed.');
-  const body = await readJson<{ cases?: unknown; smaller?: unknown }>(ctx.req);
+  const body = await readJson<{ cases?: unknown; stand_in?: unknown }>(ctx.req);
   // each case costs a few thousand of the day's free tokens, so they are always named
   const cases = (Array.isArray(body.cases) ? body.cases.map(Number) : []).filter((n) => EVAL_CASES.some((c) => c.n === n));
   if (!cases.length) throw new HttpError(400, 'invalid', 'Which cases?');
-  const out = await runEval(cases, body.smaller === true);
+  const out = await runEval(cases, Number(body.stand_in ?? 0) || 0);
   return json({ ...out, provider: config.llm.label, model: config.llm.model });
 });
 

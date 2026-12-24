@@ -25,11 +25,15 @@ import {
   WEEKDAYS_LONG,
   WEEKDAYS_SHORT,
 } from '../time.ts';
+import { usualAnswer } from './answers.ts';
 import { calendarLine, comingYear, otherDay } from './days.ts';
+import { busyLine, COULD_NOT, movedLine, savedLine, takenLine } from './lines.ts';
 import { type ChatMessage, chatJson, type ChatOptions } from './llm.ts';
-import { fromFallback, planWithLlm, promptContext } from './planner.ts';
+import { fromStandIn, planWithLlm, promptContext } from './planner.ts';
+import type { Question } from './questions.ts';
 import { plain } from './quick.ts';
 import { MUTATING_TYPES, type ResolvedAction, resolvePlan } from './resolve.ts';
+import { inLanguage } from './saying.ts';
 import { forVoice, URDU_SCRIPT } from './script.ts';
 
 export const CALL_ACTIONS = ['none', 'start', 'snooze', 'move', 'skip', 'done', 'add', 'remind', 'plan', 'change'] as const;
@@ -454,7 +458,7 @@ export function holdOffer(r: CallReply): CallReply {
 }
 
 /** Someone is on the phone: never wait out a rate limit when another model can answer. */
-const onTheLine = (opts: ChatOptions = {}): ChatOptions => ({ fallbackModel: config.llm.fallbackModel, ...opts });
+const onTheLine = (opts: ChatOptions = {}): ChatOptions => ({ standIns: config.llm.standIns, ...opts });
 
 export async function callReply(c: CallContext, history: CallLine[], said: string | null, note?: string): Promise<CallReply> {
   const messages: ChatMessage[] = [
@@ -528,10 +532,12 @@ export interface Outcome {
   as?: 'plan' | 'start';
   /** Their reminder is settled: the phone says no more about it this time. */
   finished?: boolean;
-  /** The smaller model worked it out: what is saved now, to be said back to them. */
-  saved?: string;
-  /** Both models had no room this minute: nothing is wrong with what they asked. */
-  busy?: boolean;
+  /** Another thing is at the time they asked for. */
+  taken?: string;
+  /** Not the main model but a stand-in worked it out: what is saved now, to be said back to them. `line`: in one sentence, when that is easy. */
+  saved?: { list: string; line: Question | null };
+  /** No model has room, and nothing is wrong with what they asked: seconds until one has. */
+  busy?: number;
 }
 
 interface ClashDetail {
@@ -539,6 +545,9 @@ interface ClashDetail {
   starts_at?: string;
   ends_at?: string;
 }
+
+const takenBy = (err: unknown): string | undefined =>
+  err instanceof HttpError && err.code === 'clash' ? (err.extra?.with as ClashDetail | undefined)?.title : undefined;
 
 function problemOf(err: unknown, tz: string, today: string): string {
   if (err instanceof HttpError) {
@@ -611,7 +620,7 @@ export async function runCallAction(a: CallAction, input: ActionInput): Promise<
         } catch (err) {
           // say what is free just before and after the time they asked for
           const near = await freeNear(input, at, Math.round(minutesBetween(target!.starts_at, target!.ends_at)), target!.id);
-          return failedWithNear(problemOf(err, tz, today), near);
+          return { ...failedWithNear(problemOf(err, tz, today), near), taken: takenBy(err) };
         }
         return done();
       }
@@ -638,7 +647,7 @@ export async function runCallAction(a: CallAction, input: ActionInput): Promise<
             });
           }
         } catch (err) {
-          return failedWithNear(problemOf(err, tz, today), await freeNear(input, at, minutes, null));
+          return { ...failedWithNear(problemOf(err, tz, today), await freeNear(input, at, minutes, null)), taken: takenBy(err) };
         }
         return done();
       }
@@ -668,7 +677,7 @@ export async function runCallAction(a: CallAction, input: ActionInput): Promise<
     }
   } catch (err) {
     const busy = err instanceof HttpError && (err.code === 'ai_busy' || err.code === 'ai_failed');
-    return { ...cannot(problemOf(err, tz, today)), ...(busy ? { busy } : {}) };
+    return { ...cannot(problemOf(err, tz, today)), ...(busy ? { busy: Number(err.extra?.retry_in) || 60 } : {}) };
   }
 }
 
@@ -726,7 +735,7 @@ async function planChange(request: string, input: Pick<ActionInput, 'db' | 'stat
     [],
     // The agent already wrote the request as one plain sentence, so quick thinking is enough; a
     // small cap leaves room in the same minute. The main model is worth a short wait. After that
-    // the smaller one plans it: it misreads some, so what it saved is said back to them.
+    // another one plans it: it misreads some, so what it saved is said back to them.
     { reasoningEffort: 'low', maxTokens: 1200, moreTokens: 2500, patienceMs: 8000, waitBudgetMs: 12_000 },
   );
   const actions = await resolvePlan(plan, { state, now }, db);
@@ -753,8 +762,9 @@ async function planChange(request: string, input: Pick<ActionInput, 'db' | 'stat
     return { ok: true, changed: false, say: { text: plan.reply_text, voice: plan.reply_tts || plan.reply_text } };
   }
   await db.rpc('assistant_apply', { p_run: run.id, p_indexes: changes.map((x) => x.index) });
-  const saved = changes.map((x) => [x.done_label ?? x.summary, x.when].filter(Boolean).join(' ')).join('; ');
-  return { ok: true, changed: true, ...(fromFallback(model) ? { saved } : {}) };
+  if (!fromStandIn(model)) return { ok: true, changed: true };
+  const list = changes.map((x) => [x.done_label ?? x.summary, x.when].filter(Boolean).join(' ')).join('; ');
+  return { ok: true, changed: true, saved: { list, line: state.profile.hide_titles ? null : savedLine(changes, tz, localDate(now, tz)) } };
 }
 
 /** "Let's start now": the planned session begins, or a new one for this long. */
@@ -781,12 +791,6 @@ export function fallbackLine(romanUrdu: boolean): { text: string; voice: string 
     ? { text: 'Maaf kijiye, abhi line theek nahi. Session app mein dekh lijiye. Allah Hafiz.', voice: 'معاف کیجیے، ابھی لائن ٹھیک نہیں۔ سیشن ایپ میں دیکھ لیجیے۔ اللہ حافظ۔' }
     : { text: "Sorry, the line isn't good right now. Please check the session in the app. Bye.", voice: "Sorry, the line isn't good right now. Please check the session in the app. Bye." };
 }
-
-/** Both models are out of room for this minute: true, and not the fault of what they asked. */
-const busyLine = (romanUrdu: boolean): Pick<CallReply, 'reply' | 'reply_voice'> =>
-  romanUrdu
-    ? { reply: 'Maaf kijiye, yeh abhi save nahi hua, system thora busy hai. Ek minute baad dobara boliye.', reply_voice: 'معاف کیجیے، یہ ابھی سیو نہیں ہوا، سسٹم تھوڑا بزی ہے۔ ایک منٹ بعد دوبارہ بولیے۔' }
-    : { reply: "Sorry, that isn't saved yet, I'm a little busy. Please say it again in a minute.", reply_voice: "Sorry, that isn't saved yet, I'm a little busy. Please say it again in a minute." };
 
 // ───────────────────────── one turn
 
@@ -832,20 +836,25 @@ export async function callTurn(input: TurnInput, ask: typeof callReply = callRep
   const { db, state, now, subject, history, said, pending, readsPlan } = input;
   const { block } = subject;
   const romanUrdu = state.profile.language === 'ur-Latn';
-  const free = await db
-    .rpc<{ starts_at: string }[]>('free_slots', {
-      p_duration_min: block ? Math.round(minutesBetween(block.starts_at, block.ends_at)) : 60,
-      p_from: now.toISOString(),
-      p_to: new Date(now.getTime() + 48 * 3_600_000).toISOString(),
-      p_limit: 200,
-      p_ignore: block?.id ?? null,
-      p_step_min: 15,
-    })
-    .catch(() => []);
   const offered = offeredFrom(pending);
   const done = doneFrom(pending);
   const scope: CallScope = { subject, items: callItems(state, now, block) };
-  const context = callContext(state, subject, now, pickFreeTimes(free.map((f) => f.starts_at), block), offered, readsPlan);
+  // The model hears about their plan and the free times. The usual answers need neither.
+  const look = async (): Promise<CallContext> => {
+    const free = await db
+      .rpc<{ starts_at: string }[]>('free_slots', {
+        p_duration_min: block ? Math.round(minutesBetween(block.starts_at, block.ends_at)) : 60,
+        p_from: now.toISOString(),
+        p_to: new Date(now.getTime() + 48 * 3_600_000).toISOString(),
+        p_limit: 200,
+        p_ignore: block?.id ?? null,
+        p_step_min: 15,
+      })
+      .catch(() => []);
+    return callContext(state, subject, now, pickFreeTimes(free.map((f) => f.starts_at), block), offered, readsPlan);
+  };
+  let context: Promise<CallContext> | null = null;
+  const agent = async (note?: string): Promise<CallReply> => ask(await (context ??= look()), history, said, note);
   let instead = false; // "at 7": the new call replaces the reminder this one is about
   const tidy = (r: CallReply): CallReply => {
     instead = r.action.type === 'move' && onNote(r.action, subject);
@@ -853,11 +862,21 @@ export async function callTurn(input: TurnInput, ask: typeof callReply = callRep
     return { ...r, action: action.type === 'plan' && !readsPlan ? { ...action, type: 'none' } : action };
   };
   const run = (a: CallAction) => runCallAction(a, { db, state, now, ...scope });
+  const usual = readsPlan && said ? usualAnswer(said, { state, now, subject, history }) : null;
+  const known = usual && tidy(usual);
+  // the same change a second time in this call: that takes more than the usual words
+  const settled = known && known.action.type === 'none' && usual.action.type !== 'none' ? null : known;
+  /** A line of the server's own, in the language the agent just used; a word or two ("Okay.") don't tell which. */
+  const own = (r: CallReply, line: Question): CallReply => {
+    const heard = r.reply_voice || r.reply;
+    const { text, voice } = inLanguage(line, languageOf(heard) === 'ur-Latn' || (romanUrdu && heard.trim().split(/\s+/).length < 3));
+    return { ...r, reply: text, reply_voice: voice, end_call: false };
+  };
 
   let reply: CallReply;
   let checked = false; // the agent didn't move it, so the app is checking the time they asked for
   try {
-    reply = tidy(await ask(context, history, said));
+    reply = settled ?? tidy(await agent());
     const asked = askedMove(reply, offered, said, scope);
     if (asked) {
       reply = { ...reply, action: asked };
@@ -872,29 +891,17 @@ export async function callTurn(input: TurnInput, ask: typeof callReply = callRep
 
   let outcome = await run(reply.action);
   const offeredNext = outcome.offered ?? [];
-  if (checked && outcome.changed) {
+  const today = localDate(now, state.profile.timezone);
+  const { date, time } = reply.action;
+  if (checked && outcome.changed && date && time) {
     // the time they asked for was free after all: say it's done, not what the agent thought
-    const moved = reply.action;
-    try {
-      const again = await ask(
-        context,
-        history,
-        said,
-        `Note: they asked for ${moved.date} ${moved.time}; that time was free, so it HAS been moved there. Say in a few words that it is done (action none).`,
-      );
-      reply = { ...again, action: moved };
-    } catch {
-      const line = romanUrdu ? 'Theek hai, us waqt kar diya.' : "Done, I've moved it there.";
-      reply = { ...reply, reply: line, reply_voice: romanUrdu ? 'ٹھیک ہے، اس وقت کر دیا۔' : line };
-    }
+    reply = own(reply, movedLine(date, time, today));
   }
-  if (outcome.saved) {
+  if (outcome.saved?.line) reply = own(reply, outcome.saved.line);
+  else if (outcome.saved) {
     try {
-      const again = await ask(
-        context,
-        history,
-        said,
-        `Note: it is done. In their plan now: ${outcome.saved}. Say exactly that back in one or two short sentences and ask if it is right (action none, end_call false).`,
+      const again = await agent(
+        `Note: it is done. In their plan now: ${outcome.saved.list}. Say exactly that back in one or two short sentences and ask if it is right (action none, end_call false).`,
       );
       reply = { ...again, action: reply.action, end_call: false };
     } catch {
@@ -902,16 +909,17 @@ export async function callTurn(input: TurnInput, ask: typeof callReply = callRep
     }
   }
   if (outcome.busy) {
-    reply = { ...reply, ...busyLine(romanUrdu), action: { ...reply.action, type: 'none' }, end_call: false };
+    reply = { ...own(reply, busyLine(outcome.busy)), action: { ...reply.action, type: 'none' } };
+  } else if (outcome.taken && date) {
+    // they have a time to choose now: stay on the line
+    reply = { ...own(reply, takenLine(state.profile.hide_titles ? null : outcome.taken, offeredNext, date, today)), action: { ...reply.action, type: 'none' } };
+    outcome = { ok: true, changed: false };
   } else if (!outcome.ok && outcome.problem) {
     // Tell the agent what went wrong: it explains, or picks something that works.
     const failed = reply.action.type;
     try {
       reply = tidy(
-        await ask(
-          context,
-          history,
-          said,
+        await agent(
           `Note: your action "${failed}" was NOT done, and it can't be done like that: ${outcome.problem}. Don't offer that again. In one or two short sentences tell them, and suggest one option that works (a free time, if there is one) or ask for what is missing, then wait for their answer: action "none", end_call false. Only if they already chose something else that works, do that instead.`,
         ),
       );
@@ -925,15 +933,7 @@ export async function callTurn(input: TurnInput, ask: typeof callReply = callRep
     } catch {
       // keep the first reply's problem
     }
-    if (!outcome.ok) {
-      reply = {
-        ...reply,
-        action: { ...reply.action, type: 'none' },
-        end_call: false,
-        reply: romanUrdu ? 'Maaf kijiye, yeh nahi ho saka. Koi aur time bataiye?' : "Sorry, I couldn't do that. Another time?",
-        reply_voice: romanUrdu ? 'معاف کیجیے، یہ نہیں ہو سکا۔ کوئی اور ٹائم بتائیے؟' : "Sorry, I couldn't do that. Another time?",
-      };
-    }
+    if (!outcome.ok) reply = { ...own(reply, COULD_NOT), action: { ...reply.action, type: 'none' } };
   }
 
   const line = outcome.say ?? { text: reply.reply, voice: reply.reply_voice || reply.reply };

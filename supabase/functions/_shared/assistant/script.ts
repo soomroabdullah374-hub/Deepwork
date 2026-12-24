@@ -1,8 +1,7 @@
 // What an Urdu voice reads out has to be in Urdu script: it cannot read English letters. And
 // someone who reads Urdu in Roman letters gets those on the screen.
 
-import { config } from '../env.ts';
-import { chatJson } from './llm.ts';
+import { chatJson, smallJob } from './llm.ts';
 import type { Plan } from './schema.ts';
 
 export const URDU_SCRIPT = /[\u0600-\u06FF]/;
@@ -20,12 +19,7 @@ export async function forVoice(voice: string, text: string, ask: typeof chatJson
   if (URDU_SCRIPT.test(voice)) return voice;
   if (!text.trim() || URDU_SCRIPT.test(text)) return text;
   try {
-    const { data } = await ask([{ role: 'system', content: ASK }, { role: 'user', content: text }], SCHEMA, 'urdu_script', {
-      model: config.llm.fallbackModel,
-      reasoningEffort: 'low',
-      maxTokens: 900,
-      waitBudgetMs: 0,
-    });
+    const { data } = await ask([{ role: 'system', content: ASK }, { role: 'user', content: text }], SCHEMA, 'urdu_script', smallJob({ maxTokens: 900, waitBudgetMs: 0 }));
     const urdu = String((data as { urdu?: unknown } | null)?.urdu ?? '').trim();
     if (URDU_SCRIPT.test(urdu)) return urdu;
   } catch (err) {
@@ -50,12 +44,7 @@ export async function inRomanLetters(plan: Plan, ask: typeof chatJson = chatJson
   if (!urdu.length) return plan;
   let roman: string[] = [];
   try {
-    const { data } = await ask([{ role: 'system', content: ASK_ROMAN }, { role: 'user', content: JSON.stringify(urdu) }], ROMAN_SCHEMA, 'roman_urdu', {
-      model: config.llm.fallbackModel,
-      reasoningEffort: 'low',
-      maxTokens: 1200,
-      waitBudgetMs: 0,
-    });
+    const { data } = await ask([{ role: 'system', content: ASK_ROMAN }, { role: 'user', content: JSON.stringify(urdu) }], ROMAN_SCHEMA, 'roman_urdu', smallJob({ maxTokens: 1200, waitBudgetMs: 0 }));
     const list = (data as { roman?: unknown } | null)?.roman;
     roman = Array.isArray(list) ? list.map((t) => String(t).trim()) : [];
   } catch (err) {

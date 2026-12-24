@@ -45,15 +45,17 @@ Deno.test('the expected words are also noticed when they are recited in Urdu', (
 // ----- who listens: Whisper on Groq answers as `whisper` says (by the language it was told), AssemblyAI as `assembly`
 type Says = { text: string; sure?: number; language?: string } | number;
 
-async function listening<T>(answers: { whisper: Says | ((language: string | null) => Says); assembly?: Says }, run: () => Promise<T>): Promise<{ out: T; asked: string[] }> {
+async function listening<T>(answers: { whisper: Says | ((language: string | null, turbo: boolean) => Says); assembly?: Says }, run: () => Promise<T>): Promise<{ out: T; asked: string[] }> {
   const asked: string[] = [];
   const real = globalThis.fetch;
   globalThis.fetch = ((url: string | URL | Request, init?: RequestInit) => {
     const to = String(url);
     if (to.includes('/audio/transcriptions')) {
-      const language = (init!.body as FormData).get('language') as string | null;
-      asked.push(`whisper ${language ?? 'any'}`);
-      const says = typeof answers.whisper === 'function' ? answers.whisper(language) : answers.whisper;
+      const form = init!.body as FormData;
+      const language = form.get('language') as string | null;
+      const turbo = form.get('model') === 'whisper-large-v3-turbo';
+      asked.push(`${turbo ? 'turbo' : 'whisper'} ${language ?? 'any'}`);
+      const says = typeof answers.whisper === 'function' ? answers.whisper(language, turbo) : answers.whisper;
       if (typeof says === 'number') return Promise.resolve(new Response('{"error":{"message":"Rate limit reached"}}', { status: says }));
       return Promise.resolve(Response.json({
         text: says.text, language: says.language ?? 'English',
@@ -138,8 +140,16 @@ Deno.test('a call takes the language of the app, and goes on when Whisper is bus
   const english = await listening({ whisper: { text: 'Yes' } }, () => transcribeQuick(clip));
   assertEquals([english.out.text, english.asked], ['Yes', ['whisper any']]);
   const busy = await listening({ whisper: 429, assembly: { text: 'دس منٹ بعد' } }, () => transcribeQuick(clip, { urdu: true }));
-  assertEquals([busy.out.text, busy.asked], ['دس منٹ بعد', ['whisper ur', 'assembly']]);
+  assertEquals([busy.out.text, busy.asked], ['دس منٹ بعد', ['whisper ur', 'turbo ur', 'assembly']]);
   // nothing said is an answer too, no second listener needed
   const silent = await listening({ whisper: { text: '' } }, () => transcribeQuick(clip, { urdu: true }));
   assertEquals([silent.out.text, silent.asked.length], ['', 1]);
+});
+
+Deno.test('Whisper has a quicker sister with limits of its own: she listens when it has no room, which takes no longer', async () => {
+  const full = (says: Says) => (_language: string | null, turbo: boolean): Says => (turbo ? says : 429);
+  const call = await listening({ whisper: full({ text: 'دس منٹ بعد', language: 'Urdu' }) }, () => transcribeQuick(clip, { urdu: true }));
+  assertEquals([call.out.text, call.asked], ['دس منٹ بعد', ['whisper ur', 'turbo ur']]);
+  const spoken = await listening({ whisper: full({ text: 'Gym tomorrow at seven' }) }, () => transcribeSpoken(clip));
+  assertEquals([spoken.out.text, spoken.asked], ['Gym tomorrow at seven', ['whisper any', 'turbo any']]);
 });

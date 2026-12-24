@@ -334,6 +334,23 @@ Deno.test('the answer is in their language, with Urdu script for the voice and R
   }
 });
 
+// Over noise Whisper can write one word dozens of times, and somebody is waiting on the phone.
+Deno.test('a word said over and over does not hold up the call', async () => {
+  const source = await Deno.readTextFile(new URL('../_shared/assistant/answers.ts', import.meta.url));
+  const words = [...source.matchAll(/lexicon\(`([\s\S]*?)`\)/g)].flatMap((m) => m[1].trim().split('\n').map((line) => line.trim().split(':')[0]));
+  assert(words.length > 300 && words.includes('session'), String(words.length));
+  const t0 = performance.now();
+  for (const word of words) {
+    for (const kind of ['session', 'class', 'note'] as const) {
+      for (const times of [12, 60]) answer(`aaj ${Array(times).fill(word).join(' ')} bye`, { kind });
+    }
+  }
+  const each = (performance.now() - t0) / (words.length * 6);
+  assert(each < 20, `${each} ms`); // it is a fraction of one; the search that doubled took hours
+  // and it is not taken for an answer
+  assertEquals(answer(Array(30).fill('haan').join(' ')), null);
+});
+
 // The questions are the app's own words (it opens every call by itself, also without internet).
 Deno.test('the questions are the ones the app asks', async () => {
   const app = new URL('../../../app/src/lib/', import.meta.url);

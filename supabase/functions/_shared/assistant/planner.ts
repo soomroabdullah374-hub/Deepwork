@@ -249,8 +249,8 @@ export interface PlanResult {
   tokens?: Tokens;
 }
 
-/** The smaller model stood in: its plans are good enough to propose, not to save unseen. */
-export const fromFallback = (model: string | null) => !!model && model === config.llm.fallbackModel && model !== config.llm.model;
+/** Not the main model but one that stood in for it: its plans are good enough to propose, not to save unseen. */
+export const fromStandIn = (model: string | null) => !!model && model !== config.llm.model && config.llm.standIns.includes(model);
 
 /**
  * Ask the model for a plan. `history` carries an earlier exchange when the user answers
@@ -264,7 +264,7 @@ export async function planWithLlm(
   { said = text, ...opts }: ChatOptions & { said?: string } = {},
 ): Promise<PlanResult> {
   // Someone is waiting for the answer, and the app gives up after 30 seconds.
-  opts = { maxTokens: 2000, moreTokens: 3500, fallbackModel: config.llm.fallbackModel, patienceMs: 4000, waitBudgetMs: 12_000, ...opts };
+  opts = { maxTokens: 2000, moreTokens: 3500, standIns: config.llm.standIns, patienceMs: 4000, waitBudgetMs: 12_000, ...opts };
   let messages: ChatMessage[] = [
     { role: 'system', content: buildSystemPrompt(ctx) },
     ...history,

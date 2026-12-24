@@ -423,6 +423,9 @@ interface Words {
   urdu: boolean;
 }
 
+/** Longer than this is no usual answer; and over noise Whisper can write the same word dozens of times. */
+const MOST_WORDS = 14;
+
 /** What they said in one spelling, or null when a word is not known. `about`: what the call is about; its words may be in it, as "thing". */
 function read(said: string, about: string): Words | null {
   let urdu = URDU_SCRIPT.test(said);
@@ -430,6 +433,7 @@ function read(said: string, about: string): Words | null {
   const out: string[] = [];
   // "ان شاء اللہ" is three words, or one
   const list = plain(said).replace(/(^| )(?:ان ?شا ?ء? ?اللہ|in ?sha ?allah)(?= |$)/g, '$1inshallah').split(' ');
+  if (list.length > MOST_WORDS) return null;
   for (const w of list) {
     // ۱۰ is 10
     const number = w.replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06F0)).replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660));
@@ -508,6 +512,7 @@ function takeApart(text: string): { requests: Taken[]; short: Set<Kind> | null }
 
 // ───────────────────────── requests
 
+// (a word may stand only once in a group that repeats: else every repeat doubles the search)
 const IT = '(?:it|the|my|this|session|isay|is|ko|yeh|ab|abhi|now|right|away)';
 
 const START = [
@@ -532,8 +537,8 @@ const REMIND = new Set(
 const NOT_TODAY = [
   /^(?:not (?:today|this time)|leave it(?: for)? today|(?:i|we) can not(?: (?:do|start|make|go|come))?(?: it)? today)$/,
   /^(?:skip|cancel)(?: (?:it|this|that|the|session|thing|today|for|now))*$/,
-  new RegExp(`^aaj (?:(?:ke liye|mein|hum|session|thing|${IT}) )*(?:nahi(?: (?:ho|ja|jana|jaoon|sakta|sakti|sakoon|sake|${DO}))*|(?:rehne|chhor|skip|cancel)(?: ${DO})*)$`),
-  new RegExp(`^(?:(?:session|thing|${IT}) )*(?:skip|cancel)(?: ${DO})*(?: aaj)?$`),
+  new RegExp(`^aaj (?:(?:ke liye|mein|hum|thing|${IT}) )*(?:nahi(?: (?:ho|ja|jana|jaoon|sakta|sakti|sakoon|sake|${DO}))*|(?:rehne|chhor|skip|cancel)(?: ${DO})*)$`),
+  new RegExp(`^(?:(?:thing|${IT}) )*(?:skip|cancel)(?: ${DO})*(?: aaj)?$`),
 ];
 /** About a class or an appointment. */
 const CANT_GO = [/^(?:i|we) can not (?:go|come|make it)$/, /^(?:mein )?nahi (?:(?:ja|aa) (?:sakta|sakti|sakoon ga|sakoon gi)(?: hoon)?|jaoon (?:ga|gi))$/];

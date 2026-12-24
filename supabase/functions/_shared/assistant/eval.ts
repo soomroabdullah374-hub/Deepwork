@@ -297,15 +297,16 @@ const before = ({ after }: EvalCase): Earlier | null => after
   ? { transcript: after.text, plan: PlanSchema.parse({ reply_language: 'en', reply_text: '', reply_tts: '', actions: after.actions }), now: after.now ?? 'waiting' }
   : null;
 
-export async function runEval(numbers?: number[], smaller = false): Promise<{ results: EvalResult[]; passed: number; total: number }> {
+/** `standIn`: 0 is the main model, 1 the first one that stands in for it, 2 the next. */
+export async function runEval(numbers?: number[], standIn = 0): Promise<{ results: EvalResult[]; passed: number; total: number }> {
   const cases = numbers?.length ? EVAL_CASES.filter((c) => numbers.includes(c.n)) : EVAL_CASES;
   const results: EvalResult[] = [];
   for (const c of cases) {
     const t0 = Date.now();
     try {
-      // nobody waits for the exam: it is about one model, the main one or the smaller one that stands in for it
+      // nobody waits for the exam: it is about one model, so nothing stands in for that one
       const { plan, attempts, model, tokens } = await planNext(before(c), c.text, EVAL_CONTEXT, {
-        model: smaller ? config.llm.fallbackModel : undefined, fallbackModel: undefined, waitBudgetMs: 60_000,
+        model: config.llm.standIns[standIn - 1], standIns: [], waitBudgetMs: 60_000,
       });
       results.push({
         n: c.n, text: c.text, pass: scorePlan(c, plan), expected: c.expect, got: plan.actions.map(compact),

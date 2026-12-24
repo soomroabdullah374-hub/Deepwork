@@ -572,34 +572,92 @@ Deno.test('a turn: said, done, and remembered', async () => {
   });
 });
 
+Deno.test('a turn: the usual answers need no model, and no free times are looked up for them', async () => {
+  const usual = async (said: string, input: Partial<TurnInput> = {}, romanUrdu = false) => {
+    const t = turn({ said, ...input }, [], romanUrdu); // asked, the model would throw
+    const out = await t.run();
+    assert(!t.db.calls.some((c) => c.fn === 'free_slots'), said);
+    return { ...out, changes: t.db.changes().map((c) => c.args.p_action ?? c.fn) };
+  };
+  const later = await usual('10 minutes later');
+  assertEquals([later.reply.text, later.reply.language, later.end_call], ['Okay, the session is now 10 minutes later.', 'en', true]);
+  assertEquals([later.action?.type, later.action?.ok, later.action?.minutes, later.changed, later.changes], ['snooze', true, 10, true, ['snooze']]);
+  assertEquals(later.pending?.done, [`snooze@${S_SUN25}`]);
+  const urdu = await usual('دس منٹ بعد', {}, true);
+  assertEquals(urdu.reply, { text: 'Theek hai, session 10 minute baad kar diya.', voice: 'ٹھیک ہے، سیشن دس منٹ بعد کر دیا۔', language: 'ur-Latn' });
+  assertEquals([urdu.heard, urdu.changes], ['10 minute baad', ['snooze']]);
+  const start = await usual("Yes, let's start");
+  assertEquals([start.action?.type, start.action?.block_id, start.changed, start.end_call], ['start', S_SUN25, true, true]);
+  assertEquals((await usual('not today')).changes, ['skip']);
+  const plan = await usual('What is on my plan today?', { subject: DAY });
+  assertEquals([plan.action?.type, plan.action?.date, plan.changed, plan.end_call], ['plan', '2026-10-25', false, false]);
+  const took = await usual('I took it', { subject: MEDICINE.subject });
+  assertEquals([took.action?.type, took.action?.finished, took.changes, took.end_call], ['done', true, [], true]);
+  const again = await usual('bees minute baad yaad dilana', { subject: MEDICINE.subject }, true);
+  assertEquals([again.action?.type, again.action?.finished, again.changes, again.end_call], ['remind', false, ['save_reminder'], true]);
+  // what "yes" means depends on what was asked
+  const asked = (text: string): Partial<TurnInput> => ({ history: [{ who: 'agent', text }] });
+  const no = await usual('no, thank you', { subject: DAY, ...asked('Would you like to change anything?') });
+  assertEquals([no.reply.text, no.action?.type, no.end_call], ['Okay. Bye.', 'none', true]);
+});
+
+Deno.test('a turn: what the usual answers can not settle goes to the model as before', async () => {
+  // the time is taken: it explains, and now it needs the free times
+  const db = fakeCallDb({ clash: true, free: ['2026-10-25T16:30:00Z'] });
+  const taken = turn({ db, said: '10 minutes later' }, [{ reply: 'Training is then. Shall I make it half past nine?' }]);
+  const out = await taken.run();
+  assertEquals([out.reply.text, out.action?.type, out.changed, out.end_call], ['Training is then. Shall I make it half past nine?', 'none', false, false]);
+  assertEquals(taken.notes.length, 1);
+  assertStringIncludes(taken.notes[0]!, 'your action "snooze" was NOT done');
+  assert(db.calls.some((c) => c.fn === 'free_slots'));
+  // "start" again after it was started: nothing is done twice, and the model says what fits
+  const pending = { run_id: '', summary: '', offered: [], done: [`start@${S_SUN25}`] };
+  const twice = turn({ said: 'start', pending }, [{ reply: 'It is running already.' }]);
+  assertEquals([(await twice.run()).reply.text, twice.notes.length, twice.db.changes().length], ['It is running already.', 1, 0]);
+  // an app from before 2.0 can't read out the plan and says nothing else by itself
+  const old = turn({ said: '10 minutes later', readsPlan: false }, [{ reply: 'Okay, ten minutes.', action: action({ type: 'snooze', minutes: 10 }) }]);
+  assertEquals([(await old.run()).reply.text, old.notes.length], ['Okay, ten minutes.', 1]);
+});
+
 Deno.test('a turn: "that is taken", says the agent, but the app checks and it was free', async () => {
-  const t = turn({ said: 'move it to nine' }, [
-    { reply: 'Nine is taken, how about ten?', asked_date: '2026-10-25', asked_time: '21:00' },
-    { reply: 'Done, it is at nine now.', end_call: true },
-  ]);
+  const t = turn({ said: 'move it to nine' }, [{ reply: 'Nine is taken, how about ten?', asked_date: '2026-10-25', asked_time: '21:00' }]);
   const out = await t.run();
-  assertEquals(out.reply.text, 'Done, it is at nine now.');
+  assertEquals([out.reply.text, out.end_call], ['Done, it is today at 9 PM now. Anything else?', false]);
   assertEquals([out.action?.type, out.action?.time, out.changed], ['move', '21:00', true]);
-  assertStringIncludes(t.notes[1]!, 'HAS been moved');
   assertEquals(t.db.changes().map((c) => c.args.p_action), ['move']);
+  const urdu = await turn({ said: 'kal raat saade nau baje' }, [{
+    reply: 'Us waqt jagah nahi, das baje chalega?', reply_voice: 'اس وقت جگہ نہیں، دس بجے چلے گا؟', asked_date: '2026-10-26', asked_time: '21:30',
+  }], true).run();
+  assertEquals(urdu.reply, { text: 'Theek hai, kal raat saade 9 baje kar diya. Aur kuch?', voice: 'ٹھیک ہے، کل رات ساڑھے نو بجے کر دیا۔ اور کچھ؟', language: 'ur-Latn' });
 });
 
 Deno.test('a turn: a taken time is explained, and the free ones near it are remembered', async () => {
-  const db = fakeCallDb({ clash: true, free: ['2026-10-26T08:00:00Z', '2026-10-26T12:30:00Z'] });
-  const t = turn({ db, said: 'move it to three tomorrow' }, [
-    { reply: 'Okay, moved.', action: action({ type: 'move', date: '2026-10-26', time: '15:00' }), end_call: true },
-    { reply: 'Your class is then. Is half past five okay?', end_call: true },
-  ]);
-  const out = await t.run();
-  assertEquals(out.reply.text, 'Your class is then. Is half past five okay?');
+  const move = { reply: 'Okay, moved.', action: action({ type: 'move', date: '2026-10-26', time: '15:00' }), end_call: true };
+  const taken = async (free: string[], input: Partial<TurnInput> = {}, answer: Partial<CallReply> = move, romanUrdu = false) =>
+    await turn({ db: fakeCallDb({ clash: true, free }), said: 'move it to three tomorrow', ...input }, [answer], romanUrdu).run();
+  const out = await taken(['2026-10-26T08:00:00Z', '2026-10-26T12:30:00Z']);
+  assertEquals(out.reply.text, 'Training class is at that time. 1 PM or 5:30 PM is free. Which one?');
   assertEquals([out.action?.type, out.changed, out.end_call], ['none', false, false]);
   assertEquals(out.pending?.offered, ['2026-10-26T13:00', '2026-10-26T17:30']);
-  assertStringIncludes(t.notes[1]!, 'taken by Training class');
+  // only one is free, and that one on another day
+  assertEquals((await taken(['2026-10-26T19:30:00Z'])).reply.text, 'Training class is at that time. Tuesday at 12:30 AM is free. Is that okay?');
+  assertEquals((await taken([])).reply.text, 'Training class is at that time. Which other time?');
+  const inUrdu = { ...move, reply: 'Theek hai, kar diya.', reply_voice: 'ٹھیک ہے، کر دیا۔' };
+  assertEquals((await taken(['2026-10-26T08:00:00Z', '2026-10-26T12:30:00Z'], { said: 'kal teen baje' }, inUrdu, true)).reply, {
+    text: 'Us waqt Training class hai. Dopahar 1 baje ya shaam saade 5 baje khaali hai. Kaun sa rakhein?',
+    voice: 'اس وقت Training class ہے۔ دوپہر ایک بجے یا شام ساڑھے پانچ بجے خالی ہے۔ کون سا رکھیں؟',
+    language: 'ur-Latn',
+  });
+  // something new at a taken time; and nobody around them hears what is on their plan
+  const add = { reply: 'Okay.', action: action({ type: 'add', title: 'Gym', date: '2026-10-26', time: '15:00' }) };
+  const { state } = setup();
+  state.profile = { ...state.profile, hide_titles: true };
+  assertEquals((await taken(['2026-10-26T12:30:00Z'], { state }, add)).reply.text, 'That time is taken. 5:30 PM is free. Is that okay?');
 });
 
 Deno.test('a turn: when explaining fails too, it says sorry and stays on the line', async () => {
-  const t = turn({ db: fakeCallDb({ clash: true }), said: 'kal teen baje' }, [
-    { action: action({ type: 'move', date: '2026-10-26', time: '15:00' }), end_call: true },
+  const t = turn({ db: fakeCallDb({ clash: true }), said: 'isay thora aage kar do' }, [
+    { reply: 'Theek hai, kar diya.', action: action({ type: 'snooze', minutes: 10 }), end_call: true },
     new HttpError(502, 'ai_failed', 'no'),
   ], true);
   const out = await t.run();
@@ -727,7 +785,7 @@ Deno.test('on a call, a day they did not name and a call for nothing are looked 
 Deno.test('no room left for the main model: the smaller one plans the change, and what is saved is said back', async () => {
   const gym = { reply_language: 'en', reply_text: 'Ok.', reply_tts: 'Ok.', actions: [{ type: 'add_commitment', summary: 'Add gym', title: 'Gym', start_local: '2026-10-26T18:00', duration_min: 60 }] };
   const wanted = { action: action({ type: 'change', request: 'Add gym tomorrow at 6 pm' }), reply: 'Setting it up.', reply_voice: 'Setting it up.', end_call: true };
-  const talk = async (room: Record<string, boolean>) => {
+  const talk = async (room: Record<string, boolean>, plan: object = gym, wait = '20', answer: Partial<CallReply> = wanted) => {
     const real = globalThis.fetch;
     const asked: string[] = [];
     globalThis.fetch = ((_url: string | URL | Request, init?: RequestInit) => {
@@ -735,13 +793,13 @@ Deno.test('no room left for the main model: the smaller one plans the change, an
       asked.push(model.split('-').at(-1)!);
       return Promise.resolve(
         room[model.split('-').at(-1)!]
-          ? Response.json({ model, choices: [{ message: { content: JSON.stringify(gym) } }] })
-          : new Response('{"error":{"message":"rate limit"}}', { status: 429, headers: { 'retry-after': '20' } }),
+          ? Response.json({ model, choices: [{ message: { content: JSON.stringify(plan) } }] })
+          : new Response('{"error":{"message":"rate limit"}}', { status: 429, headers: { 'retry-after': wait } }),
       );
     }) as typeof fetch;
     Deno.env.set('LLM_API_KEY', 'gsk_test');
     try {
-      const t = turn({}, [wanted, { reply: 'Gym is in for tomorrow at 6. Is that right?', reply_voice: 'Gym is in for tomorrow at 6. Is that right?', end_call: true }]);
+      const t = turn({}, [answer, { reply: 'Gym is in, every Monday at 6. Is that right?', end_call: true }]);
       return { out: await t.run(), notes: t.notes, saved: t.db.changes().some((c) => c.fn === 'assistant_apply'), asked };
     } finally {
       globalThis.fetch = real;
@@ -752,10 +810,18 @@ Deno.test('no room left for the main model: the smaller one plans the change, an
   assertEquals([main.asked, main.saved, main.notes.length, main.out.reply.text, main.out.end_call], [['120b'], true, 1, 'Setting it up.', true]);
   const smaller = await talk({ '20b': true });
   assertEquals([smaller.asked, smaller.saved, smaller.out.changed, smaller.out.end_call], [['120b', '20b'], true, true, false]);
-  assertEquals(smaller.out.reply.text, 'Gym is in for tomorrow at 6. Is that right?');
-  assertStringIncludes(smaller.notes[1]!, 'In their plan now: Gym, added');
+  assertEquals([smaller.out.reply.text, smaller.notes.length], ['Saved: Gym, tomorrow at 6 PM. Anything else?', 1]);
+  const urdu = await talk({ '20b': true }, gym, '20', { ...wanted, reply: 'Theek hai, kar deta hoon.', reply_voice: 'ٹھیک ہے، کر دیتا ہوں۔' });
+  assertEquals([urdu.out.reply.text, urdu.out.reply.voice], ['Save ho gaya: Gym, kal shaam 6 baje. Aur kuch?', 'محفوظ ہو گیا: Gym، کل شام چھ بجے۔ اور کچھ؟']);
+  // more than a day and a time: the agent says that itself
+  const weekly = { ...gym, actions: [{ ...gym.actions[0], repeat_weekdays: [1] }] };
+  const repeated = await talk({ '20b': true }, weekly);
+  assertEquals(repeated.out.reply.text, 'Gym is in, every Monday at 6. Is that right?');
+  assertStringIncludes(repeated.notes[1]!, 'In their plan now: Gym, added');
   // both are busy: nobody hears that it can't be done, and nobody waits half a minute for it
   const busy = await talk({});
   assertEquals([busy.saved, busy.out.changed, busy.out.end_call, busy.notes.length], [false, false, false, 1]);
   assertStringIncludes(busy.out.reply.text, 'Please say it again in a minute');
+  // out of requests for longer: a minute would be a lie
+  assertStringIncludes((await talk({}, gym, '900')).out.reply.text, 'Please add it in the app');
 });

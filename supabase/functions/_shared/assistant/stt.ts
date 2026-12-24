@@ -1,9 +1,10 @@
 // Speech to text, in English and Urdu (mixed Roman Urdu speech is still Urdu speech).
 //
 // Whisper (large-v3 on Groq) listens first: it answers within a second. The free Groq plan
-// allows only ten clips a minute, so AssemblyAI is the second ear for when Whisper is busy,
-// and for the assistant also when Whisper is unsure. It takes about four seconds: upload,
-// transcribe with the language detected, ask until it is done.
+// allows only ten clips a minute and a hundred a day, so its quicker sister (large-v3-turbo,
+// with limits of its own) takes over when it has no room. AssemblyAI is the ear after that, and
+// for the assistant also when Whisper is unsure. It takes about four seconds: upload, transcribe
+// with the language detected, ask until it is done.
 
 import { config } from '../env.ts';
 import { fetchWithTimeout, HttpError } from '../http.ts';
@@ -181,30 +182,37 @@ const URDU_WORDS = 'شیڈول، سیشن، جم، کلاس، پڑھائی، ڈ�
 /** Without a Groq key there is no Whisper, and AssemblyAI does it all. */
 const hasWhisper = () => config.llm.provider === 'groq' && Boolean(config.llm.apiKey);
 
+const WHISPERS = ['whisper-large-v3', 'whisper-large-v3-turbo'];
+
 /** `language`: null for whatever it is; "ur" makes Urdu of anything. */
 async function whisper(audio: Uint8Array<ArrayBuffer>, { mime, names }: Clip, language: 'ur' | null): Promise<Transcript> {
   const llm = config.llm;
   const form = new FormData();
   form.append('file', new Blob([audio], { type: mime ?? 'audio/mp4' }), mime?.includes('webm') ? 'reply.webm' : 'reply.m4a');
-  form.append('model', 'whisper-large-v3');
   form.append('response_format', 'verbose_json');
   form.append('temperature', '0');
   if (language) form.append('language', language);
   const prompt = [(names ?? []).join(', ').slice(0, 250), URDU_WORDS].filter(Boolean).join(', ');
   form.append('prompt', prompt);
-  const res = await fetchWithTimeout(`${llm.baseUrl}/audio/transcriptions`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${llm.apiKey}` },
-    body: form,
-  }, 15_000);
-  if (!res.ok) {
-    console.error('whisper failed', res.status, (await res.text()).slice(0, 300));
-    throw new HttpError(502, 'stt_failed', "Couldn't hear that clearly. Please say it again.");
+  let res: Response | null = null;
+  let model = '';
+  for (model of WHISPERS) {
+    form.set('model', model);
+    res = await fetchWithTimeout(`${llm.baseUrl}/audio/transcriptions`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${llm.apiKey}` },
+      body: form,
+    }, 15_000);
+    if (res.ok) break;
+    console.error(model, 'failed', res.status, (await res.text()).slice(0, 300));
+    if (res.status !== 429 && res.status < 500) break; // it's the clip, not Whisper
   }
+  if (!res?.ok) throw new HttpError(502, 'stt_failed', "Couldn't hear that clearly. Please say it again.");
   const out = await res.json() as { text?: string; language?: string; segments?: WhisperSegment[] };
   const segments = out.segments ?? [];
-  // how sure Whisper was, per segment (no words), to tune the silence test
-  console.log('whisper', segments.map((s) => `${(s.no_speech_prob ?? 0).toFixed(2)}/${(s.avg_logprob ?? 0).toFixed(2)}/${s.text.trim().split(/\s+/).length}w`).join(' '));
+  // how sure it was, per segment (no words), to tune the silence test; and what is left of the day's clips
+  const sure = segments.map((s) => `${(s.no_speech_prob ?? 0).toFixed(2)}/${(s.avg_logprob ?? 0).toFixed(2)}/${s.text.trim().split(/\s+/).length}w`).join(' ');
+  console.log(model, sure, `left ${res.headers.get('x-ratelimit-remaining-requests') ?? '?'}/${res.headers.get('x-ratelimit-limit-requests') ?? '?'} clips a day`);
   const spoken = segments.length ? spokenText(segments) : (out.text ?? '').trim();
   const text = recites(spoken, prompt) ? '' : spoken;
   const kept = segments.filter((s) => text.includes(s.text.trim()));
