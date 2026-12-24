@@ -248,7 +248,7 @@ Deno.test('"remind me" is a notification and then a call, before its time', asyn
   const [weekly] = await resolve(plan(mum));
   // no times of its own: it follows the usual ones, also when they change later
   assertEquals([weekly.status, weekly.mode, weekly.lead_min, weekly.call_lead_min], ['ok', 'call', undefined, undefined]);
-  assertEquals([weekly.when, weekly.note, weekly.done_label], ['Every Thu · 18:00', 'Notification 30 min before, call 15 min before', 'Call mum, every Thu 18:00']);
+  assertEquals([weekly.when, weekly.note, weekly.done_label], ['Every Thu · 18:00', 'Notification 30 min before, call 15 min before', 'Call mum, reminder every Thu 18:00']);
   const [own] = await resolve(plan({ ...mum, lead_min: 60, call_lead_min: 5 }));
   assertEquals([own.mode, own.lead_min, own.call_lead_min, own.note], ['call', 60, 5, 'Notification 1 h before, call 5 min before']);
 

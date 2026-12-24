@@ -623,7 +623,7 @@ class Resolver {
         );
         if (known) return reject('You already have that one.');
         const ahead = repeat.length ? Infinity : minutesBetween(this.now, localToUtc(`${date}T${time}`, this.tz));
-        const how = !call ? 'notification ' : exact || about === 'schedule' ? 'call ' : '';
+        const how = !call ? 'notification ' : exact || about === 'schedule' ? 'call ' : 'reminder ';
         draft.action = {
           ...base,
           ...info,
